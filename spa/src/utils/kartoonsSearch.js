@@ -107,6 +107,32 @@ export function findKartoonsMatch(item, kartoonItems = []) {
     .sort((left, right) => right.score - left.score)[0]?.kartoon || null;
 }
 
+// Ranks TMDB search results against a Kartoons title with the same scoring the search merge uses
+// (aliases, originalTitle, punctuation, year +/-1). Highest score first. kind: 'series' | 'movie'.
+export function rankTmdbMatchesForKartoon(kartoon, tmdbResults = [], kind = '') {
+  const target = kind ? { ...kartoon, type: kind } : kartoon;
+  return (Array.isArray(tmdbResults) ? tmdbResults : [])
+    .filter((result) => result && result.id)
+    .map((result) => ({ result, score: matchScore(result, target) }))
+    .sort((left, right) => right.score - left.score);
+}
+
+// Search terms to try on TMDB for a Kartoons title: the title itself, the TMDB spelling from
+// TITLE_ALIASES, and variants with one doubled letter collapsed (Haddi -> Hadi).
+export function getTmdbSearchTitles(title = '') {
+  const clean = stripEpisodeSuffix(title).replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const variants = [clean];
+  const normalized = normalizeKartoonsTitle(clean);
+  const aliasKey = Object.keys(TITLE_ALIASES).find((key) => TITLE_ALIASES[key] === normalized);
+  if (aliasKey) variants.push(aliasKey.replace(/\b\w/g, (c) => c.toUpperCase()));
+  for (const match of [...clean.matchAll(/([a-z])\1/gi)].slice(0, 3)) {
+    variants.push(clean.slice(0, match.index) + match[1] + clean.slice(match.index + 2));
+  }
+  return [...new Set(variants)].slice(0, 4);
+}
+
+
 function toKartoonsMetadata(item) {
   return {
     id: item._id || '',

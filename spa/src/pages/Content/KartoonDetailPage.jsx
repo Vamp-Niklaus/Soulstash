@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useSearchParams, Link, useLocation, useNavigate } from 'react-router-dom';
 import { fetchKartoonsEpisodes, fetchKartoonsMovieDetail, fetchKartoonsShowDetail } from '../../api/kartoons.js';
 import { apiFetch } from '../../api/client.js';
+import { getTmdbSearchTitles, rankTmdbMatchesForKartoon } from '../../utils/kartoonsSearch.js';
 import { useMediaAction } from '../../hooks/useMediaAction.js';
 import { DetailHero } from './DetailHero.jsx';
 import { SeasonEpisodeSection } from './SeasonEpisodeSection.jsx';
@@ -114,72 +115,71 @@ export function KartoonDetailPage() {
     return () => controller.abort();
   }, [slug, contentKindHint]);
 
-  // Background TMDB pairing match & seamless redirection
+  // Background TMDB pairing match & seamless redirection.
+  // Uses the shared Kartoons matcher (aliases, originalTitle, year +/-1) and tries alternate
+  // spellings, so titles like Haddi/Hadi Mera Buddy still pair. Every attempt is logged.
   useEffect(() => {
     if (!show?.title) return undefined;
-    const cleanTitle = String(show.title)
-      .replace(/\s*S\d+E\d+.*$/i, '')
-      .replace(/\s*Season\s*\d+.*$/i, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!cleanTitle) return undefined;
+    const queries = getTmdbSearchTitles(show.title);
+    if (!queries.length) return undefined;
 
     const controller = new AbortController();
-    const q = encodeURIComponent(cleanTitle);
-    apiFetch(`/api/search?q=${q}&type=content&limit=6`, { signal: controller.signal })
-      .then((res) => {
-        const results = Array.isArray(res?.results) ? res.results : [];
-        const match = results.find((r) => {
-          const resultType = String(r.media_type || r.type || '').toLowerCase();
-          const correctType = contentKind === 'movie'
-            ? ['movie', 'film'].includes(resultType)
-            : ['tv', 'series', 'show'].includes(resultType);
-          if (!correctType) return false;
+    const kind = contentKind === 'movie' ? 'movie' : 'series';
+    const MIN_MATCH_SCORE = 0.75;
 
-          // Check 1: Poster filename match (highest accuracy)
-          const rPoster = String(r.poster_path || '').replace(/^\//, '').trim();
-          if (rPoster && (
-            (show.image && String(show.image).includes(rPoster)) ||
-            (show.coverImage && String(show.coverImage).includes(rPoster)) ||
-            (show.poster && String(show.poster).includes(rPoster))
-          )) {
-            return true;
-          }
+    (async () => {
+      const tried = [];
+      for (const q of queries) {
+        if (controller.signal.aborted) return;
+        let results = [];
+        try {
+          const res = await apiFetch(`/api/search?q=${encodeURIComponent(q)}&type=content&limit=10`, { signal: controller.signal });
+          results = Array.isArray(res?.results) ? res.results : [];
+        } catch (err) {
+          if (controller.signal.aborted || err?.name === 'AbortError') return;
+          tried.push({ query: q, error: err?.message || String(err) });
+          continue;
+        }
 
-          // Check 2: Exact title match + year match
-          const t1 = String(r.title || r.name || '').toLowerCase();
-          const t2 = cleanTitle.toLowerCase();
-          const kYear = Number(show.startYear || show.releaseYear || 0);
-          const rYear = Number(String(r.release_date || r.first_air_date || '').slice(0, 4) || 0);
-          if (t1 === t2) {
-            if (!kYear || !rYear || Math.abs(kYear - rYear) <= 1) return true;
-          }
-
-          // Check 3: Substring title match with strict year
-          return (t1.includes(t2) || t2.includes(t1)) && Boolean(kYear && rYear && Math.abs(kYear - rYear) <= 1);
+        const best = rankTmdbMatchesForKartoon(show, results, kind)[0];
+        tried.push({
+          query: q,
+          results: results.length,
+          best: best ? { id: best.result.id, title: best.result.title, year: best.result.release_year || best.result.release_date, score: best.score } : null
         });
 
-        if (match && match.id) {
-          setTmdbMatch(match);
-          const targetType = (match.media_type === 'tv' || match.media_type === 'series' || contentKind === 'series') ? 'series' : 'movie';
+        if (best && best.score >= MIN_MATCH_SCORE) {
+          const match = best.result;
           console.info('[Soulstash Kartoon Detail] Merging Kartoons title with TMDB content:', {
             kartoonSlug: slug,
             tmdbId: match.id,
-            targetType
+            kind,
+            score: best.score,
+            query: q
           });
-          navigate(`/${targetType}/${match.id}`, {
+          setTmdbMatch(match);
+          navigate(`/${kind}/${match.id}`, {
             replace: true,
             state: {
               kartoonsSlug: slug,
               ...location.state
             }
           });
+          return;
         }
-      })
-      .catch(() => {});
+      }
+      console.warn('[Soulstash Kartoon Detail] No TMDB match found for Kartoons title', {
+        slug,
+        title: show.title,
+        year: show.startYear || show.releaseYear || null,
+        kind,
+        tried
+      });
+    })();
 
     return () => controller.abort();
-  }, [show?.title, show?.startYear, show?.releaseYear, show?.image, show?.coverImage, contentKind, slug, navigate, location.state]);
+  }, [show, contentKind, slug, navigate, location.state]);
+
 
   useEffect(() => {
     if (!show || contentKind !== 'series' || !seasonNumber) return undefined;
