@@ -411,7 +411,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
             aria-expanded={menu === 'subtitles'}
             onClick={() => setMenu(menu === 'subtitles' ? null : 'subtitles')}
           >
-            <img src={KARTOONS_ICONS.subtitles} alt="subtitles" className="h-5 w-5 sm:h-6 sm:w-6 object-contain" />
+            <img src={KARTOONS_ICONS.subtitles} alt="subtitles" className="h-5 w-5 sm:h-6 sm:w-6 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
           </button>
           <button
             type="button"
@@ -421,7 +421,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
             aria-expanded={menu === 'quality'}
             onClick={() => setMenu(menu === 'quality' ? null : 'quality')}
           >
-            <img src={KARTOONS_ICONS.list} alt="quality" className="h-5 w-5 sm:h-6 sm:w-6 object-contain" />
+            <img src={KARTOONS_ICONS.list} alt="quality" className="h-5 w-5 sm:h-6 sm:w-6 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
           </button>
           <button
             type="button"
@@ -431,7 +431,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
             aria-expanded={menu === 'settings'}
             onClick={() => setMenu(menu === 'settings' ? null : 'settings')}
           >
-            <img src={KARTOONS_ICONS.settings} alt="settings" className="h-5 w-5 sm:h-6 sm:w-6 object-contain" />
+            <img src={KARTOONS_ICONS.settings} alt="settings" className="h-5 w-5 sm:h-6 sm:w-6 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
           </button>
         </div>
       </div>
@@ -470,45 +470,58 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         </div>
       )}
 
-      {/* Center controls: Big Play/Pause & Side Skip -10s / +10s */}
+      {/* Center controls: Big Play/Pause & Bold Centered Skip -10s / +10s */}
       <div
         data-direct-row="1"
-        className={`pointer-events-none relative flex-1 transition-opacity duration-300 ${visible ? 'opacity-100' : 'opacity-0'}`}
+        className={`pointer-events-none relative flex-1 flex items-center justify-center gap-12 sm:gap-20 transition-opacity duration-300 ${visible ? 'opacity-100' : 'opacity-0'}`}
       >
         <button
           type="button"
           onClick={() => skip(-10)}
           aria-label="Skip 10 seconds backward"
-          className={`pointer-events-auto absolute left-4 sm:left-5 top-1/2 -translate-y-1/2 flex h-10 w-10 sm:h-12 sm:w-12 items-center justify-center rounded-full transition-transform hover:scale-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? '' : 'pointer-events-none'}`}
-          style={{ filter: 'drop-shadow(0 0 5px rgba(0, 0, 0, 0.5))' }}
+          className={`pointer-events-auto flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full transition-transform hover:scale-115 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? '' : 'pointer-events-none'}`}
+          style={{ filter: 'drop-shadow(0 0 6px rgba(0, 0, 0, 0.75))' }}
         >
-          <img src={KARTOONS_ICONS.skipBackward} alt="skipBackward" className="h-6 w-6 sm:h-7 sm:w-7 object-contain" />
+          <img
+            src={KARTOONS_ICONS.skipBackward}
+            alt="skipBackward"
+            className="h-8 w-8 sm:h-9 sm:w-9 object-contain"
+            style={{ filter: 'brightness(0) invert(1) drop-shadow(0 0 1px rgba(255,255,255,0.85))' }}
+          />
         </button>
 
-        {!snap.waiting && (
+        {!snap.waiting ? (
           <button
             type="button"
             onClick={togglePlay}
             aria-label={snap.paused ? 'Play' : 'Pause'}
-            className={`pointer-events-auto absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex h-12 w-12 sm:h-20 sm:w-20 items-center justify-center rounded-full transition-transform hover:scale-125 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? '' : 'pointer-events-none'}`}
-            style={{ filter: 'drop-shadow(0 0 8px rgba(0, 0, 0, 0.7))' }}
+            className={`pointer-events-auto flex h-14 w-14 sm:h-20 sm:w-20 items-center justify-center rounded-full transition-transform hover:scale-120 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? '' : 'pointer-events-none'}`}
+            style={{ filter: 'drop-shadow(0 0 8px rgba(0, 0, 0, 0.75))' }}
           >
             <img
               src={snap.paused ? KARTOONS_ICONS.play : KARTOONS_ICONS.pause}
               alt={snap.paused ? 'play' : 'pause'}
-              className="h-9 w-9 sm:h-12 sm:w-12 object-contain"
+              className="h-10 w-10 sm:h-12 sm:w-12 object-contain"
+              style={{ filter: 'brightness(0) invert(1)' }}
             />
           </button>
+        ) : (
+          <div className="h-14 w-14 sm:h-20 sm:w-20" />
         )}
 
         <button
           type="button"
           onClick={() => skip(10)}
           aria-label="Skip 10 seconds forward"
-          className={`pointer-events-auto absolute right-4 sm:right-5 top-1/2 -translate-y-1/2 flex h-10 w-10 sm:h-12 sm:w-12 items-center justify-center rounded-full transition-transform hover:scale-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? '' : 'pointer-events-none'}`}
-          style={{ filter: 'drop-shadow(0 0 5px rgba(0, 0, 0, 0.5))' }}
+          className={`pointer-events-auto flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full transition-transform hover:scale-115 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? '' : 'pointer-events-none'}`}
+          style={{ filter: 'drop-shadow(0 0 6px rgba(0, 0, 0, 0.75))' }}
         >
-          <img src={KARTOONS_ICONS.skipForward} alt="skipForward" className="h-6 w-6 sm:h-7 sm:w-7 object-contain" />
+          <img
+            src={KARTOONS_ICONS.skipForward}
+            alt="skipForward"
+            className="h-8 w-8 sm:h-9 sm:w-9 object-contain"
+            style={{ filter: 'brightness(0) invert(1) drop-shadow(0 0 1px rgba(255,255,255,0.85))' }}
+          />
         </button>
       </div>
 
@@ -587,7 +600,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         <div data-direct-row="3" className="flex items-center justify-between">
           <div className="flex items-center">
             <button type="button" className={TRANSPORT_BTN} onClick={togglePlay} aria-label={snap.paused ? 'Play' : 'Pause'} title={snap.paused ? 'Play' : 'Pause'}>
-              <img src={snap.paused ? KARTOONS_ICONS.play : KARTOONS_ICONS.pause} alt={snap.paused ? 'play' : 'pause'} className="h-4 w-4 sm:h-5 sm:w-5 object-contain" />
+              <img src={snap.paused ? KARTOONS_ICONS.play : KARTOONS_ICONS.pause} alt={snap.paused ? 'play' : 'pause'} className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
             </button>
             {onPrevEpisode && (
               <button type="button" className={TRANSPORT_BTN} onClick={onPrevEpisode} aria-label="Previous episode" title="Previous episode">
@@ -604,7 +617,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
             </div>
             <div className="flex items-center">
               <button type="button" className={TRANSPORT_BTN} onClick={toggleMute} aria-label={snap.muted ? 'Unmute' : 'Mute'} title={snap.muted ? 'Unmute' : 'Mute'}>
-                <img src={volIcon} alt="volume" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" />
+                <img src={volIcon} alt="volume" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
               </button>
               <div className="hidden sm:flex items-center w-20 hover:w-24 ml-1.5 transition-all duration-300">
                 <input
@@ -625,7 +638,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           <div className="flex items-center">
             {onToggleFullscreen && (
               <button type="button" className={TRANSPORT_BTN} onClick={onToggleFullscreen} aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'} title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}>
-                <img src={isFullscreen ? KARTOONS_ICONS.compress : KARTOONS_ICONS.expand} alt="fullscreen" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" />
+                <img src={isFullscreen ? KARTOONS_ICONS.compress : KARTOONS_ICONS.expand} alt="fullscreen" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
               </button>
             )}
           </div>

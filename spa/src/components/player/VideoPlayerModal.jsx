@@ -558,10 +558,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     window.addEventListener('mousemove', onActivity, { passive: true });
     window.addEventListener('pointermove', onActivity, { passive: true });
     window.addEventListener('touchstart', onActivity, { passive: true });
+    window.addEventListener('blur', onActivity, { passive: true });
     return () => {
       window.removeEventListener('mousemove', onActivity);
       window.removeEventListener('pointermove', onActivity);
       window.removeEventListener('touchstart', onActivity);
+      window.removeEventListener('blur', onActivity);
     };
   }, [menuOpen, wakeMenuBtn]);
 
@@ -2247,6 +2249,18 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         )}
       </div>
 
+      {/* Watching: invisible top-left wake sensor when Menu is hidden so cursor/touch over cross-origin iframe wakes Menu */}
+      {!menuOpen && !menuBtnVisible && (
+        <div
+          aria-hidden="true"
+          className="absolute left-0 top-0 z-20 h-28 w-48 bg-transparent"
+          onMouseEnter={wakeMenuBtn}
+          onMouseMove={wakeMenuBtn}
+          onPointerMove={wakeMenuBtn}
+          onTouchStart={wakeMenuBtn}
+        />
+      )}
+
       {/* Watching: small floating Menu button in top-left (positioned below stream title/year, auto-hides after 3.5s) */}
       {!menuOpen && (
         <div
@@ -2265,11 +2279,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             <i className="fas fa-bars text-xs" />
             <span>Menu</span>
           </button>
-          {showMenuHint && (
-            <span className="hidden sm:inline-block rounded-full bg-black/65 px-3 py-1.5 text-xs text-white/65 backdrop-blur-sm">
-              Press Back to close player
-            </span>
-          )}
         </div>
       )}
 
