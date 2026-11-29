@@ -212,7 +212,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     }
     const t = window.setTimeout(() => {
       if (!overlayRef.current?.contains(document.activeElement)) setVisible(false);
-    }, 3000);
+    }, 2000);
     return () => window.clearTimeout(t);
   }, [snap.paused, menu, wakeTick]);
 

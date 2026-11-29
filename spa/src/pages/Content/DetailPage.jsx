@@ -96,8 +96,6 @@ export function DetailPage({ type }) {
   const kartoonsSlug = location.state?.kartoonsSlug || content?.kartoons_slug || '';
 
   const [creditsTab, setCreditsTab] = useState('cast');
-  const [castSortMode, setCastSortMode] = useState('ranked');
-  const [castLimit, setCastLimit] = useState(25);
 
   const handlePlayClick = useCallback((customResumeTime = null, customSeason = null, customEpisode = null) => {
     if (!content) return;
@@ -397,17 +395,13 @@ export function DetailPage({ type }) {
   const displayedCast = useMemo(() => {
     const list = [...(page.credits || [])];
     if (type === 'series') {
-      if (castSortMode === 'episodes') {
-        list.sort((a, b) => (b.total_episode_count || 0) - (a.total_episode_count || 0));
-      } else {
-        list.sort((a, b) => (b.score || 0) - (a.score || 0) || (a.ranking || 999) - (b.ranking || 999));
-      }
+      list.sort((a, b) => (b.score || 0) - (a.score || 0) || (a.ranking || 999) - (b.ranking || 999));
     }
     return list;
-  }, [page.credits, type, castSortMode]);
+  }, [page.credits, type]);
 
   const activeCreditList = creditsTab === 'cast' ? displayedCast : (page.creditsCrew || []);
-  const visibleCreditList = activeCreditList.slice(0, castLimit);
+  const visibleCreditList = activeCreditList;
 
   // Loading / error states
   if (page.loading || !content) {
@@ -540,14 +534,14 @@ export function DetailPage({ type }) {
               <div className="flex rounded-full bg-white/[0.06] p-1 border border-white/10 text-xs">
                 <button
                   type="button"
-                  onClick={() => { setCreditsTab('cast'); setCastLimit(25); }}
+                  onClick={() => setCreditsTab('cast')}
                   className={`rounded-full px-3 py-1 font-medium transition-all cursor-pointer ${creditsTab === 'cast' ? 'bg-white text-black shadow' : 'text-white/70 hover:text-white'}`}
                 >
                   Cast ({page.credits.length})
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setCreditsTab('crew'); setCastLimit(25); }}
+                  onClick={() => setCreditsTab('crew')}
                   className={`rounded-full px-3 py-1 font-medium transition-all cursor-pointer ${creditsTab === 'crew' ? 'bg-white text-black shadow' : 'text-white/70 hover:text-white'}`}
                 >
                   Crew ({page.creditsCrew.length})
@@ -557,27 +551,6 @@ export function DetailPage({ type }) {
           </div>
 
           <div className="flex items-center gap-3">
-            {/* Sort pills for series cast */}
-            {type === 'series' && creditsTab === 'cast' && page.credits.length > 1 && (
-              <div className="flex items-center gap-1.5 text-xs text-white/60">
-                <span className="hidden sm:inline text-white/40">Sort:</span>
-                <button
-                  type="button"
-                  onClick={() => setCastSortMode('ranked')}
-                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${castSortMode === 'ranked' ? 'bg-amber-500/20 text-amber-300 font-semibold border border-amber-500/40' : 'bg-white/[0.04] text-white/60 hover:text-white'}`}
-                >
-                  Ranked
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCastSortMode('episodes')}
-                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${castSortMode === 'episodes' ? 'bg-amber-500/20 text-amber-300 font-semibold border border-amber-500/40' : 'bg-white/[0.04] text-white/60 hover:text-white'}`}
-                >
-                  Episodes
-                </button>
-              </div>
-            )}
-
             {/* Scroll navigation arrows */}
             {activeCreditList.length > 0 && (
               <div className="hidden items-center gap-2 md:flex">
@@ -605,25 +578,11 @@ export function DetailPage({ type }) {
         {page.creditsLoading ? (
           <CastRowSkeleton />
         ) : visibleCreditList.length > 0 ? (
-          <>
-            <div ref={page.castScrollerRef} className="cast-scroll flex gap-4 overflow-x-auto pb-2">
-              {visibleCreditList.map((person) => (
-                <CastCard key={`${person.id}-${person.credit_id || person.character || person.job}`} person={person} />
-              ))}
-            </div>
-            {activeCreditList.length > 25 && (
-              <div className="mt-3 flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => setCastLimit((prev) => (prev >= activeCreditList.length ? 25 : prev + 35))}
-                  className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-4 py-1.5 text-xs font-medium text-white/80 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
-                >
-                  <span>{castLimit >= activeCreditList.length ? 'Show Less' : `Show More (${activeCreditList.length - visibleCreditList.length} more)`}</span>
-                  <i className={`fas fa-chevron-${castLimit >= activeCreditList.length ? 'up' : 'down'} text-[10px]`} />
-                </button>
-              </div>
-            )}
-          </>
+          <div ref={page.castScrollerRef} className="cast-scroll flex gap-4 overflow-x-auto pb-2">
+            {visibleCreditList.map((person) => (
+              <CastCard key={`${person.id}-${person.credit_id || person.character || person.job}`} person={person} />
+            ))}
+          </div>
         ) : page.creditsError ? (
           <div className="empty-state">Unable to load {creditsTab} right now.</div>
         ) : (

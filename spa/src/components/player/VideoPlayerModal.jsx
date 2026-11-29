@@ -537,7 +537,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     setMenuWakeTick((t) => t + 1);
   }, []);
 
-  // Show Menu button on start, mouse move, or touch; auto-hide after 3.5s when watching.
+  // Show Menu button on start, mouse move, or touch; auto-hide after 2s when watching.
   useEffect(() => {
     if (menuOpen) {
       setShowMenuHint(false);
@@ -548,7 +548,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     const t = window.setTimeout(() => {
       setMenuBtnVisible(false);
       setShowMenuHint(false);
-    }, 3500);
+    }, 2000);
     return () => window.clearTimeout(t);
   }, [menuOpen, menuWakeTick]);
 
@@ -2249,15 +2249,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         )}
       </div>
 
-      {/* Watching: invisible top-left wake sensor when Menu is hidden so cursor/touch over cross-origin iframe wakes Menu */}
+      {/* Watching: full-screen invisible wake sensor when Menu is hidden so cursor/click/touch anywhere wakes Menu */}
       {!menuOpen && !menuBtnVisible && (
         <div
           aria-hidden="true"
-          className="absolute left-0 top-0 z-20 h-28 w-48 bg-transparent"
-          onMouseEnter={wakeMenuBtn}
+          className="absolute inset-0 z-20 bg-transparent"
           onMouseMove={wakeMenuBtn}
           onPointerMove={wakeMenuBtn}
+          onPointerDown={wakeMenuBtn}
           onTouchStart={wakeMenuBtn}
+          onClick={wakeMenuBtn}
         />
       )}
 
