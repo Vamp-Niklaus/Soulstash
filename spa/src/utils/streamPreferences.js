@@ -318,6 +318,44 @@ export function hasSavedSeriesLastStream(request) {
   return Boolean(prefs.seriesLastStreams?.[seriesKey]?.sourceKey);
 }
 
+/**
+ * Sorts playable sources by the user's preference/usage frequency:
+ * 1. Saved stream for this exact movie/episode
+ * 2. Saved last-used stream for this series
+ * 3. Most-used streams for movies or series overall
+ * 4. Original order for ties
+ */
+export function sortSourcesByPreference(request, playableSources = []) {
+  if (!Array.isArray(playableSources) || playableSources.length <= 1) {
+    return playableSources || [];
+  }
+  const prefs = readStreamPrefs();
+  const isSeries = String(request?.mediaType || '').toLowerCase() === 'series';
+  const itemKey = getContentItemStreamKey(request);
+  const seriesKey = getSeriesPrefKey(request);
+  const itemSavedKey = itemKey ? String(prefs.itemStreams?.[itemKey]?.sourceKey || '').toLowerCase() : '';
+  const seriesSavedKey = (isSeries && seriesKey) ? String(prefs.seriesLastStreams?.[seriesKey]?.sourceKey || '').toLowerCase() : '';
+  const counts = isSeries ? (prefs.seriesCounts || {}) : (prefs.movieCounts || {});
+
+  const scoreOf = (src) => {
+    const canonical = getCanonicalSourceKey(src);
+    const rawId = String(src?.id || '').trim().toLowerCase();
+    const rawKey = String(src?.key || '').trim().toLowerCase();
+    const matchesKey = (k) => k && (canonical === k || rawId === k || rawKey === k || (k.startsWith('kartoon-') && canonical === 'kartoon'));
+    let score = 0;
+    if (matchesKey(itemSavedKey)) score += 1_000_000;
+    if (matchesKey(seriesSavedKey)) score += 500_000;
+    const count = Number(counts[canonical] || counts[rawId] || counts[rawKey] || 0);
+    if (count > 0) score += count * 1000;
+    return score;
+  };
+
+  return [...playableSources]
+    .map((src, idx) => ({ src, idx, score: scoreOf(src) }))
+    .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
+    .map((entry) => entry.src);
+}
+
 export function recordStreamSelection(
   request,
   source,

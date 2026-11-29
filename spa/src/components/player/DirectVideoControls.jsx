@@ -3,13 +3,26 @@ import { handleDirectOverlayKey, seekVideo, changeVideoVolume } from './directOv
 import { getMediaDuration, seekTo } from './hlsSession.js';
 import { Capacitor } from '@capacitor/core';
 
-// On the Android app the controls use compact spacing and a taller seek touch area. The seek line is always visible.
 const isNative = Capacitor.isNativePlatform();
 const compact = isNative;
 
-// Control overlay for direct (non-iframe) streams. Layout follows the kartoons.to player.
-// Keys on the focused video: Left/Right seek 10s, Up/Down volume, Enter/Space play/pause (desktop; TV handled by useSpatialNav).
-// Keys on the buttons and sliders: handled by directOverlayNav.js (rows, seek line, volume).
+const KARTOONS_ICONS = {
+  play: '/kartoons-icons/1.png',
+  pause: '/kartoons-icons/2.png',
+  volumeUp: '/kartoons-icons/10.png',
+  volumeMute: '/kartoons-icons/11.png',
+  volumeDown: '/kartoons-icons/9.png',
+  expand: '/kartoons-icons/13.png',
+  compress: '/kartoons-icons/15.png',
+  settings: '/kartoons-icons/17.png',
+  list: '/kartoons-icons/18.png',
+  skipBackward: '/kartoons-icons/19.png',
+  skipForward: '/kartoons-icons/20.png',
+  check: '/kartoons-icons/24.png',
+  subtitles: '/kartoons-icons/27.png',
+  audio: '/kartoons-icons/29.png',
+  buffering: '/kartoons-icons/running.gif'
+};
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const ASPECTS = [
@@ -18,9 +31,9 @@ const ASPECTS = [
   { key: 'fill', label: 'Stretch' }
 ];
 const AUTONEXT_KEY = 'soulstash_autonext';
-const EVENTS = ['play', 'pause', 'timeupdate', 'durationchange', 'loadedmetadata', 'volumechange', 'ratechange', 'waiting', 'playing', 'progress', 'seeking', 'seeked'];
-const ICON_BTN = 'flex h-9 w-9 items-center justify-center rounded-full text-white/95 hover:bg-white/15 focus:outline-none focus:ring-2 focus:ring-red-500 focus-visible:ring-2 focus-visible:ring-red-500';
-const TEXT_BTN = 'flex h-9 items-center justify-center rounded-full px-3 text-xs font-bold text-white/95 hover:bg-white/15 focus:outline-none focus:ring-2 focus:ring-red-500 focus-visible:ring-2 focus-visible:ring-red-500';
+const EVENTS = ['play', 'pause', 'timeupdate', 'durationchange', 'loadedmetadata', 'volumechange', 'ratechange', 'waiting', 'playing', 'canplay', 'progress', 'seeking', 'seeked'];
+const TOP_ICON_BTN = 'relative flex h-7 w-7 sm:h-10 sm:w-10 items-center justify-center rounded-full text-white transition-all duration-300 hover:bg-white/20 hover:scale-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]';
+const TRANSPORT_BTN = 'relative flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full text-white transition-all duration-300 hover:bg-white/20 hover:scale-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]';
 
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -29,7 +42,7 @@ function formatTime(seconds) {
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   const sec = s % 60;
-  return h ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+  return h ? `${h}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
 }
 
 function levelLabel(level) {
@@ -60,15 +73,18 @@ function bufferedEndAt(el) {
 }
 
 export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode }) {
-  const [snap, setSnap] = useState({ paused: true, time: 0, duration: 0, buffered: 0, seeking: false, volume: 1, muted: false, rate: 1, loop: false });
-  const [scrub, setScrub] = useState(null); // seconds while the user is dragging / has just clicked the seek line
+  const [snap, setSnap] = useState({ paused: true, time: 0, duration: 0, buffered: 0, seeking: false, waiting: false, volume: 1, muted: false, rate: 1, loop: false });
+  const [scrub, setScrub] = useState(null);
+  const [hoverSeek, setHoverSeek] = useState(null);
   const scrubRef = useRef(null);
   const scrubTimer = useRef(0);
+  const seekWrapRef = useRef(null);
   const [menu, setMenu] = useState(null);
   const [wakeTick, setWakeTick] = useState(0);
   const [visible, setVisible] = useState(true);
   const [aspectIndex, setAspectIndex] = useState(0);
   const [autoNext, setAutoNext] = useState(readAutoNext);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const overlayRef = useRef(null);
   const autoNextRef = useRef(autoNext);
   const onNextRef = useRef(onNextEpisode);
@@ -77,7 +93,24 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
 
   const wake = () => setWakeTick((t) => t + 1);
 
-  // Menus: when one opens, focus moves onto its current option. When it closes, focus returns to the button that opened it.
+  useEffect(() => {
+    Object.values(KARTOONS_ICONS).forEach((src) => {
+      const img = new Image();
+      img.src = src;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement || document.webkitFullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    document.addEventListener('webkitfullscreenchange', onFs);
+    onFs();
+    return () => {
+      document.removeEventListener('fullscreenchange', onFs);
+      document.removeEventListener('webkitfullscreenchange', onFs);
+    };
+  }, []);
+
   const menuOpenerRef = useRef(null);
   const prevMenuRef = useRef(null);
   useEffect(() => {
@@ -101,27 +134,32 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     return () => window.cancelAnimationFrame(frame);
   }, [menu]);
 
-  // Mirror the video element's state into React state.
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return undefined;
-    const sync = () => setSnap({
-      paused: el.paused,
-      time: el.currentTime || 0,
-      duration: getMediaDuration(el, hlsRef?.current),
-      buffered: bufferedEndAt(el),
-      seeking: el.seeking,
-      volume: el.volume,
-      muted: el.muted,
-      rate: el.playbackRate,
-      loop: el.loop
+    const sync = (ev) => setSnap((prev) => {
+      const evType = ev?.type;
+      let waiting = prev.waiting;
+      if (evType === 'waiting' || evType === 'seeking') waiting = true;
+      else if (evType === 'playing' || evType === 'canplay' || evType === 'seeked' || (!el.paused && el.readyState >= 3)) waiting = false;
+      return {
+        paused: el.paused,
+        time: el.currentTime || 0,
+        duration: getMediaDuration(el, hlsRef?.current),
+        buffered: bufferedEndAt(el),
+        seeking: el.seeking,
+        waiting,
+        volume: el.volume,
+        muted: el.muted,
+        rate: el.playbackRate,
+        loop: el.loop
+      };
     });
     EVENTS.forEach((ev) => el.addEventListener(ev, sync));
     sync();
     return () => EVENTS.forEach((ev) => el.removeEventListener(ev, sync));
   }, [videoRef, hlsRef]);
 
-  // Auto next: when the episode ends, move on if the option is on and a next episode exists.
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return undefined;
@@ -132,7 +170,6 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     return () => el.removeEventListener('ended', onEnded);
   }, [videoRef]);
 
-  // Keyboard on the focused video (desktop). TV mode is handled earlier by useSpatialNav.
   useEffect(() => {
     if (isTv) return undefined;
     const el = videoRef.current;
@@ -156,7 +193,6 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     return () => el.removeEventListener('keydown', onKey);
   }, [videoRef, isTv]);
 
-  // TV: any remote key shows the controls, so focus never lands on a hidden button.
   useEffect(() => {
     if (!isTv) return undefined;
     const onKey = () => setWakeTick((t) => t + 1);
@@ -164,14 +200,11 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     return () => window.removeEventListener('keydown', onKey, true);
   }, [isTv]);
 
-  // Apply aspect ratio to the video element.
   useEffect(() => {
     const el = videoRef.current;
     if (el) el.style.objectFit = ASPECTS[aspectIndex].key;
   }, [videoRef, aspectIndex]);
 
-  // Hide the chrome after 3s of playback with no activity. Stay open while a menu is up
-  // or while focus is on one of the controls.
   useEffect(() => {
     if (snap.paused || menu) {
       setVisible(true);
@@ -187,9 +220,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
 
   const togglePlay = () => { const v = el(); if (v) togglePlayEl(v); };
   const skip = (delta) => { const v = el(); if (v) seekVideo(v, delta); };
-  // Seek line: while the user drags we only move the thumb; the real seek happens once they pause or
-  // release. Seeking on every pixel made hls.js abort each chunk it had just started downloading,
-  // so nothing ever finished loading and playback fell back to the old chunks.
+
   const commitSeek = () => {
     window.clearTimeout(scrubTimer.current);
     const target = scrubRef.current;
@@ -207,8 +238,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     scrubTimer.current = window.setTimeout(commitSeek, 250);
   };
   useEffect(() => () => window.clearTimeout(scrubTimer.current), []);
-  // A press on the seek bar starts a drag: moving only previews, release seeks. A plain click (no drag)
-  // seeks straight away from the change itself.
+
   const draggingSeekRef = useRef(false);
   const handleSeekChange = (value) => {
     const n = Number(value) || 0;
@@ -236,7 +266,6 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     v.muted = next === 0;
   };
 
-  // Desktop: arrow keys move between rows and buttons, and the seek and volume lines adjust playback.
   const onOverlayKey = (e) => {
     if (isTv) return;
     wake();
@@ -253,7 +282,6 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     }
   };
 
-  // Track lists: text tracks from the video element, audio and quality from hls.js.
   const v = el();
   const subtitleTracks = v ? Array.from(v.textTracks || []).filter((t) => t.kind === 'subtitles' || t.kind === 'captions') : [];
   const activeSubtitle = subtitleTracks.find((t) => t.mode === 'showing');
@@ -320,6 +348,12 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           keepOpen: true,
           onSelect: () => setMenu('subtitles')
         },
+        ...(audioTracks.length > 0 ? [{
+          label: 'Audio',
+          value: audioTracks[hls?.audioTrack || 0]?.name || 'Default',
+          keepOpen: true,
+          onSelect: () => setMenu('audio')
+        }] : []),
         { label: 'Playback speed', value: `${snap.rate}x`, keepOpen: true, onSelect: cycleSpeed },
         { label: 'Aspect ratio', value: ASPECTS[aspectIndex].label, keepOpen: true, onSelect: cycleAspect },
         { label: 'Loop', value: snap.loop ? 'On' : 'Off', keepOpen: true, onSelect: toggleLoop },
@@ -329,45 +363,91 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   };
   const openMenu = menus[menu];
 
+  const volIcon = (snap.muted || snap.volume === 0)
+    ? KARTOONS_ICONS.volumeMute
+    : snap.volume < 0.5
+    ? KARTOONS_ICONS.volumeDown
+    : KARTOONS_ICONS.volumeUp;
+
   return (
     <div
       ref={overlayRef}
       data-direct-player="true"
       className="absolute inset-0 z-10 flex flex-col justify-between select-none"
+      style={{
+        background: visible
+          ? 'linear-gradient(to bottom, rgba(0,0,0,0.7) 0%, rgba(0,0,0,0) 20%, rgba(0,0,0,0) 80%, rgba(0,0,0,0.7) 100%)'
+          : 'transparent',
+        transition: 'background 0.3s ease'
+      }}
       onPointerMove={wake}
       onPointerDown={wake}
       onFocusCapture={wake}
       onKeyDown={onOverlayKey}
-      onClick={(e) => { if (e.target === e.currentTarget && !menu) togglePlay(); }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          if (menu) setMenu(null);
+          else togglePlay();
+        }
+      }}
     >
-      {/* Row 0: title and CC / audio / quality / settings. Opacity only, so the bar still takes mouse input while faded. */}
+      {/* Row 0: Kartoons top header — "Paused | Title" & Subtitles / Quality / Settings */}
       <div
         data-direct-row="0"
-        className={`flex items-start justify-between gap-2 bg-gradient-to-b from-black/70 to-transparent px-4 ${compact ? 'pb-4' : 'pb-8'} pt-3 transition-opacity duration-300 ${visible ? 'opacity-100' : 'opacity-0'}`}
+        className={`flex items-center justify-between gap-2 p-2 sm:p-2.5 transition-opacity duration-300 ${visible ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
       >
-        <div className="min-w-0 truncate text-sm font-semibold text-white/95">{title}</div>
-        <div className="flex shrink-0 items-center gap-1">
-          <button type="button" className={ICON_BTN} aria-label="Subtitles" aria-expanded={menu === 'subtitles'} onClick={() => setMenu(menu === 'subtitles' ? null : 'subtitles')}>
-            <i className="fas fa-closed-captioning text-sm" />
+        <div
+          className="min-w-0 max-w-[65%] sm:max-w-[70%] truncate pr-2 text-sm sm:text-base font-semibold text-white"
+          style={{ textShadow: '0 0 4px rgba(0, 0, 0, 0.8)' }}
+        >
+          {snap.paused ? 'Paused' : 'Playing'} | {title}
+        </div>
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+          <button
+            type="button"
+            className={TOP_ICON_BTN}
+            title="Subtitles"
+            aria-label="Subtitles"
+            aria-expanded={menu === 'subtitles'}
+            onClick={() => setMenu(menu === 'subtitles' ? null : 'subtitles')}
+          >
+            <img src={KARTOONS_ICONS.subtitles} alt="subtitles" className="h-5 w-5 sm:h-6 sm:w-6 object-contain" />
           </button>
-          <button type="button" className={ICON_BTN} aria-label="Audio" aria-expanded={menu === 'audio'} onClick={() => setMenu(menu === 'audio' ? null : 'audio')}>
-            <i className="fas fa-headphones text-sm" />
+          <button
+            type="button"
+            className={TOP_ICON_BTN}
+            title={`Quality (${currentLevel ? levelLabel(currentLevel) : 'Auto'})`}
+            aria-label="Quality"
+            aria-expanded={menu === 'quality'}
+            onClick={() => setMenu(menu === 'quality' ? null : 'quality')}
+          >
+            <img src={KARTOONS_ICONS.list} alt="quality" className="h-5 w-5 sm:h-6 sm:w-6 object-contain" />
           </button>
-          <button type="button" className={TEXT_BTN} aria-label="Quality" aria-expanded={menu === 'quality'} onClick={() => setMenu(menu === 'quality' ? null : 'quality')}>
-            {currentLevel ? levelLabel(currentLevel) : 'Auto'}
-          </button>
-          <button type="button" className={ICON_BTN} aria-label="Settings" aria-expanded={menu === 'settings'} onClick={() => setMenu(menu === 'settings' ? null : 'settings')}>
-            <i className="fas fa-cog text-sm" />
+          <button
+            type="button"
+            className={TOP_ICON_BTN}
+            title="Settings"
+            aria-label="Settings"
+            aria-expanded={menu === 'settings'}
+            onClick={() => setMenu(menu === 'settings' ? null : 'settings')}
+          >
+            <img src={KARTOONS_ICONS.settings} alt="settings" className="h-5 w-5 sm:h-6 sm:w-6 object-contain" />
           </button>
         </div>
       </div>
 
-      {/* Popup menu for the open option */}
+      {/* Kartoons frosted popup menu */}
       {openMenu && (
-        <div data-direct-menu="true" className="absolute right-3 top-14 z-30 max-h-[60%] w-60 overflow-y-auto rounded-xl border border-white/10 bg-black/90 p-2 text-sm text-white shadow-xl">
-          <div className="px-2 pb-1 text-xs font-bold uppercase tracking-wider text-white/60">{openMenu.title}</div>
+        <div
+          data-direct-menu="true"
+          className="absolute right-2.5 top-10 sm:right-4 sm:top-12 z-30 max-h-[180px] sm:max-h-[250px] w-44 sm:w-60 overflow-y-auto rounded-[6px] p-1.5 sm:p-2.5 text-xs sm:text-sm text-white shadow-[0_4px_12px_rgba(0,0,0,0.25)]"
+          style={{ backgroundColor: 'rgba(25, 25, 25, 0.85)', backdropFilter: 'blur(10px)' }}
+        >
+          <div className="px-2 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-white/60">
+            {openMenu.title}
+          </div>
           {openMenu.items.length === 0 ? (
-            <div className="px-2 py-2 text-white/60">Not available for this stream</div>
+            <div className="px-2 py-2 text-xs text-white/60">Not available for this stream</div>
           ) : openMenu.items.map((item) => (
             <button
               key={item.label}
@@ -377,50 +457,109 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
                 item.onSelect();
                 if (!item.keepOpen) setMenu(null);
               }}
-              className={`flex w-full items-center justify-between rounded-lg px-2 py-2 text-left hover:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${item.active ? 'text-red-400' : ''}`}
+              className="flex w-full items-center justify-between rounded-[6px] px-2 py-1.5 sm:py-2 text-left transition-all hover:bg-white/15 hover:translate-x-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]"
             >
-              <span>{item.label}</span>
+              <span className={item.active ? 'font-bold text-[#3b82f6]' : 'text-white'}>{item.label}</span>
               {item.value !== undefined ? (
-                <span className="text-xs text-white/70">{item.value}</span>
+                <span className="text-[11px] text-[#3b82f6] font-semibold">{item.value}</span>
               ) : (
-                item.active && <span aria-hidden="true">✓</span>
+                item.active && <img src={KARTOONS_ICONS.check} alt="selected" className="h-3.5 w-3.5 object-contain" />
               )}
             </button>
           ))}
         </div>
       )}
 
-      {/* Row 1: -10s / play-pause / +10s */}
+      {/* Center controls: Big Play/Pause & Side Skip -10s / +10s */}
       <div
         data-direct-row="1"
-        className={`flex items-center justify-center ${compact ? 'gap-6' : 'gap-10'} transition-opacity duration-300 ${visible ? 'opacity-100' : 'opacity-0'}`}
+        className={`pointer-events-none relative flex-1 transition-opacity duration-300 ${visible ? 'opacity-100' : 'opacity-0'}`}
       >
-        <button type="button" className={ICON_BTN} onClick={() => skip(-10)} aria-label="Back 10 seconds">
-          <i className="fas fa-undo text-xl" />
+        <button
+          type="button"
+          onClick={() => skip(-10)}
+          aria-label="Skip 10 seconds backward"
+          className={`pointer-events-auto absolute left-4 sm:left-5 top-1/2 -translate-y-1/2 flex h-10 w-10 sm:h-12 sm:w-12 items-center justify-center rounded-full transition-transform hover:scale-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? '' : 'pointer-events-none'}`}
+          style={{ filter: 'drop-shadow(0 0 5px rgba(0, 0, 0, 0.5))' }}
+        >
+          <img src={KARTOONS_ICONS.skipBackward} alt="skipBackward" className="h-6 w-6 sm:h-7 sm:w-7 object-contain" />
         </button>
-        <button type="button" className={`${ICON_BTN} ${compact ? 'h-12 w-12' : 'h-16 w-16'} bg-black/30`} onClick={togglePlay} aria-label={snap.paused ? 'Play' : 'Pause'}>
-          <i className={`fas ${snap.paused ? 'fa-play' : 'fa-pause'} text-2xl`} />
-        </button>
-        <button type="button" className={ICON_BTN} onClick={() => skip(10)} aria-label="Forward 10 seconds">
-          <i className="fas fa-redo text-xl" />
+
+        {!snap.waiting && (
+          <button
+            type="button"
+            onClick={togglePlay}
+            aria-label={snap.paused ? 'Play' : 'Pause'}
+            className={`pointer-events-auto absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex h-12 w-12 sm:h-20 sm:w-20 items-center justify-center rounded-full transition-transform hover:scale-125 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? '' : 'pointer-events-none'}`}
+            style={{ filter: 'drop-shadow(0 0 8px rgba(0, 0, 0, 0.7))' }}
+          >
+            <img
+              src={snap.paused ? KARTOONS_ICONS.play : KARTOONS_ICONS.pause}
+              alt={snap.paused ? 'play' : 'pause'}
+              className="h-9 w-9 sm:h-12 sm:w-12 object-contain"
+            />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => skip(10)}
+          aria-label="Skip 10 seconds forward"
+          className={`pointer-events-auto absolute right-4 sm:right-5 top-1/2 -translate-y-1/2 flex h-10 w-10 sm:h-12 sm:w-12 items-center justify-center rounded-full transition-transform hover:scale-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? '' : 'pointer-events-none'}`}
+          style={{ filter: 'drop-shadow(0 0 5px rgba(0, 0, 0, 0.5))' }}
+        >
+          <img src={KARTOONS_ICONS.skipForward} alt="skipForward" className="h-6 w-6 sm:h-7 sm:w-7 object-contain" />
         </button>
       </div>
 
-      {/* Bottom: seek line and transport row */}
-      <div style={{ paddingBottom: compact ? 'calc(env(safe-area-inset-bottom, 0px) + 0.5rem)' : 'calc(env(safe-area-inset-bottom, 0px) + 1.25rem)' }} className={`bg-gradient-to-t from-black/80 to-transparent px-3 ${compact ? 'pt-2' : 'pt-8'} transition-opacity duration-300 ${visible ? 'opacity-100' : 'opacity-0'}`}>
-        <div data-direct-row="2" className="group relative mb-2 flex items-center h-8 cursor-pointer">
+      {/* Buffering overlay with running.gif */}
+      {snap.waiting && (
+        <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5 p-3">
+          <img src={KARTOONS_ICONS.buffering} alt="Buffering..." className="h-[60px] sm:h-[80px] w-auto object-contain" />
+          <div className="text-[10px] sm:text-[11px] font-medium text-white" style={{ textShadow: '0 0 4px rgba(0,0,0,0.8)' }}>
+            Buffering...
+          </div>
+        </div>
+      )}
+
+      {/* Bottom: Kartoons seek bar & transport row */}
+      <div
+        style={{ paddingBottom: compact ? 'calc(env(safe-area-inset-bottom, 0px) + 6px)' : 'calc(env(safe-area-inset-bottom, 0px) + 10px)' }}
+        className={`px-2 sm:px-3 pt-2 transition-opacity duration-300 ${visible ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+      >
+        <div
+          ref={seekWrapRef}
+          data-direct-row="2"
+          className="group relative mb-2 flex h-5 items-center cursor-pointer"
+          onMouseMove={(e) => {
+            const rect = seekWrapRef.current?.getBoundingClientRect();
+            const dur = snap.duration || 0;
+            if (!rect || !dur) return;
+            const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+            setHoverSeek({ leftPx: x, time: (x / rect.width) * dur });
+          }}
+          onMouseLeave={() => setHoverSeek(null)}
+        >
+          {hoverSeek && (
+            <div
+              className="pointer-events-none absolute bottom-full mb-2 -translate-x-1/2 rounded-[6px] bg-black/80 px-2 py-1 text-[11px] text-white"
+              style={{ left: `${hoverSeek.leftPx}px` }}
+            >
+              {formatTime(hoverSeek.time)}
+            </div>
+          )}
           {(() => {
             const dur = snap.duration || 0;
             const shown = scrub !== null ? scrub : snap.time;
             const pct = (x) => (dur > 0 ? Math.max(0, Math.min(100, (x / dur) * 100)) : 0);
             return (
               <>
-                <div className="pointer-events-none absolute inset-x-0 h-2 overflow-hidden rounded-full bg-white/25 transition-all group-hover:h-3 group-focus-within:h-3">
-                  <div className="absolute inset-y-0 left-0 bg-white/40" style={{ width: `${pct(snap.buffered)}%` }} />
-                  <div className="absolute inset-y-0 left-0 bg-red-600" style={{ width: `${pct(shown)}%` }} />
+                <div className="pointer-events-none relative h-1 w-full overflow-hidden rounded-[6px] bg-white/30">
+                  <div className="absolute inset-y-0 left-0 bg-white/50 rounded-[1.5px]" style={{ width: `${pct(snap.buffered)}%` }} />
+                  <div className="absolute inset-y-0 left-0 bg-[#3b82f6] rounded-[1.5px]" style={{ width: `${pct(shown)}%` }} />
                 </div>
                 <div
-                  className={`pointer-events-none absolute h-4 w-4 -translate-x-1/2 rounded-full border-2 border-white bg-red-600 shadow-[0_0_8px_rgba(220,38,38,0.9)] transition-all group-hover:h-5 group-hover:w-5 group-focus-within:h-5 group-focus-within:w-5 ${snap.seeking ? 'animate-pulse' : ''}`}
+                  className={`pointer-events-none absolute h-2.5 w-2.5 sm:h-3 sm:w-3 -translate-x-1/2 rounded-full bg-[#3b82f6] shadow-[0_0_5px_rgba(0,0,0,0.5)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity ${snap.seeking ? 'opacity-100 animate-pulse' : ''}`}
                   style={{ left: `${pct(shown)}%` }}
                 />
                 <input
@@ -444,41 +583,49 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
             );
           })()}
         </div>
-        <div data-direct-row="3" className="flex items-center gap-1">
-          <button type="button" className={ICON_BTN} onClick={togglePlay} aria-label={snap.paused ? 'Play' : 'Pause'}>
-            <i className={`fas ${snap.paused ? 'fa-play' : 'fa-pause'} text-sm`} />
-          </button>
-          {onPrevEpisode && (
-            <button type="button" className={ICON_BTN} onClick={onPrevEpisode} aria-label="Previous episode">
-              <i className="fas fa-step-backward text-sm" />
+
+        <div data-direct-row="3" className="flex items-center justify-between">
+          <div className="flex items-center">
+            <button type="button" className={TRANSPORT_BTN} onClick={togglePlay} aria-label={snap.paused ? 'Play' : 'Pause'} title={snap.paused ? 'Play' : 'Pause'}>
+              <img src={snap.paused ? KARTOONS_ICONS.play : KARTOONS_ICONS.pause} alt={snap.paused ? 'play' : 'pause'} className="h-4 w-4 sm:h-5 sm:w-5 object-contain" />
             </button>
-          )}
-          {onNextEpisode && (
-            <button type="button" className={ICON_BTN} onClick={onNextEpisode} aria-label="Next episode">
-              <i className="fas fa-step-forward text-sm" />
-            </button>
-          )}
-          <button type="button" className={ICON_BTN} onClick={toggleMute} aria-label={snap.muted ? 'Unmute' : 'Mute'}>
-            <i className={`fas ${snap.muted || snap.volume === 0 ? 'fa-volume-mute' : 'fa-volume-up'} text-xs`} />
-          </button>
-          <input
-            type="range"
-            aria-label="Volume"
-            data-direct-slider="volume"
-            min={0}
-            max={1}
-            step={0.05}
-            value={snap.muted ? 0 : snap.volume}
-            onChange={(e) => setVolume(e.target.value)}
-            className="w-20 accent-white"
-          />
-          <span className="ml-2 font-mono text-xs text-white/85">
-            {formatTime(snap.time)} / {formatTime(snap.duration)}
-          </span>
-          <div className="ml-auto flex items-center gap-1">
+            {onPrevEpisode && (
+              <button type="button" className={TRANSPORT_BTN} onClick={onPrevEpisode} aria-label="Previous episode" title="Previous episode">
+                <i className="fas fa-step-backward text-xs sm:text-sm" />
+              </button>
+            )}
+            {onNextEpisode && (
+              <button type="button" className={TRANSPORT_BTN} onClick={onNextEpisode} aria-label="Next episode" title="Next episode">
+                <i className="fas fa-step-forward text-xs sm:text-sm" />
+              </button>
+            )}
+            <div className="mx-1.5 sm:mx-2.5 font-mono text-[11px] sm:text-[13px] text-white">
+              {formatTime(snap.time)} / {formatTime(snap.duration)}
+            </div>
+            <div className="flex items-center">
+              <button type="button" className={TRANSPORT_BTN} onClick={toggleMute} aria-label={snap.muted ? 'Unmute' : 'Mute'} title={snap.muted ? 'Unmute' : 'Mute'}>
+                <img src={volIcon} alt="volume" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" />
+              </button>
+              <div className="hidden sm:flex items-center w-20 hover:w-24 ml-1.5 transition-all duration-300">
+                <input
+                  type="range"
+                  aria-label="Volume"
+                  data-direct-slider="volume"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={snap.muted ? 0 : snap.volume}
+                  onChange={(e) => setVolume(e.target.value)}
+                  className="h-1 w-full cursor-pointer accent-white"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center">
             {onToggleFullscreen && (
-              <button type="button" className={ICON_BTN} onClick={onToggleFullscreen} aria-label="Fullscreen">
-                <i className="fas fa-expand text-sm" />
+              <button type="button" className={TRANSPORT_BTN} onClick={onToggleFullscreen} aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'} title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}>
+                <img src={isFullscreen ? KARTOONS_ICONS.compress : KARTOONS_ICONS.expand} alt="fullscreen" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" />
               </button>
             )}
           </div>

@@ -59,7 +59,8 @@ import {
   resolvePreferredSource,
   recordStreamSelection,
   getContentItemStreamKey,
-  hasSavedSeriesLastStream
+  hasSavedSeriesLastStream,
+  sortSourcesByPreference
 } from '../../utils/streamPreferences.js';
 import { saveWatchProgress, removeWatchProgress, advanceToNextEpisodeOrRemove, getSavedProgress, markEpisodeWatched, saveNextEpisodeProgress } from '../../utils/watchProgress.js';
 
@@ -113,6 +114,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const [scale, setScale] = useState(1.0);
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuBtnVisible, setMenuBtnVisible] = useState(true);
+  const [menuWakeTick, setMenuWakeTick] = useState(0);
   const [showMenuHint, setShowMenuHint] = useState(true);
   const [isUnifiedFs, setIsUnifiedFs] = useState(false);
   const [playerDisplayMode, setPlayerDisplayMode] = useState(3);
@@ -529,15 +532,38 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     };
   }, []);
 
+  const wakeMenuBtn = useCallback(() => {
+    setMenuBtnVisible(true);
+    setMenuWakeTick((t) => t + 1);
+  }, []);
+
+  // Show Menu button on start, mouse move, or touch; auto-hide after 3.5s when watching.
   useEffect(() => {
     if (menuOpen) {
       setShowMenuHint(false);
+      setMenuBtnVisible(false);
       return undefined;
     }
-    setShowMenuHint(true);
-    const t = window.setTimeout(() => setShowMenuHint(false), 4000);
+    setMenuBtnVisible(true);
+    const t = window.setTimeout(() => {
+      setMenuBtnVisible(false);
+      setShowMenuHint(false);
+    }, 3500);
     return () => window.clearTimeout(t);
-  }, [menuOpen]);
+  }, [menuOpen, menuWakeTick]);
+
+  useEffect(() => {
+    if (menuOpen) return undefined;
+    const onActivity = () => wakeMenuBtn();
+    window.addEventListener('mousemove', onActivity, { passive: true });
+    window.addEventListener('pointermove', onActivity, { passive: true });
+    window.addEventListener('touchstart', onActivity, { passive: true });
+    return () => {
+      window.removeEventListener('mousemove', onActivity);
+      window.removeEventListener('pointermove', onActivity);
+      window.removeEventListener('touchstart', onActivity);
+    };
+  }, [menuOpen, wakeMenuBtn]);
 
   const toggleUnifiedFs = useCallback(() => {
     const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
@@ -558,8 +584,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       setSourcesExpanded(false);
       return;
     }
-    if (!menuOpen) {
-      setMenuOpen(true);
+    if (menuOpen) {
+      setMenuOpen(false);
       return;
     }
     handleCloseClick();
@@ -1094,9 +1120,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         setSourcesExpanded(false);
         return;
       }
-      if (!menuOpen) {
+      if (menuOpen) {
         try { window.history.pushState({ playerOpen: true }, ''); } catch (e) {}
-        setMenuOpen(true);
+        setMenuOpen(false);
         return;
       }
       handleCloseClick();
@@ -1968,8 +1994,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const playableSourcesCount = displayedSources.filter((s) => s.url && !failedUrls.has(s.url)).length;
   const quickSources = useMemo(() => {
     const playable = displayedSources.filter((s) => s.url && !failedUrls.has(s.url));
-    return playable.slice(0, 8);
-  }, [displayedSources, failedUrls]);
+    return sortSourcesByPreference(request, playable);
+  }, [displayedSources, failedUrls, request]);
 
   const renderSourceDrawerItem = (source) => {
     const isActive = Boolean(activeUrl && source.url && activeUrl === source.url);
@@ -2015,6 +2041,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       className="fixed inset-0 z-[1000000] overflow-hidden bg-black text-white select-none"
       data-player-modal="true"
       data-player-mode={playerDisplayMode}
+      onMouseMove={wakeMenuBtn}
+      onPointerMove={wakeMenuBtn}
+      onTouchStart={wakeMenuBtn}
     >
       {/* Source's own player / Direct HLS video */}
       <div
@@ -2218,25 +2247,27 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         )}
       </div>
 
-      {/* Watching: small floating Menu button in top-left */}
+      {/* Watching: small floating Menu button in top-left (positioned below stream title/year, auto-hides after 3.5s) */}
       {!menuOpen && (
         <div
-          className="absolute left-3 z-20 flex items-center gap-2"
-          style={{ top: isAndroid ? 'max(env(safe-area-inset-top, 0px), 16px)' : '12px' }}
+          className={`absolute left-3 z-20 flex items-center gap-2 transition-opacity duration-300 ${
+            menuBtnVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+          style={{ top: isAndroid ? 'calc(max(env(safe-area-inset-top, 0px), 16px) + 44px)' : '56px' }}
         >
           <button
             type="button"
             data-player-action="true"
             onClick={() => setMenuOpen(true)}
             aria-label="Open menu"
-            className="flex items-center gap-2 rounded-full bg-black/65 px-4 py-2 text-xs sm:text-sm font-medium text-white/90 opacity-75 backdrop-blur-sm transition-opacity hover:opacity-100 border border-white/10"
+            className="flex items-center gap-2 rounded-full bg-black/70 px-4 py-2 text-xs sm:text-sm font-medium text-white/95 backdrop-blur-sm transition-colors hover:bg-black/85 border border-white/15 shadow-lg"
           >
             <i className="fas fa-bars text-xs" />
             <span>Menu</span>
           </button>
           {showMenuHint && (
-            <span className="hidden sm:inline-block rounded-full bg-black/60 px-3 py-1.5 text-xs text-white/60 backdrop-blur-sm">
-              Press Back or Esc for sources
+            <span className="hidden sm:inline-block rounded-full bg-black/65 px-3 py-1.5 text-xs text-white/65 backdrop-blur-sm">
+              Press Back to close player
             </span>
           )}
         </div>
@@ -2326,11 +2357,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           {/* Bottom Bar */}
           <div className="grid gap-3 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 pb-5 pt-12 sm:px-6">
             {quickSources.length > 0 && (
-              <div className="grid gap-1.5">
+              <div className="grid gap-1.5 min-w-0">
                 <div className="text-[11px] font-semibold uppercase tracking-widest text-white/50">
                   Quick sources
                 </div>
-                <div className="flex gap-2 overflow-x-auto pb-1 filter-scrollbar">
+                <div className="flex flex-nowrap items-center gap-2 overflow-hidden pb-1">
                   {quickSources.map((source) => {
                     const isActive = Boolean(activeUrl && source.url && activeUrl === source.url);
                     return (
