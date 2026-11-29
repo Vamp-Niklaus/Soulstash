@@ -84,6 +84,8 @@ INTERVIEW_PREPARATION.md
 *.sig
 /release-*/
 /release-apk/
+/spa/download.zip
+/spa/download_extracted/
 
 # ============================================================
 # LOGS & OS FILES

@@ -112,10 +112,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const [iframeReloadKey, setIframeReloadKey] = useState(0);
   const [scale, setScale] = useState(1.0);
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
-  const [playerDisplayMode, setPlayerDisplayMode] = useState(1);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [showMenuHint, setShowMenuHint] = useState(true);
+  const [isUnifiedFs, setIsUnifiedFs] = useState(false);
+  const [playerDisplayMode, setPlayerDisplayMode] = useState(3);
   const [isStreamLoading, setIsStreamLoading] = useState(true);
   const [isDirectVideoPlaying, setIsDirectVideoPlaying] = useState(false);
   const [isSizeFocusedVisual, setIsSizeFocusedVisual] = useState(false);
+  const rootRef = useRef(null);
   const iframeRef = useRef(null);
   const directVideoRef = useRef(null);
   // Wraps the direct <video> and its on-screen controls. Fullscreen targets this, so the controls stay visible.
@@ -126,7 +130,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const sourceToggleRef = useRef(null);
   const sourceHideRef = useRef(null);
   const focusSourceAfterExpandRef = useRef(false);
-  const playerDisplayModeRef = useRef(1);
+  const playerDisplayModeRef = useRef(3);
   // When the Back key was already handled by the key handler, the browser's history-back that
   // follows must not run a second action (the iframe path only gets the history-back).
   const lastBackHandledAtRef = useRef(0);
@@ -509,63 +513,57 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     }
   }, [isTv, updatePlayerDisplayMode]);
 
+  // Auto-enter fullscreen on mount for web/desktop; Capacitor Android uses full-bleed fixed inset-0.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) {
+      rootRef.current?.requestFullscreen?.().catch(() => {});
+    }
+    const onFsChange = () => {
+      setIsUnifiedFs(Boolean(document.fullscreenElement || document.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (menuOpen) {
+      setShowMenuHint(false);
+      return undefined;
+    }
+    setShowMenuHint(true);
+    const t = window.setTimeout(() => setShowMenuHint(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [menuOpen]);
+
+  const toggleUnifiedFs = useCallback(() => {
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl) {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      if (exit) Promise.resolve(exit.call(document)).catch(() => {});
+    } else if (!Capacitor.isNativePlatform()) {
+      const target = rootRef.current;
+      const req = target?.requestFullscreen || target?.webkitRequestFullscreen;
+      if (req) Promise.resolve(req.call(target)).catch(() => {});
+    }
+  }, []);
+
   const handlePlayerBackEvent = useCallback((event) => {
     event?.preventDefault?.();
     lastBackHandledAtRef.current = Date.now();
-    const mode = playerDisplayModeRef.current;
-    console.info('[Soulstash Player Focus] back key', {
-      mode,
-      zone: focusZoneRef.current,
-      active: document.activeElement?.tagName || null,
-      activeLabel: document.activeElement?.getAttribute?.('aria-label') || null
-    });
-    // Only the internal (kartoon) player gets the extra focus rules; iframe streams keep the original zone-only rule.
-    const isDirectUi = Boolean(document.querySelector('[data-direct-player]'));
-    const onDirectOverlay = isDirectUi && Boolean(document.activeElement?.closest?.('[data-direct-player]'));
-    const isPlaybackFocused = focusZoneRef.current === 'playback' || onDirectOverlay || document.activeElement?.tagName === 'IFRAME' || document.activeElement === directVideoRef.current;
-
-    if (mode === 3) {
-      try {
-        const exit = document.exitFullscreen || document.webkitExitFullscreen;
-        if (exit && (document.fullscreenElement || document.webkitFullscreenElement)) {
-          Promise.resolve(exit.call(document)).catch(() => {});
-        }
-      } catch (_) {}
-
-      updatePlayerDisplayMode(2);
-      setSourcesExpanded(true);
-      focusSizeControl();
-      return;
-    }
-
-    if (mode === 2) {
-      setSourcesExpanded(false);
-      updatePlayerDisplayMode(1);
-      focusSizeControl();
-      return;
-    }
-
     if (sourcesExpanded) {
       setSourcesExpanded(false);
-      focusSizeControl();
       return;
     }
-
-    const sizeBtn = fullscreenButtonRef.current || playerBoxRef.current?.querySelector('button[data-player-size="true"]');
-    const isSizeFocused = Boolean(
-      document.activeElement === sizeBtn ||
-      sizeBtn?.classList.contains('tv-focused') ||
-      sizeFocusedRef.current ||
-      (Date.now() - sizeFocusLastAtRef.current < 500)
-    );
-
-    if (isPlaybackFocused && !isSizeFocused) {
-      focusSizeControl();
+    if (!menuOpen) {
+      setMenuOpen(true);
       return;
     }
-
     handleCloseClick();
-  }, [focusSizeControl, handleCloseClick, sourcesExpanded, updatePlayerDisplayMode]);
+  }, [handleCloseClick, menuOpen, sourcesExpanded]);
 
   useEffect(() => {
     window.addEventListener('soulstash:player-back', handlePlayerBackEvent);
@@ -1086,71 +1084,21 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
 
     const handlePopState = () => {
       if (isClosingRef.current) return;
-      const isDirectUi = Boolean(document.querySelector('[data-direct-player]'));
       // Debounce: if the back key or native back handler already handled this Back press, skip the history-back that follows.
       if (Date.now() - lastBackHandledAtRef.current < 500) {
         try { window.history.pushState({ playerOpen: true }, ''); } catch (e) {}
         return;
       }
-      console.info('[Soulstash Player Focus] back history', {
-        mode: playerDisplayModeRef.current,
-        zone: focusZoneRef.current,
-        active: document.activeElement?.tagName || null,
-        activeLabel: document.activeElement?.getAttribute?.('aria-label') || null
-      });
-      const mode = playerDisplayModeRef.current;
-      const onDirectOverlay = isDirectUi && Boolean(document.activeElement?.closest?.('[data-direct-player]'));
-      // Phone (Android app, no remote) with the internal player: there is no visible focus, so Back steps the mode down directly.
-      const phoneDirectBack = isDirectUi
-        && Capacitor.isNativePlatform()
-        && !document.documentElement.classList.contains('layout-tv-mode');
-      const isPlaybackFocused = !phoneDirectBack && (focusZoneRef.current === 'playback' || onDirectOverlay || document.activeElement?.tagName === 'IFRAME' || document.activeElement === directVideoRef.current);
-
-      if (mode === 3) {
-        try { window.history.pushState({ playerOpen: true }, ''); } catch (e) {}
-        try {
-          const exit = document.exitFullscreen || document.webkitExitFullscreen;
-          if (exit && (document.fullscreenElement || document.webkitFullscreenElement)) {
-            Promise.resolve(exit.call(document)).catch(() => {});
-          }
-        } catch (_) {}
-        updatePlayerDisplayMode(2);
-        setSourcesExpanded(true);
-        focusSizeControl();
-        return;
-      }
-
-      if (mode === 2) {
-        try { window.history.pushState({ playerOpen: true }, ''); } catch (e) {}
-        setSourcesExpanded(false);
-        updatePlayerDisplayMode(1);
-        focusSizeControl();
-        return;
-      }
-
       if (sourcesExpanded) {
         try { window.history.pushState({ playerOpen: true }, ''); } catch (e) {}
         setSourcesExpanded(false);
-        focusSizeControl();
         return;
       }
-
-      // In Mode 1:
-      const sizeBtn = fullscreenButtonRef.current || playerBoxRef.current?.querySelector('button[data-player-size="true"]');
-      const isSizeFocused = Boolean(
-        document.activeElement === sizeBtn ||
-        sizeBtn?.classList.contains('tv-focused') ||
-        sizeFocusedRef.current ||
-        (Date.now() - sizeFocusLastAtRef.current < 500)
-      );
-
-      if (isPlaybackFocused && !isSizeFocused) {
+      if (!menuOpen) {
         try { window.history.pushState({ playerOpen: true }, ''); } catch (e) {}
-        focusSizeControl();
+        setMenuOpen(true);
         return;
       }
-
-      // Focus was already on Size button or player controls outside playback -> close player cleanly
       handleCloseClick();
     };
 
@@ -1184,7 +1132,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         if (!backEvent.defaultPrevented) handleCloseClick();
       } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
-        handleToggleFullscreen();
+        toggleUnifiedFs();
       }
     };
 
@@ -1199,7 +1147,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [handleCloseClick, handleToggleFullscreen, returnToDefaultPlayerMode]);
+  }, [handleCloseClick, menuOpen, sourcesExpanded, toggleUnifiedFs]);
 
   const handleToggleZoom = () => {
     setScale((prev) => {
@@ -2017,617 +1965,494 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     ? (fallbackSources.length ? '' : sourceError?.message || 'Failed to load sources.')
     : '';
 
+  const playableSourcesCount = displayedSources.filter((s) => s.url && !failedUrls.has(s.url)).length;
+  const quickSources = useMemo(() => {
+    const playable = displayedSources.filter((s) => s.url && !failedUrls.has(s.url));
+    return playable.slice(0, 8);
+  }, [displayedSources, failedUrls]);
+
+  const renderSourceDrawerItem = (source) => {
+    const isActive = Boolean(activeUrl && source.url && activeUrl === source.url);
+    const isFailed = source.failed || failedUrls.has(source.url);
+    const isWorking = source.working || verifiedUrls.has(source.url) || isActive;
+    return (
+      <li key={source.id}>
+        <button
+          type="button"
+          data-player-source="true"
+          data-active-source={isActive}
+          disabled={!source.url || isFailed}
+          onClick={() => {
+            if (!source.url || isFailed) return;
+            handleSelectSource(source);
+            setSourcesExpanded(false);
+            setMenuOpen(false);
+          }}
+          className={`flex w-full items-center justify-between gap-3 rounded-lg px-4 py-3 text-left text-sm transition-colors ${
+            isActive
+              ? 'bg-red-600 text-white font-semibold'
+              : isFailed
+              ? 'opacity-45 bg-red-950/40 text-red-300 cursor-not-allowed'
+              : 'bg-white/5 text-white/90 hover:bg-white/15'
+          }`}
+        >
+          <span className="flex min-w-0 items-center gap-2.5">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${isActive ? 'bg-white' : isWorking ? 'bg-emerald-400' : 'bg-white/40'}`} />
+            <span className="truncate">{source.label}</span>
+          </span>
+          {isActive && <i className="fas fa-check text-xs shrink-0" />}
+        </button>
+      </li>
+    );
+  };
+
   const modalContent = (
-    <div className="pointer-events-none fixed inset-0 z-[1000000] bg-transparent" data-player-modal="true" data-player-mode={playerDisplayMode}>
-      {/* Mode 2 status bar & navigation bar covers: ensures phone status strip and nav strip remain clean black with no background bleed */}
-      {isMode2 && !isTv && (
-        <>
-          <div
-            data-player-status-bar-cover="true"
-            className="pointer-events-none fixed left-0 right-0 top-0 bg-black"
-            style={{ height: topSafeInset, zIndex: 1000001 }}
-          />
-          <div
-            data-player-nav-bar-cover="true"
-            className="pointer-events-none fixed left-0 right-0 bottom-0 bg-black"
-            style={{ height: bottomSafeInset, zIndex: 1000001 }}
-          />
-        </>
-      )}
+    <div
+      ref={(node) => {
+        rootRef.current = node;
+        playerBoxRef.current = node;
+      }}
+      className="fixed inset-0 z-[1000000] overflow-hidden bg-black text-white select-none"
+      data-player-modal="true"
+      data-player-mode={playerDisplayMode}
+    >
+      {/* Source's own player / Direct HLS video */}
       <div
-        className="relative h-full w-full"
-        style={{
-          minHeight: '100dvh'
+        ref={mediaAreaRef}
+        className="absolute inset-0 overflow-hidden bg-black"
+        onPointerDown={() => {
+          focusZoneRef.current = 'playback';
+          playerFocusTargetRef.current = 'iframe';
+          sizeFocusedRef.current = false;
+          setIsSizeFocusedVisual(false);
         }}
       >
-        <div
-          ref={playerBoxRef}
-          className={`pointer-events-auto absolute overflow-hidden ${
-            isExpandedPlayerShell || isTv ? 'rounded-none border-0' : 'rounded-[22px] border border-white/10'
-          } bg-black shadow-2xl flex flex-col`}
-          style={{
-            ...videoBoxStyle,
-            left: isExpandedPlayerShell ? '0' : '50%',
-            top: isMode3 ? '0' : (isMode2 ? topSafeInset : (isTv ? '10dvh' : '50%')),
-            transform: isExpandedPlayerShell ? 'none' : isTv
-              ? 'translateX(-50%)'
-              : `translate(calc(-50% + ${dragOffset.x}px), calc(-50% + ${baseVerticalShift + dragOffset.y}px))`,
-            transition: draggingPlayer ? 'none' : 'transform 220ms ease'
-          }}
-        >
-          {/* Top Bar Header: Media info & Window action controls */}
-          <div
-            data-player-controls="true"
-            data-player-drag-handle="true"
-            className={`flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-black/80 px-3 sm:px-4 select-none transition-opacity duration-300 ${
-              isTv && !tvControlsVisible ? 'opacity-0 pointer-events-none' : 'opacity-100'
-            }`}
-            style={{ height: controlsHeight, touchAction: 'none', display: playerDisplayMode === 3 ? 'none' : undefined }}
-            onPointerDown={(e) => {
-              focusZoneRef.current = 'controls';
-              handlePlayerPointerDown(e);
-            }}
-            onFocusCapture={(e) => {
-              focusZoneRef.current = 'controls';
-              if (e.target !== fullscreenButtonRef.current) {
-                playerFocusTargetRef.current = 'controls';
-                sizeFocusedRef.current = false;
-                setIsSizeFocusedVisual(false);
-              }
-            }}
-          >
-            {/* Title & Episode info */}
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="flex h-2 w-2 rounded-full bg-red-600 animate-pulse shrink-0" />
-              <span className="truncate text-xs sm:text-sm font-semibold text-white/90">
-                {request?.seriesTitle || request?.title || 'Soulstash Player'}
-              </span>
-              {(request?.seasonNumber || request?.episodeNumber) && (
-                <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-mono text-white/70">
-                  S{request.seasonNumber || 1} E{request.episodeNumber || 1}
-                </span>
-              )}
+        {(!activeUrl && (isFetching || (!kartoonResolveDone && (isPureKartoons || !kartoonGraceOver)))) ? (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-6">
+            <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/20 border-t-white" />
+            <div className="animate-pulse text-sm font-medium tracking-widest text-white/40 uppercase">
+              Loading Player
             </div>
-
-            {/* Window Action Buttons */}
-            <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2">
-              <button
-                type="button"
-                data-player-action="true"
-                data-player-size="true"
-                ref={fullscreenButtonRef}
-                onClick={handleToggleFullscreen}
+          </div>
+        ) : !activeUrl ? (
+          <div className="flex h-full w-full items-center justify-center px-6 text-center text-sm text-white/65">
+            {errorDisplay || `No playable source is available in the ${selectedGroup === 'hindi' ? 'Hindi' : selectedGroup === 'dubbed' ? 'Dubbed' : 'Subbed / Original'} group.`}
+          </div>
+        ) : canUseVideoJs ? (
+          <div ref={directWrapRef} className="relative flex h-full w-full items-center justify-center bg-black">
+            <div
+              className="relative w-full"
+              style={isAndroidViewport ? { aspectRatio: '16 / 9', maxHeight: '100%' } : { height: '100%' }}
+            >
+              <video
+                ref={directVideoRef}
+                controls={false}
+                tabIndex={0}
+                autoPlay
+                playsInline
                 onFocus={() => {
-                  focusZoneRef.current = 'controls';
-                  playerFocusTargetRef.current = 'size';
-                  sizeFocusLastAtRef.current = Date.now();
-                  sizeFocusedRef.current = true;
-                  setIsSizeFocusedVisual(true);
-                }}
-                onBlur={() => {
+                  focusZoneRef.current = 'playback';
+                  playerFocusTargetRef.current = 'iframe';
                   sizeFocusedRef.current = false;
                   setIsSizeFocusedVisual(false);
                 }}
-                className={`${iconButtonClass} transition-all duration-200 ${
-                  isSizeFocusedVisual
-                    ? '!ring-2 !ring-red-500 shadow-[0_0_15px_rgba(239,68,68,0.9)] bg-white/30 scale-105 !outline-none'
-                    : ''
-                }`}
-                aria-label={`Player size ${playerDisplayMode} of 3`}
-                title={`Player size ${playerDisplayMode} of 3`}
+                onPlay={() => {
+                  focusZoneRef.current = 'playback';
+                }}
+                onError={() => {
+                  if (hlsSessionActiveRef.current) return;
+                  handleDirectStuckRef.current?.();
+                }}
+                onLoadedMetadata={(e) => {
+                  const resumeAt = resumeAfterRetryRef.current > 10 ? resumeAfterRetryRef.current : initialResumeTime;
+                  if (resumeAt > 10) {
+                    try { e.currentTarget.currentTime = resumeAt; } catch (_) {}
+                  }
+                }}
+                onTimeUpdate={(e) => {
+                  const v = e.currentTarget;
+                  if (v.currentTime > 5) {
+                    latestPlaybackTimeRef.current = v.currentTime;
+                    saveWatchProgress(request, v.currentTime, v.duration);
+                  }
+                }}
+                onEnded={() => advanceToNextEpisodeOrRemove(request)}
+                onWaiting={() => {
+                  setIsStreamLoading(true);
+                  setIsDirectVideoPlaying(false);
+                }}
+                onPlaying={(e) => {
+                  setIsStreamLoading(false);
+                  setIsDirectVideoPlaying(true);
+                  const log = playLogRef.current;
+                  if (log && !log.logged) {
+                    log.logged = true;
+                    const v = e.currentTarget;
+                    const hls = hlsInstanceRef.current;
+                    console.info(`[Soulstash Player] ▶ Playing after ${Math.round(performance.now() - log.t)}ms`, {
+                      url: log.url,
+                      muted: v.muted,
+                      position: Math.round(v.currentTime),
+                      resolution: `${v.videoWidth}x${v.videoHeight}`,
+                      hlsLevel: hls?.currentLevel,
+                      bandwidthKbps: hls?.bandwidthEstimate ? Math.round(hls.bandwidthEstimate / 1000) : undefined
+                    });
+                  }
+                }}
+                onPause={() => setIsDirectVideoPlaying(false)}
+                onLoadedData={() => setIsStreamLoading(false)}
+                onCanPlay={() => setIsStreamLoading(false)}
+                className="w-full h-full bg-black object-contain"
+                style={{
+                  transform: scale !== 1.0 ? `scale(${scale})` : 'none',
+                  transformOrigin: 'center center',
+                  transition: 'transform 0.2s ease'
+                }}
+              />
+              <DirectVideoControls
+                videoRef={directVideoRef}
+                hlsRef={hlsInstanceRef}
+                isTv={isTv}
+                title={request?.seriesTitle || request?.title || ''}
+                onToggleFullscreen={toggleUnifiedFs}
+                onNextEpisode={canShowNextEpisode ? handleNextEpisodeClick : undefined}
+              />
+            </div>
+          </div>
+        ) : !canEmbedSource ? (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-4 px-6 text-center">
+            <p className="max-w-lg text-sm leading-6 text-white/70 sm:text-base">
+              {Capacitor.isNativePlatform() ? 'This source cannot play inside the app.' : 'This source opens best in a new tab.'}
+            </p>
+            {Capacitor.isNativePlatform() ? (
+              <p className="text-xs text-white/60">Open Menu → Sources to pick another stream.</p>
+            ) : (
+              <a
+                className="inline-flex items-center justify-center rounded-full bg-white px-5 py-3 text-sm font-semibold text-black transition-colors hover:bg-[#e8e8e8]"
+                href={activeUrl}
+                target="_blank"
+                rel="noreferrer"
               >
-                <i className={`fas ${playerDisplayMode === 1 ? 'fa-expand' : 'fa-compress-arrows-alt'} text-xs`} />
+                Open Provider
+              </a>
+            )}
+          </div>
+        ) : (
+          <div className={`relative h-full w-full ${activeSource?.id?.includes('cinesu') ? 'cine-crop-wrapper' : ''}`}>
+            <iframe
+              ref={iframeRef}
+              key={`${resolvedEmbedUrl}:${iframeReloadKey}`}
+              data-player-frame="true"
+              tabIndex={0}
+              src={resolvedEmbedUrl}
+              scrolling={activeSource?.id?.includes('cinesu') ? 'no' : 'auto'}
+              onFocus={() => {
+                focusZoneRef.current = 'playback';
+                playerFocusTargetRef.current = 'iframe';
+                sizeFocusedRef.current = false;
+                setIsSizeFocusedVisual(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  if (Capacitor.isNativePlatform() && iframeRef.current) {
+                    nativeTapCenter(iframeRef.current);
+                  }
+                }
+              }}
+              onLoad={() => {
+                focusZoneRef.current = 'playback';
+                console.log('[Soulstash Player Debug] Iframe loaded for URL:', activeUrl);
+                setIsStreamLoading(false);
+                setVerifiedUrls((prev) => new Set(prev).add(activeUrl));
+
+                if (iframeRef.current?.contentWindow) {
+                  const win = iframeRef.current.contentWindow;
+                  try {
+                    win.postMessage({ type: 'vidrift:get-state' }, '*');
+                    win.postMessage({ type: 'getstatus' }, '*');
+                    win.postMessage({ type: 'PLAYER_EVENT', data: { event: 'playerstatus' } }, '*');
+                    win.postMessage({ action: 'getState' }, '*');
+                    win.postMessage({ type: 'ping' }, '*');
+                  } catch (_) {}
+                }
+
+                if (initialResumeTime > 5 && iframeRef.current?.contentWindow) {
+                  const win = iframeRef.current.contentWindow;
+                  const t = Math.floor(initialResumeTime);
+                  try {
+                    win.postMessage({ type: 'vidrift:resume', currentTime: t }, '*');
+                    win.postMessage({ type: 'seek', time: t }, '*');
+                    win.postMessage({ command: 'seek', time: t }, '*');
+                    win.postMessage({ action: 'seek', time: t }, '*');
+                    win.postMessage({ type: 'PLAYER_EVENT', data: { event: 'seek', time: t } }, '*');
+                  } catch (_) {}
+                }
+
+                if (isTv) {
+                  focusPlaybackContext('iframe-onload', iframeRef.current);
+                  if (Capacitor.isNativePlatform() && iframeRef.current) {
+                    nativeTapCenter(iframeRef.current);
+                  }
+                }
+              }}
+              onError={(e) => {
+                console.log('[Soulstash Player Debug] Iframe error for URL:', activeUrl, e);
+                setIsStreamLoading(false);
+                handleIframeError(activeUrl);
+              }}
+              className={`h-full w-full border-0 bg-black ${activeSource?.id?.includes('cinesu') ? 'cine-crop-iframe' : ''}`}
+              style={{
+                transform: scale !== 1.0 ? `scale(${scale})` : 'none',
+                transformOrigin: 'center center',
+                transition: 'transform 0.2s ease',
+                backgroundColor: 'black'
+              }}
+              allowFullScreen={true}
+              webkitallowfullscreen="true"
+              mozallowfullscreen="true"
+              allow="autoplay *; fullscreen *; encrypted-media *; picture-in-picture *; display-capture *"
+              referrerPolicy={activeUrl.includes('youtube.com') || activeUrl.includes('youtube-nocookie.com') || activeUrl.includes('kartoons') ? 'strict-origin-when-cross-origin' : 'no-referrer'}
+              title="Soulstash Player"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Watching: small floating Menu button in top-left */}
+      {!menuOpen && (
+        <div
+          className="absolute left-3 z-20 flex items-center gap-2"
+          style={{ top: isAndroid ? 'max(env(safe-area-inset-top, 0px), 16px)' : '12px' }}
+        >
+          <button
+            type="button"
+            data-player-action="true"
+            onClick={() => setMenuOpen(true)}
+            aria-label="Open menu"
+            className="flex items-center gap-2 rounded-full bg-black/65 px-4 py-2 text-xs sm:text-sm font-medium text-white/90 opacity-75 backdrop-blur-sm transition-opacity hover:opacity-100 border border-white/10"
+          >
+            <i className="fas fa-bars text-xs" />
+            <span>Menu</span>
+          </button>
+          {showMenuHint && (
+            <span className="hidden sm:inline-block rounded-full bg-black/60 px-3 py-1.5 text-xs text-white/60 backdrop-blur-sm">
+              Press Back or Esc for sources
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Overlay Menu */}
+      {menuOpen && (
+        <div
+          data-player-controls="true"
+          className="absolute inset-0 z-30 flex flex-col justify-between bg-black/50"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setSourcesExpanded(false);
+              setMenuOpen(false);
+            }
+          }}
+        >
+          {/* Top Bar */}
+          <div
+            className="flex items-center gap-2 sm:gap-3 bg-gradient-to-b from-black/90 to-transparent px-4 pb-10 pt-4 sm:px-6"
+            style={{ paddingTop: isAndroid ? 'max(env(safe-area-inset-top, 0px), 16px)' : undefined }}
+          >
+            <button
+              type="button"
+              data-player-action="true"
+              onClick={handleCloseClick}
+              aria-label="Back to title"
+              title="Back"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
+            >
+              <i className="fas fa-arrow-left text-base" />
+            </button>
+            <div className="mr-auto min-w-0 px-1">
+              <div className="truncate text-lg sm:text-2xl font-bold tracking-wide text-white">
+                {request?.seriesTitle || request?.title || 'Soulstash Player'}
+              </div>
+              <div className="truncate text-xs sm:text-sm text-white/65">
+                {request?.mediaType === 'series'
+                  ? `Season ${request?.seasonNumber || 1} · Episode ${request?.episodeNumber || 1}`
+                  : request?.year || 'Movie'}
+              </div>
+            </div>
+            {!Capacitor.isNativePlatform() && activeUrl && (
+              <a
+                href={activeUrl}
+                target="_blank"
+                rel="noreferrer"
+                data-player-action="true"
+                className="flex shrink-0 items-center gap-2 rounded-full bg-white/10 px-3.5 py-2 text-xs sm:text-sm font-medium text-white hover:bg-white/20 transition-colors"
+                title="Open in new tab"
+              >
+                <i className="fas fa-external-link-alt text-xs" />
+                <span className="hidden sm:inline">Open tab</span>
+              </a>
+            )}
+            {activeUrl && (
+              <button
+                type="button"
+                data-player-action="true"
+                onClick={handleToggleZoom}
+                className="flex shrink-0 items-center gap-2 rounded-full bg-white/10 px-3.5 py-2 text-xs sm:text-sm font-medium text-white hover:bg-white/20 transition-colors"
+                aria-label={getZoomLabel()}
+                title={getZoomLabel()}
+              >
+                <i className={`${getZoomIcon()} text-xs`} />
+                <span className="hidden sm:inline">{getZoomLabel()}</span>
               </button>
+            )}
+            {!Capacitor.isNativePlatform() && (
+              <button
+                type="button"
+                data-player-action="true"
+                ref={fullscreenButtonRef}
+                onClick={toggleUnifiedFs}
+                aria-label={isUnifiedFs ? 'Exit full screen' : 'Full screen'}
+                title={isUnifiedFs ? 'Exit full screen' : 'Full screen'}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
+              >
+                <i className={`fas ${isUnifiedFs ? 'fa-compress' : 'fa-expand'} text-sm`} />
+              </button>
+            )}
+          </div>
+
+          {/* Center intentionally empty — big red Watch button removed per user request */}
+          <div className="pointer-events-none flex-1" />
+
+          {/* Bottom Bar */}
+          <div className="grid gap-3 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 pb-5 pt-12 sm:px-6">
+            {quickSources.length > 0 && (
+              <div className="grid gap-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-widest text-white/50">
+                  Quick sources
+                </div>
+                <div className="flex gap-2 overflow-x-auto pb-1 filter-scrollbar">
+                  {quickSources.map((source) => {
+                    const isActive = Boolean(activeUrl && source.url && activeUrl === source.url);
+                    return (
+                      <button
+                        key={source.id}
+                        type="button"
+                        data-player-source="true"
+                        data-active-source={isActive}
+                        onClick={() => {
+                          handleSelectSource(source);
+                          setMenuOpen(false);
+                        }}
+                        className={`shrink-0 rounded-full border px-4 py-1.5 text-xs sm:text-sm font-medium transition-colors ${
+                          isActive
+                            ? 'border-red-600 bg-red-600 text-white'
+                            : 'border-white/20 bg-white/5 text-white/90 hover:bg-white/15'
+                        }`}
+                      >
+                        {source.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
               {canShowNextEpisode && (
                 <button
                   type="button"
                   data-player-action="true"
                   data-player-next-episode="true"
-                  onClick={handleNextEpisodeClick}
-                  onFocus={() => {
-                    focusZoneRef.current = 'controls';
-                    playerFocusTargetRef.current = 'controls';
+                  onClick={() => {
+                    handleNextEpisodeClick();
+                    setMenuOpen(false);
                   }}
-                  className={`${actionButtonClass} inline-flex items-center gap-1.5`}
-                  aria-label="Next episode"
-                  title={`Next Episode (S${request?.seasonNumber || 1} E${(Number(request?.episodeNumber) || 1) + 1})`}
+                  className="flex shrink-0 items-center gap-2 rounded-full bg-white/10 px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-white/20 transition-colors"
                 >
-                  <i className="fas fa-step-forward text-[10px]" />
-                  <span className="sm:hidden">Next</span>
-                  <span className="hidden sm:inline">Next Ep</span>
+                  <i className="fas fa-step-forward text-xs" />
+                  <span>Next Ep</span>
                 </button>
               )}
+              <button
+                type="button"
+                data-player-action="true"
+                onClick={() => {
+                  reloadActiveSource();
+                  setMenuOpen(false);
+                }}
+                disabled={!activeUrl}
+                className="flex shrink-0 items-center gap-2 rounded-full bg-white/10 px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-white/20 transition-colors disabled:opacity-40"
+              >
+                <i className="fas fa-redo text-xs" />
+                <span className="hidden sm:inline">Reload</span>
+              </button>
+              <div className="ml-auto" />
               <button
                 type="button"
                 data-player-action="true"
                 data-player-source-toggle="true"
                 ref={sourceToggleRef}
-                onClick={sourcesExpanded ? handleCloseSources : handleOpenSources}
-                onFocus={() => {
-                  focusZoneRef.current = 'controls';
-                  playerFocusTargetRef.current = 'controls';
-                }}
-                className={`${actionButtonClass} inline-flex items-center gap-1.5`}
-                aria-label={sourcesExpanded ? 'Hide streams and sources' : 'Show streams and sources'}
-                aria-expanded={sourcesExpanded}
-                title={sourcesExpanded ? 'Hide Streams & Sources' : 'Show Streams & Sources'}
+                onClick={() => setSourcesExpanded((prev) => !prev)}
+                aria-label="All sources"
+                className="flex shrink-0 items-center gap-2 rounded-full bg-white/10 py-2 pl-4 pr-3 text-xs sm:text-sm font-medium text-white hover:bg-white/20 transition-colors"
               >
-                <i className="fas fa-layer-group text-[11px]" />
-                <span>Sources</span>
-                <span className="font-mono text-[10px] opacity-70">
-                  {displayedSources.filter((source) => source.url && !failedUrls.has(source.url)).length}
+                <i className="fas fa-layer-group text-xs" />
+                <span className="max-w-32 truncate">{activeSource?.label || 'Sources'}</span>
+                <span className="rounded-full bg-red-600/30 px-2 py-0.5 text-[11px] font-mono text-red-200">
+                  {playableSourcesCount}
                 </span>
-              </button>
-              {isTv && canUseVideoJs && activeUrl && (
-                <button
-                  type="button"
-                  data-player-action="true"
-                  onClick={handleToggleDirectPlayback}
-                  className={iconButtonClass}
-                  aria-label={isDirectVideoPlaying ? 'Pause playback' : 'Play playback'}
-                  title={isDirectVideoPlaying ? 'Pause playback' : 'Play playback'}
-                >
-                  <i className={`fas ${isDirectVideoPlaying ? 'fa-pause' : 'fa-play'} text-xs`} />
-                </button>
-              )}
-              <button
-                type="button"
-                data-player-action="true"
-                onClick={reloadActiveSource}
-                disabled={!activeUrl}
-                className={iconButtonClass}
-                aria-label="Reload stream"
-                title="Reload Stream"
-              >
-                <i className="fas fa-redo text-xs"></i>
-              </button>
-              {activeUrl && (
-                <button
-                  type="button"
-                  data-player-action="true"
-                  onClick={handleToggleZoom}
-                  className={iconButtonClass}
-                  aria-label={getZoomLabel()}
-                  title={getZoomLabel()}
-                >
-                  <i className={`${getZoomIcon()} text-xs`}></i>
-                </button>
-              )}
-              {!Capacitor.isNativePlatform() && (
-              <a
-                data-player-action="true"
-                data-tv-allow-link
-                className={iconButtonClass}
-                href={activeUrl || '#'}
-                target="_blank"
-                rel="noreferrer"
-                aria-label="Open stream provider"
-                title="Open Provider"
-                onClick={(event) => {
-                  if (!activeUrl) event.preventDefault();
-                }}
-              >
-                <i className="fas fa-external-link-alt text-xs"></i>
-              </a>
-              )}
-              <button
-                type="button"
-                data-player-action="true"
-                onClick={handleCloseClick}
-                className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
-                aria-label="Close player"
-                title="Close Player"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" height="18" viewBox="0 -960 960 960" fill="currentColor">
-                  <path d="m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z"/>
-                </svg>
+                <i className="fas fa-chevron-down text-xs" />
               </button>
             </div>
+            <p className="hidden text-center text-xs text-white/45 sm:block">
+              Use the source&apos;s own controls to play, pause and pick subtitles. Press Back or Esc to toggle this menu.
+            </p>
           </div>
-
-          {/* Middle: Video / Stream iframe Area */}
-          <div
-            ref={mediaAreaRef}
-            className="relative flex flex-1 min-h-0 items-center justify-center overflow-hidden bg-black"
-            style={mediaAreaStyle}
-            onPointerDown={() => {
-              focusZoneRef.current = 'playback';
-              playerFocusTargetRef.current = 'iframe';
-              sizeFocusedRef.current = false;
-              setIsSizeFocusedVisual(false);
-            }}
-          >
-            {/* Only show the spinner while there is nothing to play. A background refetch of the source
-                list (isFetching) must never unmount a <video> that is already playing, because the
-                playback effect does not re-run on remount and the new element would stay empty. */}
-            {(!activeUrl && (isFetching || (!kartoonResolveDone && (isPureKartoons || !kartoonGraceOver)))) ? (
-              <div className="flex h-full w-full flex-col items-center justify-center gap-6">
-                <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/20 border-t-white" />
-                <div className="animate-pulse text-sm font-medium tracking-widest text-white/40 uppercase">
-                  Loading Player
-                </div>
-              </div>
-            ) : !activeUrl ? (
-              <div className="flex h-full w-full items-center justify-center px-6 text-center text-sm text-white/65">
-                {errorDisplay || `No playable source is available in the ${selectedGroup === 'hindi' ? 'Hindi' : selectedGroup === 'dubbed' ? 'Dubbed' : 'Subbed / Original'} group.`}
-              </div>
-            ) : canUseVideoJs ? (
-              <div ref={directWrapRef} className="relative flex h-full w-full items-center justify-center bg-black">
-                <div
-                  className="relative w-full"
-                  style={isAndroidViewport ? { aspectRatio: '16 / 9', maxHeight: '100%' } : { height: '100%' }}
-                >
-                <video
-                  ref={directVideoRef}
-                  controls={false}
-                  tabIndex={0}
-                  autoPlay
-                  playsInline
-                  onFocus={() => {
-                    focusZoneRef.current = 'playback';
-                    playerFocusTargetRef.current = 'iframe';
-                    sizeFocusedRef.current = false;
-                    setIsSizeFocusedVisual(false);
-                  }}
-                  onPlay={() => {
-                    focusZoneRef.current = 'playback';
-                  }}
-                  onError={() => {
-                    // HLS sessions recover from element errors themselves (see hlsSession.js).
-                    if (hlsSessionActiveRef.current) return;
-                    handleDirectStuckRef.current?.();
-                  }}
-                  onLoadedMetadata={(e) => {
-                    const resumeAt = resumeAfterRetryRef.current > 10 ? resumeAfterRetryRef.current : initialResumeTime;
-                    if (resumeAt > 10) {
-                      try { e.currentTarget.currentTime = resumeAt; } catch (_) {}
-                    }
-                  }}
-                  onTimeUpdate={(e) => {
-                    const v = e.currentTarget;
-                    if (v.currentTime > 5) {
-                      latestPlaybackTimeRef.current = v.currentTime;
-                      saveWatchProgress(request, v.currentTime, v.duration);
-                    }
-                  }}
-                  onEnded={() => advanceToNextEpisodeOrRemove(request)}
-                  onWaiting={() => {
-                    setIsStreamLoading(true);
-                    setIsDirectVideoPlaying(false);
-                  }}
-                  onPlaying={(e) => {
-                    setIsStreamLoading(false);
-                    setIsDirectVideoPlaying(true);
-                    const log = playLogRef.current;
-                    if (log && !log.logged) {
-                      log.logged = true;
-                      const v = e.currentTarget;
-                      const hls = hlsInstanceRef.current;
-                      console.info(`[Soulstash Player] ▶ Playing after ${Math.round(performance.now() - log.t)}ms`, {
-                        url: log.url,
-                        muted: v.muted,
-                        position: Math.round(v.currentTime),
-                        resolution: `${v.videoWidth}x${v.videoHeight}`,
-                        hlsLevel: hls?.currentLevel,
-                        bandwidthKbps: hls?.bandwidthEstimate ? Math.round(hls.bandwidthEstimate / 1000) : undefined
-                      });
-                    }
-                  }}
-                  onPause={() => setIsDirectVideoPlaying(false)}
-                  onLoadedData={() => setIsStreamLoading(false)}
-                  onCanPlay={() => setIsStreamLoading(false)}
-                  className="w-full h-full bg-black object-contain"
-                  style={{
-                    transform: scale !== 1.0 ? `scale(${scale})` : 'none',
-                    transformOrigin: 'center center',
-                    transition: 'transform 0.2s ease'
-                  }}
-                />
-                <DirectVideoControls
-                  videoRef={directVideoRef}
-                  hlsRef={hlsInstanceRef}
-                  isTv={isTv}
-                  title={request?.seriesTitle || request?.title || ''}
-                  onToggleFullscreen={handleToggleFullscreen}
-                  onNextEpisode={canShowNextEpisode ? handleNextEpisodeClick : undefined}
-                />
-                </div>
-              </div>
-            ) : !canEmbedSource ? (
-              <div className="flex h-full w-full flex-col items-center justify-center gap-4 px-6 text-center">
-                <p className="max-w-lg text-sm leading-6 text-white/70 sm:text-base">
-                  {Capacitor.isNativePlatform() ? 'This source cannot play inside the app.' : 'This source opens best in a new tab.'}
-                </p>
-                {Capacitor.isNativePlatform() ? (
-                  <p className="text-xs text-white/60">Pick another source below to keep watching.</p>
-                ) : isTv ? (
-                  <p className="text-xs text-white/60">Use Open Provider in the top bar to open this stream.</p>
-                ) : (
-                  <a
-                    className="inline-flex items-center justify-center rounded-full bg-white px-5 py-3 text-sm font-semibold text-black transition-colors hover:bg-[#e8e8e8]"
-                    href={activeUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Open Provider
-                  </a>
-                )}
-              </div>
-            ) : (
-              <div className={`relative h-full w-full ${activeSource?.id?.includes('cinesu') ? 'cine-crop-wrapper' : ''}`}>
-                <iframe
-                  ref={iframeRef}
-                  key={`${resolvedEmbedUrl}:${iframeReloadKey}`}
-                  data-player-frame="true"
-                  tabIndex={0}
-                  src={resolvedEmbedUrl}
-                  scrolling={activeSource?.id?.includes('cinesu') ? 'no' : 'auto'}
-                  onFocus={() => {
-                    focusZoneRef.current = 'playback';
-                    playerFocusTargetRef.current = 'iframe';
-                    sizeFocusedRef.current = false;
-                    setIsSizeFocusedVisual(false);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      if (Capacitor.isNativePlatform() && iframeRef.current) {
-                        nativeTapCenter(iframeRef.current);
-                      }
-                    }
-                  }}
-                  onLoad={() => {
-                    focusZoneRef.current = 'playback';
-                    console.log('[Soulstash Player Debug] Iframe loaded for URL:', activeUrl);
-                    setIsStreamLoading(false);
-                    setVerifiedUrls((prev) => new Set(prev).add(activeUrl));
-
-                    // Kick-start telemetry across all supported embed providers:
-                    // - VidRift emits vidrift:progress after receiving vidrift:get-state
-                    // - VidFast emits player events on getstatus / playerstatus
-                    // - VidBolt & FrameXTV & Vidly emit timeupdate / status
-                    if (iframeRef.current?.contentWindow) {
-                      const win = iframeRef.current.contentWindow;
-                      try {
-                        win.postMessage({ type: 'vidrift:get-state' }, '*');
-                        win.postMessage({ type: 'getstatus' }, '*');
-                        win.postMessage({ type: 'PLAYER_EVENT', data: { event: 'playerstatus' } }, '*');
-                        win.postMessage({ action: 'getState' }, '*');
-                        win.postMessage({ type: 'ping' }, '*');
-                      } catch (_) {}
-                    }
-
-                    if (initialResumeTime > 5 && iframeRef.current?.contentWindow) {
-                      const win = iframeRef.current.contentWindow;
-                      const t = Math.floor(initialResumeTime);
-                      try {
-                        win.postMessage({ type: 'vidrift:resume', currentTime: t }, '*');
-                        win.postMessage({ type: 'seek', time: t }, '*');
-                        win.postMessage({ command: 'seek', time: t }, '*');
-                        win.postMessage({ action: 'seek', time: t }, '*');
-                        win.postMessage({ type: 'PLAYER_EVENT', data: { event: 'seek', time: t } }, '*');
-                      } catch (_) {}
-                    }
-
-                    if (isTv) {
-                      focusPlaybackContext('iframe-onload', iframeRef.current);
-                      if (Capacitor.isNativePlatform() && iframeRef.current) {
-                        nativeTapCenter(iframeRef.current);
-                      }
-                    }
-                  }}
-                  onError={(e) => {
-                    console.log('[Soulstash Player Debug] Iframe error for URL:', activeUrl, e);
-                    setIsStreamLoading(false);
-                    handleIframeError(activeUrl);
-                  }}
-                  className={`h-full w-full border-0 bg-black ${activeSource?.id?.includes('cinesu') ? 'cine-crop-iframe' : ''}`}
-                  style={{
-                    transform: scale !== 1.0 ? `scale(${scale})` : 'none',
-                    transformOrigin: 'center center',
-                    transition: 'transform 0.2s ease',
-                    backgroundColor: 'black'
-                  }}
-                  allowFullScreen={true}
-                  webkitallowfullscreen="true"
-                  mozallowfullscreen="true"
-                  allow="autoplay *; fullscreen *; encrypted-media *; picture-in-picture *; display-capture *"
-                  referrerPolicy={activeUrl.includes('youtube.com') || activeUrl.includes('youtube-nocookie.com') || activeUrl.includes('kartoons') ? 'strict-origin-when-cross-origin' : 'no-referrer'}
-                  title="Soulstash Player"
-                />
-              </div>
-            )}
-
-            {/* Buffering overlay disabled per user request */}
-          </div>
-
-          {/* Bottom Sources Section: Toggleable sources panel */}
-          {sourcesExpanded && playerDisplayMode !== 3 && (
-            <div
-              data-player-sources-panel="true"
-              onPointerDown={() => {
-                focusZoneRef.current = 'controls';
-              }}
-              onFocusCapture={() => {
-                focusZoneRef.current = 'controls';
-                playerFocusTargetRef.current = 'controls';
-                sizeFocusedRef.current = false;
-                setIsSizeFocusedVisual(false);
-              }}
-              className="shrink-0 flex flex-col min-h-0 max-h-[38vh] overflow-hidden border-t border-white/10 bg-black/95 px-3 sm:px-4 py-2.5 gap-2.5 select-none"
-            >
-              {/* Sources heading */}
-              <div className="flex items-center justify-between pb-1.5 border-b border-white/10">
-                <div className="flex items-center gap-2">
-                  <i className="fas fa-layer-group text-xs text-white/70" />
-                  <span className="text-xs font-bold text-white uppercase tracking-wider">
-                    Streams &amp; Sources
-                  </span>
-                  <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] text-white/70 font-mono">
-                    {displayedSources.filter((s) => s.url && !failedUrls.has(s.url)).length} available
-                  </span>
-                </div>
-
-              </div>
-
-              {/* Grouped sources list: vertical stacked groups */}
-              <div
-                ref={scrollContainerRef}
-                className="flex flex-col gap-3 min-h-0 max-h-[26vh] sm:max-h-[200px] overflow-y-auto filter-scrollbar pr-1"
-              >
-                {/* Hindi Group */}
-                {availableHindi.length > 0 && (
-                  <div className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-2.5">
-                    <span className="shrink-0 text-[11px] font-bold text-white/50 sm:w-28 pt-1 uppercase tracking-wider">
-                      Hindi :
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1.5 flex-1">
-                      {availableHindi.map((source) => {
-                        const isActive = Boolean(activeUrl && source.url && activeUrl === source.url);
-                        const isFailed = source.failed || failedUrls.has(source.url);
-                        const isWorking = source.working || verifiedUrls.has(source.url) || isActive;
-
-                        return (
-                          <button
-                            key={source.id}
-                            type="button"
-                            data-player-source="true"
-                            data-active-source={isActive}
-                            onClick={() => {
-                              if (!source.url || isFailed) return;
-                              handleSelectSource(source);
-                            }}
-                            disabled={!source.url || isFailed}
-                            className={`inline-flex items-center gap-1.5 shrink-0 rounded-full px-3 py-1 text-[11px] sm:text-xs font-semibold transition-all ${
-                              isActive
-                                ? 'bg-white text-black font-bold shadow-md scale-[1.02]'
-                                : isFailed
-                                ? 'opacity-50 bg-red-950/40 text-red-300 border border-red-800/40 cursor-not-allowed'
-                                : 'bg-white/10 text-white/80 hover:bg-white/20 hover:text-white'
-                            }`}
-                          >
-                            <span className={`h-1.5 w-1.5 rounded-full ${isActive ? 'bg-black' : isWorking ? 'bg-emerald-400' : 'bg-white/40'}`} />
-                            <span>{source.label}</span>
-                            {isActive && (
-                              <span className="ml-1 rounded bg-black/15 px-1 py-0.2 text-[9px] font-bold uppercase tracking-wider">
-                                Playing
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Dubbed Group (hidden if no AniList ID or no dubbed sources) */}
-                {effectiveAnilistId && availableDubbed.length > 0 && (
-                  <div className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-2.5">
-                    <span className="shrink-0 text-[11px] font-bold text-white/50 sm:w-28 pt-1 uppercase tracking-wider">
-                      Dubbed :
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1.5 flex-1">
-                      {availableDubbed.map((source) => {
-                        const isActive = Boolean(activeUrl && source.url && activeUrl === source.url);
-                        const isFailed = source.failed || failedUrls.has(source.url);
-                        const isWorking = source.working || verifiedUrls.has(source.url) || isActive;
-
-                        return (
-                          <button
-                            key={source.id}
-                            type="button"
-                            data-player-source="true"
-                            data-active-source={isActive}
-                            onClick={() => {
-                              if (!source.url || isFailed) return;
-                              handleSelectSource(source);
-                            }}
-                            disabled={!source.url || isFailed}
-                            className={`inline-flex items-center gap-1.5 shrink-0 rounded-full px-3 py-1 text-[11px] sm:text-xs font-semibold transition-all ${
-                              isActive
-                                ? 'bg-white text-black font-bold shadow-md scale-[1.02]'
-                                : isFailed
-                                ? 'opacity-50 bg-red-950/40 text-red-300 border border-red-800/40 cursor-not-allowed'
-                                : 'bg-white/10 text-white/80 hover:bg-white/20 hover:text-white'
-                            }`}
-                          >
-                            <span className={`h-1.5 w-1.5 rounded-full ${isActive ? 'bg-black' : isWorking ? 'bg-emerald-400' : 'bg-white/40'}`} />
-                            <span>{source.label}</span>
-                            {isActive && (
-                              <span className="ml-1 rounded bg-black/15 px-1 py-0.2 text-[9px] font-bold uppercase tracking-wider">
-                                Playing
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Subbed / Original Group */}
-                {availableSubbed.length > 0 && (
-                  <div className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-2.5">
-                    <span className="shrink-0 text-[11px] font-bold text-white/50 sm:w-28 pt-1 uppercase tracking-wider">
-                      Subbed / Original :
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1.5 flex-1">
-                      {availableSubbed.map((source) => {
-                        const isActive = Boolean(activeUrl && source.url && activeUrl === source.url);
-                        const isFailed = source.failed || failedUrls.has(source.url);
-                        const isWorking = source.working || verifiedUrls.has(source.url) || isActive;
-
-                        return (
-                          <button
-                            key={source.id}
-                            type="button"
-                            data-player-source="true"
-                            data-active-source={isActive}
-                            onClick={() => {
-                              if (!source.url || isFailed) return;
-                              handleSelectSource(source);
-                            }}
-                            disabled={!source.url || isFailed}
-                            className={`inline-flex items-center gap-1.5 shrink-0 rounded-full px-3 py-1 text-[11px] sm:text-xs font-semibold transition-all ${
-                              isActive
-                                ? 'bg-white text-black font-bold shadow-md scale-[1.02]'
-                                : isFailed
-                                ? 'opacity-50 bg-red-950/40 text-red-300 border border-red-800/40 cursor-not-allowed'
-                                : 'bg-white/10 text-white/80 hover:bg-white/20 hover:text-white'
-                            }`}
-                          >
-                            <span className={`h-1.5 w-1.5 rounded-full ${isActive ? 'bg-black' : isWorking ? 'bg-emerald-400' : 'bg-white/40'}`} />
-                            <span>{source.label}</span>
-                            {isActive && (
-                              <span className="ml-1 rounded bg-black/15 px-1 py-0.2 text-[9px] font-bold uppercase tracking-wider">
-                                Playing
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-              <div className="shrink-0 flex justify-end border-t border-white/10 pt-2">
-                <button
-                  ref={sourceHideRef}
-                  type="button"
-                  data-player-action="true"
-                  data-player-hide-sources="true"
-                  onClick={handleCloseSources}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 px-3 py-1.5 text-[11px] font-semibold text-white/80 hover:text-white transition-all"
-                  aria-label="Hide sources"
-                  title="Hide Streams"
-                >
-                  <i className="fas fa-times text-[10px]" />
-                  <span>Hide sources</span>
-                </button>
-              </div>
-            </div>
-          )}
         </div>
-      </div>
+      )}
+
+      {/* Slide-over Sources Drawer */}
+      {menuOpen && sourcesExpanded && (
+        <aside
+          data-player-sources-panel="true"
+          className="absolute inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-white/10 bg-zinc-950/95 backdrop-blur-md"
+        >
+          <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+            <h2 className="text-xl font-bold tracking-wide text-white">Sources</h2>
+            <button
+              ref={sourceHideRef}
+              type="button"
+              data-player-action="true"
+              data-player-hide-sources="true"
+              onClick={handleCloseSources}
+              aria-label="Close sources"
+              className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-white/10 text-white/80 hover:text-white transition-colors"
+            >
+              <i className="fas fa-times text-base" />
+            </button>
+          </div>
+          <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-4 grid gap-6 filter-scrollbar">
+            {availableHindi.length > 0 && (
+              <section>
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-widest text-white/50">Hindi</h3>
+                <ul className="grid gap-1.5">{availableHindi.map(renderSourceDrawerItem)}</ul>
+              </section>
+            )}
+            {effectiveAnilistId && availableDubbed.length > 0 && (
+              <section>
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-widest text-white/50">Dubbed</h3>
+                <ul className="grid gap-1.5">{availableDubbed.map(renderSourceDrawerItem)}</ul>
+              </section>
+            )}
+            {availableSubbed.length > 0 && (
+              <section>
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-widest text-white/50">Subbed / Original</h3>
+                <ul className="grid gap-1.5">{availableSubbed.map(renderSourceDrawerItem)}</ul>
+              </section>
+            )}
+          </div>
+        </aside>
+      )}
     </div>
   );
 
