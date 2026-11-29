@@ -11,10 +11,27 @@ function formatDate(value) {
   return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString();
 }
 
+function extractStremioToken(raw) {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  if (value.includes('://') || value.includes('token=')) {
+    try {
+      const parsed = new URL(value.replace(/^stremio:\/\//i, 'https://'));
+      const tok = parsed.searchParams.get('token');
+      if (tok && tok.trim()) return tok.trim();
+    } catch (_) {
+      const m = value.match(/[?&]token=([^&#\s]+)/i);
+      if (m?.[1]) return decodeURIComponent(m[1]).trim();
+    }
+  }
+  return value;
+}
+
 export function KartoonsTokensPanel() {
   const queryClient = useQueryClient();
   const [access, setAccess] = useState('');
   const [refresh, setRefresh] = useState('');
+  const [stremio, setStremio] = useState('');
 
   const { data, isPending, isError, error } = useQuery({
     queryKey: KEY,
@@ -25,12 +42,17 @@ export function KartoonsTokensPanel() {
   const saveMutation = useMutation({
     mutationFn: () => apiFetch('/api/admin/kartoons-tokens', {
       method: 'PUT',
-      body: JSON.stringify({ access_token: access.trim(), refresh_token: refresh.trim() })
+      body: JSON.stringify({
+        access_token: access.trim(),
+        refresh_token: refresh.trim(),
+        stremio_token: extractStremioToken(stremio)
+      })
     }),
     onSuccess: (view) => {
       queryClient.setQueryData(KEY, view);
       setAccess('');
       setRefresh('');
+      setStremio('');
       toast('Kartoons tokens saved');
     },
     onError: (err) => toast(err.message, 'error')
@@ -80,6 +102,13 @@ export function KartoonsTokensPanel() {
       <div className="text-xs text-[#9f9f9f] space-y-1">
         <p>Current access token: <span className="font-mono text-white">{data.access_token_masked || 'not set'}</span></p>
         <p>Current refresh token: <span className="font-mono text-white">{data.refresh_token_masked || 'not set'}</span></p>
+        <p>
+          Current Stremio token:{' '}
+          <span className="font-mono text-white">{data.stremio_token_masked || 'not set'}</span>
+          {data.stremio_token_source && (
+            <span className="ml-2 text-[#7f7f7f]">({data.stremio_token_source})</span>
+          )}
+        </p>
         <p>Last checked: {formatDate(data.last_checked_at)}</p>
         {data.last_error && <p className="text-red-400">Last error: {data.last_error}</p>}
       </div>
@@ -93,13 +122,24 @@ export function KartoonsTokensPanel() {
           <span>New refresh token (leave empty to keep current)</span>
           <input type="password" autoComplete="off" value={refresh} onChange={(e) => setRefresh(e.target.value)} className={inputClass} />
         </label>
+        <label className="flex flex-col gap-2 text-sm text-[#b7b7b7] md:col-span-2">
+          <span>New Stremio addon token or manifest.json URL (leave empty to keep current)</span>
+          <input
+            type="password"
+            autoComplete="off"
+            placeholder="Paste token or https://api.kartoons.to/api/stremio/manifest.json?token=..."
+            value={stremio}
+            onChange={(e) => setStremio(e.target.value)}
+            className={inputClass}
+          />
+        </label>
       </div>
 
       <div className="flex flex-wrap gap-3">
         <button
           type="button"
           className="rounded-2xl border border-white/10 bg-white/[0.06] px-4 py-3 text-sm font-medium text-white hover:bg-white/[0.12] disabled:opacity-60"
-          disabled={saveMutation.isPending || (!access.trim() && !refresh.trim())}
+          disabled={saveMutation.isPending || (!access.trim() && !refresh.trim() && !extractStremioToken(stremio))}
           onClick={() => saveMutation.mutate()}
         >
           {saveMutation.isPending ? 'Saving...' : 'Save tokens'}
@@ -114,7 +154,7 @@ export function KartoonsTokensPanel() {
         </button>
       </div>
       <p className="text-xs text-[#7f7f7f]">
-        Kartoons may ask for a browser verification on refresh. If that happens, log in on kartoons.me and paste the new tokens here.
+        Kartoons may ask for a browser verification on refresh. If that happens, log in on kartoons.to and paste the new tokens or Stremio manifest URL here.
       </p>
     </section>
   );
