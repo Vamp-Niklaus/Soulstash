@@ -336,7 +336,7 @@ function RangeDropdown({ ranges, activeIndex, onSelect, label }) {
         <i className={`fas fa-chevron-down text-[10px] text-white/70 transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
       </button>
       <div
-        className={`absolute right-0 top-full z-30 mt-2 min-w-[110px] max-h-60 overflow-y-auto rounded-2xl border border-white/15 bg-[#141414]/95 p-1.5 shadow-2xl backdrop-blur-md transition-all duration-200 origin-top-right filter-scrollbar ${
+        className={`absolute right-0 top-full z-30 mt-2 w-max min-w-[136px] max-h-60 overflow-y-auto rounded-2xl border border-white/15 bg-[#141414]/95 p-1.5 shadow-2xl backdrop-blur-md transition-all duration-200 origin-top-right filter-scrollbar-hidden ${
           open ? 'opacity-100 scale-100 pointer-events-auto' : 'opacity-0 scale-95 pointer-events-none'
         }`}
       >
@@ -350,12 +350,12 @@ function RangeDropdown({ ranges, activeIndex, onSelect, label }) {
                 onSelect(idx);
                 setOpen(false);
               }}
-              className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs sm:text-sm tabular-nums transition-colors cursor-pointer ${
+              className={`flex w-full items-center justify-between gap-3 whitespace-nowrap rounded-xl px-3 py-2 text-xs sm:text-sm tabular-nums transition-colors cursor-pointer ${
                 isSelected ? 'bg-white text-black font-semibold' : 'text-white/85 hover:bg-white/10'
               }`}
             >
-              <span>{r.label}</span>
-              {isSelected && <i className="fas fa-check text-[10px]" />}
+              <span className="whitespace-nowrap">{r.label}</span>
+              {isSelected && <i className="fas fa-check text-[10px] shrink-0" />}
             </button>
           );
         })}
