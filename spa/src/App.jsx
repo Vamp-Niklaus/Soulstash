@@ -12,6 +12,7 @@ import { UpdateNotificationModal } from './components/ui/Modals/UpdateNotificati
 // 3. Authentication & State
 import { getToken, getCurrentUsername } from './api/client.js';
 import { syncAccountWatchProgress } from './utils/watchProgress.js';
+import { syncAccountStreamPreferences } from './utils/streamPreferences.js';
 
 // 4. TV Remote
 import { useTvFocus } from './utils/tvNav.js';
@@ -64,6 +65,7 @@ export function AppShell() {
     const triggerSync = (force = false) => {
       if (getToken()) {
         syncAccountWatchProgress(force).catch(() => {});
+        syncAccountStreamPreferences(force).catch(() => {});
       }
     };
 

@@ -192,6 +192,73 @@ export function firstPlayableUrl(source) {
   return '';
 }
 
+export function getCanonicalSourceKey(source) {
+  if (!source) return '';
+  const rawId = String(source.id || '').trim().toLowerCase();
+  const slot = PLAYER_SOURCE_SLOTS.find(
+    (sl) =>
+      (sl.key && (source.key === sl.key || source.id === sl.key)) ||
+      (sl.match && sl.match(source))
+  );
+  if (slot) {
+    if (rawId && rawId.startsWith(`${slot.id}-`)) {
+      return rawId;
+    }
+    return slot.id;
+  }
+  return rawId || String(source.key || source.label || '').trim().toLowerCase();
+}
+
+export function isDelayedPreferenceKey(key = '') {
+  const k = String(key || '').trim().toLowerCase();
+  if (!k) return false;
+  if (/^kartoon/.test(k)) return 'kartoon';
+  if (/^h[1-5]$/.test(k) || /^(smwh|rpmshre|upnshr|strmp2|flls)$/.test(k)) return 'backend';
+  if (/^(vidnest-ani|vidnest-pahe|vidhawk|gogo|tryembed|vidstreaming|multinime)/.test(k)) return 'anime';
+  return false;
+}
+
+export function findPlayableSourceByKey(playableSources = [], targetKey = '') {
+  const cleanTarget = String(targetKey || '').trim().toLowerCase();
+  if (!cleanTarget || !Array.isArray(playableSources) || !playableSources.length) return null;
+
+  const exact = playableSources.find((src) => {
+    const canonical = getCanonicalSourceKey(src);
+    const rawId = String(src?.id || '').trim().toLowerCase();
+    const rawKey = String(src?.key || '').trim().toLowerCase();
+    return canonical === cleanTarget || rawId === cleanTarget || rawKey === cleanTarget;
+  });
+  if (exact) return exact;
+
+  // Fallback for multi-mirror Kartoon sources (e.g. kartoon-2 -> kartoon)
+  if (cleanTarget.startsWith('kartoon-')) {
+    return playableSources.find((src) => getCanonicalSourceKey(src) === 'kartoon') || null;
+  }
+  return null;
+}
+
+export function buildAnimeSourcesList(anilistId, malId, ep = 1) {
+  const aid = Number(anilistId);
+  if (!aid) return [];
+  const resolvedMalId = Number(malId || aid);
+  const episodeNum = ep || 1;
+  return [
+    { id: 'vidnest-ani-sub', key: 'vidnest-ani-sub', label: 'VidNest Anime (Sub)', url: `https://vidnest.fun/anime/${aid}/${episodeNum}/sub`, embeddable: true },
+    { id: 'vidnest-ani-dub', key: 'vidnest-ani-dub', label: 'VidNest Anime (Dub)', url: `https://vidnest.fun/anime/${aid}/${episodeNum}/dub`, embeddable: true },
+    { id: 'vidnest-ani-hindi', key: 'vidnest-ani-hindi', label: 'VidNest Anime (Hindi)', url: `https://vidnest.fun/anime/${aid}/${episodeNum}/hindi`, embeddable: true },
+    { id: 'vidnest-pahe-sub', key: 'vidnest-pahe-sub', label: 'VidNest AnimePahe (Sub)', url: `https://vidnest.fun/animepahe/${aid}/${episodeNum}/sub`, embeddable: true },
+    { id: 'vidnest-pahe-dub', key: 'vidnest-pahe-dub', label: 'VidNest AnimePahe (Dub)', url: `https://vidnest.fun/animepahe/${aid}/${episodeNum}/dub`, embeddable: true },
+    { id: 'vidnest-pahe-hindi', key: 'vidnest-pahe-hindi', label: 'VidNest AnimePahe (Hindi)', url: `https://vidnest.fun/animepahe/${aid}/${episodeNum}/hindi`, embeddable: true },
+    { id: 'gogo-server-sub', key: 'gogo-server-sub', label: 'Gogo Server (Sub)', url: `https://gogoanime.me.uk/newplayer.php?mal_id=${resolvedMalId}&ep=${episodeNum}&category=sub`, embeddable: true },
+    { id: 'gogo-server-dub', key: 'gogo-server-dub', label: 'Gogo Server (Dub)', url: `https://gogoanime.me.uk/newplayer.php?mal_id=${resolvedMalId}&ep=${episodeNum}&category=dub`, embeddable: true },
+    { id: 'vidhawk-sub', key: 'vidhawk-sub', label: 'VidHawk (Sub)', url: `https://vidhawk.buzz/embed/ani/${aid}/${episodeNum}/sub`, embeddable: true },
+    { id: 'vidhawk-dub', key: 'vidhawk-dub', label: 'VidHawk (Dub)', url: `https://vidhawk.buzz/embed/ani/${aid}/${episodeNum}/dub`, embeddable: true },
+    { id: 'tryembed-sub', key: 'tryembed-sub', label: 'TryEmbed (Sub)', url: `https://tryembed.us.cc/embed/anime/${aid}/${episodeNum}/sub`, embeddable: true },
+    { id: 'tryembed-dub', key: 'tryembed-dub', label: 'TryEmbed (Dub)', url: `https://tryembed.us.cc/embed/anime/${aid}/${episodeNum}/dub`, embeddable: true },
+    { id: 'vidstreaming', key: 'vidstreaming', label: 'Vidstreaming', url: `https://vidsrc.me/embed/anime?id=${aid}&ep=${episodeNum}`, embeddable: true }
+  ];
+}
+
 /**
  * Builds player source slots partitioned into the 3 groups: Hindi, Dubbed, Subbed / Original.
  * Empty sources are marked unhealthy but kept visible.

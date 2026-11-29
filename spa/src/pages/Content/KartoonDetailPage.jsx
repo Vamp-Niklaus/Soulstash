@@ -16,7 +16,14 @@ import { CollectionFormModal } from '../../components/ui/Modals/CollectionFormMo
 import { ContentCard } from '../../components/ui/Cards/ContentCard.jsx';
 import { toast } from '../../utils/toast.js';
 import { createEmptyCollectionDraft } from '../../utils/formatters.js';
-import { getLastWatchedForSeries, getLastViewedEpisode, saveLastViewedEpisode, getSavedProgress } from '../../utils/watchProgress.js';
+import {
+  getLastWatchedForSeries,
+  getLastViewedEpisode,
+  saveLastViewedEpisode,
+  getSavedProgress,
+  markEpisodeWatched,
+  saveNextEpisodeProgress
+} from '../../utils/watchProgress.js';
 import { HOME_GRID_CLASS } from '../../utils/constants.js';
 
 const GENRE_TAG_MAP = {
@@ -315,9 +322,10 @@ export function KartoonDetailPage() {
       backdrop_path: backdropVal,
       image: posterVal,
       seasonEpisodeCount: episodes?.length || null,
-      seasons: seasonsList
+      seasons: seasonsList,
+      seasonEpisodes: seasonDetails?.episodes || null
     });
-  }, [show, slug, seasonNumber, tmdbMatch, contentKind, episodes?.length, seasonsList]);
+  }, [show, slug, seasonNumber, tmdbMatch, contentKind, episodes?.length, seasonsList, seasonDetails?.episodes]);
 
   const handlePlayClick = useCallback((customResumeTime = null, customSeason = null, customEpisode = null) => {
     if (!show) return;
@@ -368,9 +376,68 @@ export function KartoonDetailPage() {
       image: posterVal,
       resumeTime: resume,
       seasonEpisodeCount: Number(seasonNumber) === targetSeason ? (episodes?.length || null) : null,
-      seasons: seasonsList
+      seasons: seasonsList,
+      seasonEpisodes: Number(seasonNumber) === targetSeason ? (seasonDetails?.episodes || null) : null
     });
   }, [show, slug, seasonNumber, seasonDetails, tmdbMatch, contentKind, episodes?.length, seasonsList]);
+
+  const playerNextEpisodeInfo = useMemo(() => {
+    const req = playerRequest;
+    if (!req || req.mediaType !== 'series' || contentKind !== 'series') return null;
+    const curSeason = Number(req.seasonNumber || 1);
+    const curEp = Number(req.episodeNumber || 1);
+    const nextEpNum = curEp + 1;
+
+    if (Number(seasonNumber) === curSeason && Array.isArray(episodes) && episodes.length > 0) {
+      const match = episodes.find((ep) => Number(ep?.episodeNumber ?? ep?.episode_number) === nextEpNum);
+      if (!match) return null;
+      return { season: curSeason, episode: nextEpNum, episodeObj: match, episodeCount: episodes.length };
+    }
+
+    const matchedSeasonMeta = seasonsList.find((s) => Number(s.season_number) === curSeason);
+    const count = Number(req.seasonEpisodeCount || matchedSeasonMeta?.episode_count || 0);
+    if (count > 0 && nextEpNum <= count) {
+      return { season: curSeason, episode: nextEpNum, episodeObj: null, episodeCount: count };
+    }
+    return null;
+  }, [playerRequest, contentKind, seasonNumber, episodes, seasonsList]);
+
+  const handlePlayerNextEpisode = useCallback(() => {
+    if (!playerNextEpisodeInfo || !playerRequest || !show) return;
+    const { season, episode, episodeObj, episodeCount } = playerNextEpisodeInfo;
+    const req = playerRequest;
+    const curSeason = Number(req.seasonNumber || season);
+    const curEp = Number(req.episodeNumber || 1);
+    const seriesKey = req.tmdbId || `kartoons-${slug}`;
+
+    markEpisodeWatched(seriesKey, curSeason, curEp);
+    saveLastViewedEpisode(slug, season, episode);
+    saveNextEpisodeProgress(req, season, episode);
+
+    const posterVal = show.poster || show.image || show.coverImage || '';
+    const backdropVal = show.backdrop || posterVal;
+
+    setPlayerRequest({
+      mediaType: 'series',
+      tmdbId: tmdbMatch?.id ? tmdbMatch.id : `kartoons-${slug}`,
+      seasonNumber: season,
+      episodeNumber: episode,
+      episodeTitle: episodeObj?.title || episodeObj?.name || '',
+      title: `${show.title} S${season}E${episode}`,
+      seriesTitle: show.title,
+      year: show.startYear,
+      kartoonsSlug: slug,
+      kartoonsEpisodeId: episodeObj?.id || episodeObj?._id || '',
+      isKartoons: true,
+      poster_path: posterVal,
+      backdrop_path: backdropVal,
+      image: posterVal,
+      resumeTime: 0,
+      seasonEpisodeCount: episodeCount || req.seasonEpisodeCount || null,
+      seasons: seasonsList,
+      seasonEpisodes: Number(seasonNumber) === season ? (seasonDetails?.episodes || null) : req.seasonEpisodes
+    });
+  }, [playerNextEpisodeInfo, playerRequest, show, slug, tmdbMatch, seasonsList, seasonNumber, seasonDetails?.episodes]);
 
   useEffect(() => {
     if (autoPlayTriggeredRef.current || !show) return;
@@ -504,6 +571,8 @@ export function KartoonDetailPage() {
         <PlayerErrorBoundary onClose={() => setPlayerRequest(null)}>
           <VideoPlayerModal
             request={playerRequest}
+            hasNextEpisode={Boolean(playerNextEpisodeInfo)}
+            onNextEpisode={handlePlayerNextEpisode}
             onClose={() => setPlayerRequest(null)}
           />
         </PlayerErrorBoundary>

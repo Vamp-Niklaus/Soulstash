@@ -18,7 +18,12 @@ import { useParams, Link, useLocation } from 'react-router-dom';
 import { useAuthSession } from '../../hooks/index.js';
 import { useDetailPage } from '../../hooks/useDetailPage.js';
 import { toast } from '../../utils/toast.js';
-import { getLastWatchedForSeries, saveLastViewedEpisode } from '../../utils/watchProgress.js';
+import {
+  getLastWatchedForSeries,
+  saveLastViewedEpisode,
+  markEpisodeWatched,
+  saveNextEpisodeProgress
+} from '../../utils/watchProgress.js';
 
 import { DetailPageSkeleton } from '../../components/ui/Skeletons/index.js';
 import { CastCard } from '../../components/ui/Cards/CastCard.jsx';
@@ -199,7 +204,8 @@ export function DetailPage({ type }) {
           resumeTime: resume,
           runtime: (Array.isArray(content?.episode_run_time) && content.episode_run_time[0]) || content?.runtime || null,
           seasonEpisodeCount: Number(page.selectedSeason) === targetSeason ? (page.seasonDetails?.episodes?.length || null) : null,
-          seasons: content?.seasons
+          seasons: content?.seasons,
+          seasonEpisodes: Number(page.selectedSeason) === targetSeason ? (page.seasonDetails?.episodes || null) : null
         })
       );
     }
@@ -300,10 +306,93 @@ export function DetailPage({ type }) {
         image: posterVal,
         runtime: episode?.runtime || (Array.isArray(content?.episode_run_time) && content.episode_run_time[0]) || content?.runtime || null,
         seasonEpisodeCount: page.seasonDetails?.episodes?.length || null,
-        seasons: content?.seasons
+        seasons: content?.seasons,
+        seasonEpisodes: page.seasonDetails?.episodes || null
       })
     );
   }, [content, id, kartoonsSlug, page]);
+
+  const playerNextEpisodeInfo = useMemo(() => {
+    const req = page.playerRequest;
+    if (!req || req.mediaType !== 'series' || req.isTrailer) return null;
+    const curSeason = Number(req.seasonNumber || 1);
+    const curEp = Number(req.episodeNumber || 1);
+    const nextEpNum = curEp + 1;
+
+    const loadedEpisodes =
+      Number(page.selectedSeason) === curSeason && Array.isArray(page.seasonDetails?.episodes)
+        ? page.seasonDetails.episodes
+        : Array.isArray(req.seasonEpisodes)
+          ? req.seasonEpisodes
+          : null;
+
+    if (loadedEpisodes && loadedEpisodes.length > 0) {
+      const match = loadedEpisodes.find((ep) => Number(ep?.episode_number ?? ep?.episodeNumber) === nextEpNum);
+      if (!match) return null;
+      const airTs = Date.parse(match?.air_date || match?.airDate || '');
+      if (Number.isFinite(airTs) && airTs > Date.now() + 36 * 60 * 60 * 1000) {
+        return null;
+      }
+      return { season: curSeason, episode: nextEpNum, episodeObj: match, episodeCount: loadedEpisodes.length };
+    }
+
+    const matchedSeasonMeta = Array.isArray(content?.seasons)
+      ? content.seasons.find((s) => Number(s?.season_number ?? s?.seasonNumber) === curSeason)
+      : null;
+    const count = Number(req.seasonEpisodeCount || matchedSeasonMeta?.episode_count || matchedSeasonMeta?.episodeCount || 0);
+    if (count > 0 && nextEpNum <= count) {
+      return { season: curSeason, episode: nextEpNum, episodeObj: null, episodeCount: count };
+    }
+    return null;
+  }, [page.playerRequest, page.selectedSeason, page.seasonDetails, content]);
+
+  const handlePlayerNextEpisode = useCallback(() => {
+    if (!playerNextEpisodeInfo || !page.playerRequest || !content) return;
+    const { season, episode, episodeObj, episodeCount } = playerNextEpisodeInfo;
+    const req = page.playerRequest;
+    const curSeason = Number(req.seasonNumber || season);
+    const curEp = Number(req.episodeNumber || 1);
+    const seriesId = content?.id || id;
+
+    markEpisodeWatched(seriesId, curSeason, curEp);
+    saveLastViewedEpisode(seriesId, season, episode);
+    saveNextEpisodeProgress(req, season, episode);
+
+    if (Number(page.selectedSeason) !== season) {
+      page.setSelectedSeason?.(season);
+    }
+
+    const titleVal = content?.title || content?.name || req.seriesTitle || 'Unknown title';
+    const posterVal = content?.poster_path || content?.image || req.poster_path || '';
+    const backdropVal = content?.backdrop_path || content?.backdrop || req.backdrop_path || '';
+
+    page.setPlayerRequest(
+      createPlayerRequest({
+        mediaType: 'series',
+        tmdbId: seriesId,
+        seasonNumber: season,
+        episodeNumber: episode,
+        episodeTitle: episodeObj?.name || '',
+        kartoonsEpisodeId: episodeObj?.kartoons_episode_id || episodeObj?.kartoonsEpisodeId || '',
+        kartoonsSlug: episodeObj?.kartoons_slug || episodeObj?.kartoonsSlug || req.kartoonsSlug || kartoonsSlug || '',
+        isKartoons: Boolean(episodeObj?.kartoons_slug || episodeObj?.kartoonsSlug || req.kartoonsSlug || kartoonsSlug),
+        imdbId: content?.imdb_id || req.imdbId,
+        title: `${titleVal} S${season}E${episode}`,
+        originalTitle: req.originalTitle || content?.original_title || content?.original_name || '',
+        originalName: req.originalName || content?.original_name || content?.original_title || '',
+        seriesTitle: titleVal,
+        year: req.year,
+        poster_path: posterVal,
+        backdrop_path: backdropVal,
+        image: posterVal,
+        resumeTime: 0,
+        runtime: episodeObj?.runtime || req.runtime || (Array.isArray(content?.episode_run_time) && content.episode_run_time[0]) || content?.runtime || null,
+        seasonEpisodeCount: episodeCount || req.seasonEpisodeCount || null,
+        seasons: content?.seasons || req.seasons || null,
+        seasonEpisodes: Number(page.selectedSeason) === season ? (page.seasonDetails?.episodes || null) : req.seasonEpisodes
+      })
+    );
+  }, [playerNextEpisodeInfo, page, content, id, kartoonsSlug]);
 
   const displayedCast = useMemo(() => {
     const list = [...(page.credits || [])];
@@ -589,6 +678,8 @@ export function DetailPage({ type }) {
         <PlayerErrorBoundary onClose={() => page.setPlayerRequest(null)}>
           <VideoPlayerModal
             request={page.playerRequest}
+            hasNextEpisode={Boolean(playerNextEpisodeInfo)}
+            onNextEpisode={handlePlayerNextEpisode}
             onClose={() => page.setPlayerRequest(null)}
           />
         </PlayerErrorBoundary>

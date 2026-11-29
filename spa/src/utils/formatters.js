@@ -915,7 +915,8 @@ export function createPlayerRequest({
   resumeTime,
   runtime,
   seasonEpisodeCount,
-  seasons
+  seasons,
+  seasonEpisodes
 }) {
   const normalizedType = String(mediaType || '').toLowerCase() === 'movie' ? 'movie' : 'series';
   const resolvedTmdbId = String(tmdbId || '').startsWith('kartoons-') ? tmdbId : (Number(tmdbId) || tmdbId);
@@ -949,6 +950,7 @@ export function createPlayerRequest({
     runtime: Number(runtime) || null,
     seasonEpisodeCount: Number(seasonEpisodeCount) || null,
     seasons: Array.isArray(seasons) ? seasons : null,
+    seasonEpisodes: Array.isArray(seasonEpisodes) ? seasonEpisodes : null,
     fallbackSources: typeof resolvedTmdbId === 'number' && !isNaN(resolvedTmdbId) ? buildLegacyPlayerSources({
       mediaType: normalizedType,
       tmdbId: resolvedTmdbId,

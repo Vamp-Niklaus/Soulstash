@@ -45,26 +45,52 @@ async function nativeTapCenter(el) {
 import { PlayerErrorBoundary } from './PlayerErrorBoundary.jsx';
 
 // Assume buildPlayerSourceSlots is imported
-import { buildPlayerSourceSlots, firstPlayableUrl, sourceKeyText } from '../../utils/playerUtils.js';
+import {
+  buildPlayerSourceSlots,
+  firstPlayableUrl,
+  sourceKeyText,
+  getCanonicalSourceKey,
+  isDelayedPreferenceKey,
+  buildAnimeSourcesList
+} from '../../utils/playerUtils.js';
+import {
+  getCachedAnimeIds,
+  saveCachedAnimeIds,
+  resolvePreferredSource,
+  recordStreamSelection,
+  getContentItemStreamKey,
+  hasSavedSeriesLastStream
+} from '../../utils/streamPreferences.js';
 import { saveWatchProgress, removeWatchProgress, advanceToNextEpisodeOrRemove, getSavedProgress, markEpisodeWatched, saveNextEpisodeProgress } from '../../utils/watchProgress.js';
 
 import { loadHlsJs, startHlsSession, safePlay } from './hlsSession.js';
 
-export function VideoPlayerModal({ request, onClose }) {
+export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpisode }) {
   const isValidRequest = Boolean(request?.tmdbId || request?.kartoonsSlug || request?.kartoonsEpisodeId);
+  const initialAnimeCache = useMemo(() => getCachedAnimeIds(request), [request]);
   const [selectedGroup, setSelectedGroup] = useState(request?.isTrailer ? 'subbed' : 'hindi');
   const [hindiSources, setHindiSources] = useState([]);
-  const [animeSources, setAnimeSources] = useState([]);
+  const [animeSources, setAnimeSources] = useState(() =>
+    initialAnimeCache?.anilistId > 0
+      ? buildAnimeSourcesList(initialAnimeCache.anilistId, initialAnimeCache.malId, request?.episodeNumber || 1)
+      : []
+  );
   const [kartoonSources, setKartoonSources] = useState([]);
   const [kartoonResolveDone, setKartoonResolveDone] = useState(false);
   // True once we've waited long enough for Kartoon to resolve; after that other sources may start.
   const [kartoonGraceOver, setKartoonGraceOver] = useState(false);
+  const [animeResolveDone, setAnimeResolveDone] = useState(() => Boolean(initialAnimeCache));
+  const [animeGraceOver, setAnimeGraceOver] = useState(() => Boolean(initialAnimeCache));
+  const [backendGraceOver, setBackendGraceOver] = useState(false);
   const [kartoonRetryKey, setKartoonRetryKey] = useState(0);
   const [hlsForcedUrl, setHlsForcedUrl] = useState('');
   const kartoonAutoRetriedRef = useRef(0); // number of fresh-URL re-resolves already tried
   const hlsSessionActiveRef = useRef(false);
   const resumeAfterRetryRef = useRef(0);
-  const [anilistId, setAnilistId] = useState(null);
+  const sessionRecordedRef = useRef(new Set());
+  const [anilistId, setAnilistId] = useState(() =>
+    initialAnimeCache?.anilistId > 0 ? initialAnimeCache.anilistId : null
+  );
   const [activeUrl, setActiveUrl] = useState(() => {
     if (request?.isTrailer) {
       if (request?.youtubeTrailerKey) {
@@ -648,14 +674,33 @@ export function VideoPlayerModal({ request, onClose }) {
   }, [focusPlaybackContext, focusSizeControl, isTv, updatePlayerDisplayMode]);
 
   useEffect(() => {
-    setSelectedGroup('hindi');
+    const cachedIds = getCachedAnimeIds(request);
+    setSelectedGroup(request?.isTrailer ? 'subbed' : 'hindi');
     setHindiSources([]);
-    setAnimeSources([]);
+    setAnimeSources(
+      cachedIds?.anilistId > 0
+        ? buildAnimeSourcesList(cachedIds.anilistId, cachedIds.malId, request?.episodeNumber || 1)
+        : []
+    );
     setKartoonSources([]);
     setKartoonResolveDone(false);
     setKartoonGraceOver(false);
-    setAnilistId(null);
-    setActiveUrl('');
+    setAnimeResolveDone(Boolean(cachedIds));
+    setAnimeGraceOver(Boolean(cachedIds));
+    setBackendGraceOver(false);
+    setAnilistId(cachedIds?.anilistId > 0 ? cachedIds.anilistId : null);
+    setActiveUrl(() => {
+      if (request?.isTrailer) {
+        if (request?.youtubeTrailerKey) {
+          return `https://www.youtube-nocookie.com/embed/${request.youtubeTrailerKey}?autoplay=1&rel=0`;
+        }
+        if (Array.isArray(request?.fallbackSources)) {
+          const found = request.fallbackSources.find((s) => s.id === 'youtube');
+          if (found?.url) return found.url;
+        }
+      }
+      return '';
+    });
     setSourcesExpanded(false);
     updatePlayerDisplayMode(1);
     setHasManualSourceSelection(false);
@@ -674,9 +719,24 @@ export function VideoPlayerModal({ request, onClose }) {
     setHlsForcedUrl('');
   }, [request, updatePlayerDisplayMode]);
 
-  // Anime / AniList / MultiNime Resolution with multi-step search fallback
   useEffect(() => {
-    if (!request?.title && !request?.originalTitle) return;
+    if (animeResolveDone) return undefined;
+    const t = window.setTimeout(() => setAnimeGraceOver(true), 2500);
+    return () => window.clearTimeout(t);
+  }, [request, animeResolveDone]);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setBackendGraceOver(true), 2200);
+    return () => window.clearTimeout(t);
+  }, [request]);
+
+  // Anime / AniList / MultiNime Resolution with local & cloud ID cache
+  useEffect(() => {
+    if (!request?.title && !request?.originalTitle) {
+      setAnimeResolveDone(true);
+      return undefined;
+    }
+    let cancelled = false;
     const ep = request.episodeNumber || 1;
     const rawTitle = String(request.seriesTitle || request.title || '');
     const rawOrig = String(request.originalTitle || request.originalName || '');
@@ -771,8 +831,46 @@ export function VideoPlayerModal({ request, onClose }) {
       return list[0];
     };
 
+    const fetchMultiNime = async (resolvedAnilistId) => {
+      try {
+        const mnData = await apiFetch(`/api/anime/multinime-sources?slug=${encodeURIComponent(slug)}&ep=${encodeURIComponent(ep)}&aid=${encodeURIComponent(resolvedAnilistId)}`);
+        if (!cancelled && mnData?.success && Array.isArray(mnData.sources) && mnData.sources.length) {
+          setAnimeSources((prev) => {
+            const combined = [...mnData.sources, ...prev];
+            const seen = new Set();
+            return combined.filter(s => {
+              if (seen.has(s.url)) return false;
+              seen.add(s.url);
+              return true;
+            });
+          });
+        }
+      } catch (_) {}
+    };
+
     const fetchAnime = async () => {
       try {
+        const cachedIds = getCachedAnimeIds(request);
+        if (cachedIds?.notFound) {
+          if (!cancelled) {
+            setAnilistId(null);
+            setAnimeSources([]);
+            setAnimeResolveDone(true);
+          }
+          return;
+        }
+        if (cachedIds?.anilistId > 0) {
+          const resolvedAnilistId = cachedIds.anilistId;
+          const malId = cachedIds.malId || resolvedAnilistId;
+          if (!cancelled) {
+            setAnilistId(resolvedAnilistId);
+            setAnimeSources(buildAnimeSourcesList(resolvedAnilistId, malId, ep));
+            setAnimeResolveDone(true);
+          }
+          fetchMultiNime(resolvedAnilistId);
+          return;
+        }
+
         let match = null;
 
         // Step 1: title with format filter
@@ -799,142 +897,37 @@ export function VideoPlayerModal({ request, onClose }) {
           if (list4.length) match = pickBest(list4, [cleanOrig, cleanTitle]);
         }
 
+        if (cancelled) return;
+
         if (!match || !match.id) {
+          saveCachedAnimeIds(request, null);
           setAnilistId(null);
           setAnimeSources([]);
+          setAnimeResolveDone(true);
           return;
         }
 
         const resolvedAnilistId = match.id;
         const malId = match.idMal || match.id;
+        saveCachedAnimeIds(request, { anilistId: resolvedAnilistId, malId });
         setAnilistId(resolvedAnilistId);
 
-        console.log(`***************${cleanTitle} / tmdb: ${request.tmdbId}, anilist :${resolvedAnilistId}**************`);
+        console.log(`***************${cleanTitle} / tmdb: ${request.tmdbId}, anilist :${resolvedAnilistId}, mal:${malId}**************`);
 
-        // Build 6 VidNest Anime Sources + other Anime providers
-        const animeList = [
-          // VidNest Embed Anime
-          {
-            id: 'vidnest-ani-sub',
-            key: 'vidnest-ani-sub',
-            label: 'VidNest Anime (Sub)',
-            url: `https://vidnest.fun/anime/${resolvedAnilistId}/${ep}/sub`,
-            embeddable: true
-          },
-          {
-            id: 'vidnest-ani-dub',
-            key: 'vidnest-ani-dub',
-            label: 'VidNest Anime (Dub)',
-            url: `https://vidnest.fun/anime/${resolvedAnilistId}/${ep}/dub`,
-            embeddable: true
-          },
-          {
-            id: 'vidnest-ani-hindi',
-            key: 'vidnest-ani-hindi',
-            label: 'VidNest Anime (Hindi)',
-            url: `https://vidnest.fun/anime/${resolvedAnilistId}/${ep}/hindi`,
-            embeddable: true
-          },
-          // VidNest Embed AnimePahe
-          {
-            id: 'vidnest-pahe-sub',
-            key: 'vidnest-pahe-sub',
-            label: 'VidNest AnimePahe (Sub)',
-            url: `https://vidnest.fun/animepahe/${resolvedAnilistId}/${ep}/sub`,
-            embeddable: true
-          },
-          {
-            id: 'vidnest-pahe-dub',
-            key: 'vidnest-pahe-dub',
-            label: 'VidNest AnimePahe (Dub)',
-            url: `https://vidnest.fun/animepahe/${resolvedAnilistId}/${ep}/dub`,
-            embeddable: true
-          },
-          {
-            id: 'vidnest-pahe-hindi',
-            key: 'vidnest-pahe-hindi',
-            label: 'VidNest AnimePahe (Hindi)',
-            url: `https://vidnest.fun/animepahe/${resolvedAnilistId}/${ep}/hindi`,
-            embeddable: true
-          },
-          // Gogo Server (Sub & Dub)
-          {
-            id: 'gogo-server-sub',
-            key: 'gogo-server-sub',
-            label: 'Gogo Server (Sub)',
-            url: `https://gogoanime.me.uk/newplayer.php?mal_id=${malId}&ep=${ep}&category=sub`,
-            embeddable: true
-          },
-          {
-            id: 'gogo-server-dub',
-            key: 'gogo-server-dub',
-            label: 'Gogo Server (Dub)',
-            url: `https://gogoanime.me.uk/newplayer.php?mal_id=${malId}&ep=${ep}&category=dub`,
-            embeddable: true
-          },
-          // VidHawk (Sub & Dub)
-          {
-            id: 'vidhawk-sub',
-            key: 'vidhawk-sub',
-            label: 'VidHawk (Sub)',
-            url: `https://vidhawk.buzz/embed/ani/${resolvedAnilistId}/${ep}/sub`,
-            embeddable: true
-          },
-          {
-            id: 'vidhawk-dub',
-            key: 'vidhawk-dub',
-            label: 'VidHawk (Dub)',
-            url: `https://vidhawk.buzz/embed/ani/${resolvedAnilistId}/${ep}/dub`,
-            embeddable: true
-          },
-          // TryEmbed (Sub & Dub)
-          {
-            id: 'tryembed-sub',
-            key: 'tryembed-sub',
-            label: 'TryEmbed (Sub)',
-            url: `https://tryembed.us.cc/embed/anime/${resolvedAnilistId}/${ep}/sub`,
-            embeddable: true
-          },
-          {
-            id: 'tryembed-dub',
-            key: 'tryembed-dub',
-            label: 'TryEmbed (Dub)',
-            url: `https://tryembed.us.cc/embed/anime/${resolvedAnilistId}/${ep}/dub`,
-            embeddable: true
-          },
-          // Vidstreaming
-          {
-            id: 'vidstreaming',
-            key: 'vidstreaming',
-            label: 'Vidstreaming',
-            url: `https://vidsrc.me/embed/anime?id=${resolvedAnilistId}&ep=${ep}`,
-            embeddable: true
-          }
-        ];
-
+        const animeList = buildAnimeSourcesList(resolvedAnilistId, malId, ep);
         setAnimeSources(animeList);
+        setAnimeResolveDone(true);
 
         // Fetch MultiNime watch page for FlixCloud mirrors via backend proxy (eliminates CORS errors)
-        try {
-          const mnData = await apiFetch(`/api/anime/multinime-sources?slug=${encodeURIComponent(slug)}&ep=${encodeURIComponent(ep)}&aid=${encodeURIComponent(resolvedAnilistId)}`);
-          if (mnData?.success && Array.isArray(mnData.sources) && mnData.sources.length) {
-            setAnimeSources((prev) => {
-              const combined = [...mnData.sources, ...prev];
-              const seen = new Set();
-              return combined.filter(s => {
-                if (seen.has(s.url)) return false;
-                seen.add(s.url);
-                return true;
-              });
-            });
-          }
-        } catch (_) {}
+        fetchMultiNime(resolvedAnilistId);
       } catch (err) {
         console.warn('[Soulstash Player] AniList lookup failed:', err.message);
+        if (!cancelled) setAnimeResolveDone(true);
       }
     };
 
     fetchAnime();
+    return () => { cancelled = true; };
   }, [request]);
 
   // Give Kartoon a short head start. Starting another source meanwhile and then swapping to
@@ -1429,12 +1422,46 @@ export function VideoPlayerModal({ request, onClose }) {
       return undefined;
     }
 
-    // Kartoon streams (direct Cloudflare Worker HLS) take 1-2s to resolve after initial TMDB sources;
-    // auto-switch to Kartoon stream as soon as it resolves unless user manually chose another source
+    // Keep explicit user-selected stream unless it failed
+    if (hasManualSourceSelection && activeUrl && !failedUrls.has(activeUrl)) {
+      return undefined;
+    }
+
+    // Smart Stream Preference Resolution:
+    // - Movies: per-movie remembered stream -> highest-rated movie stream
+    // - Series: per-episode remembered stream -> series last-used stream (fresh ep) -> highest-rated series stream
+    const prefResult = resolvePreferredSource(request, playable);
+    const waitedKind = isDelayedPreferenceKey(prefResult.waitingForKey);
+    const shouldWaitForPreferred =
+      !activeUrl &&
+      Boolean(prefResult.waitingForKey) &&
+      (!prefResult.source || getCanonicalSourceKey(prefResult.source) !== prefResult.waitingForKey) &&
+      (
+        (waitedKind === 'kartoon' && !kartoonResolveDone && !kartoonGraceOver) ||
+        (waitedKind === 'backend' && (sourceLoading || isFetching) && !backendGraceOver) ||
+        (waitedKind === 'anime' && !animeResolveDone && !animeGraceOver)
+      );
+
+    if (shouldWaitForPreferred) {
+      return undefined;
+    }
+
+    if (prefResult.source) {
+      const targetUrl = prefResult.source.url;
+      if (activeUrl !== targetUrl) {
+        const isExactTopCandidate = prefResult.candidates[0]?.key === prefResult.preferredKey;
+        if (!activeUrl || failedUrls.has(activeUrl) || isExactTopCandidate) {
+          console.info(`[Soulstash Player] Selecting preferred stream (${prefResult.sourceOrigin}):`, prefResult.source.label || prefResult.preferredKey);
+          setActiveUrl(targetUrl);
+          setVerifiedUrls((prev) => new Set(prev).add(targetUrl));
+        }
+      }
+      return undefined;
+    }
+
+    // Fallback when no user preference/rating matched: prefer Kartoon -> VidBolt -> fastest responsive stream
     const kartoonSource = playable.find(isKartoonSource);
-    if (kartoonSource && !failedUrls.has(kartoonSource.url) && !hasManualSourceSelection) {
-      // Don't hijack a stream that is already playing once the grace window is over;
-      // it stays available in the source list for a manual switch.
+    if (kartoonSource && !failedUrls.has(kartoonSource.url)) {
       const activeSrc = displayedSources.find((s) => s.url === activeUrl);
       const otherIsPlaying = kartoonGraceOver && activeUrl && !failedUrls.has(activeUrl) && !isKartoonSource(activeSrc);
       if (!otherIsPlaying) {
@@ -1448,18 +1475,14 @@ export function VideoPlayerModal({ request, onClose }) {
       }
     }
 
-    // Kartoon is still resolving: wait for it instead of starting another source that would
-    // be interrupted a moment later.
-    if (!kartoonSource && !kartoonResolveDone && !kartoonGraceOver && !hasManualSourceSelection && !activeUrl) {
+    if (!kartoonSource && !kartoonResolveDone && !kartoonGraceOver && !activeUrl) {
       return undefined;
     }
 
-    // If we already have an active playing URL and it hasn't failed, KEEP IT!
     if (activeUrl && !failedUrls.has(activeUrl)) {
       return undefined;
     }
 
-    // Prioritize VidBolt as default player if available
     const vidboltSource = playable.find(isVidboltSource);
     if (vidboltSource && !failedUrls.has(vidboltSource.url)) {
       setActiveUrl(vidboltSource.url);
@@ -1500,16 +1523,61 @@ export function VideoPlayerModal({ request, onClose }) {
       window.clearTimeout(timer);
       controllers.forEach((c) => c.abort());
     };
-  }, [playableKey, activeUrl, failedUrls, displayedSources, hasManualSourceSelection, kartoonResolveDone, kartoonGraceOver]);
+  }, [
+    playableKey,
+    activeUrl,
+    failedUrls,
+    displayedSources,
+    hasManualSourceSelection,
+    kartoonResolveDone,
+    kartoonGraceOver,
+    animeResolveDone,
+    animeGraceOver,
+    backendGraceOver,
+    sourceLoading,
+    isFetching,
+    request
+  ]);
+
+  const preferredDefault = useMemo(() => {
+    const playable = displayedSources.filter((s) => s.url && !s.failed);
+    return resolvePreferredSource(request, playable)?.source || null;
+  }, [request, displayedSources]);
 
   const defaultSource =
     (request?.isTrailer ? displayedSources.find((s) => s.id === 'youtube') : null) ||
+    preferredDefault ||
     displayedSources.find((s) => s.url && !s.failed && isKartoonSource(s)) ||
     displayedSources.find((s) => s.url && !s.failed && isVidboltSource(s)) ||
     displayedSources.find((source) => source.url && !source.failed) ||
     displayedSources.find((source) => source.url) ||
     displayedSources[0];
   const activeSource = displayedSources.find((source) => source.url === activeUrl) || defaultSource;
+
+  // Confirm active playback after a few seconds without failure so auto-selected streams
+  // are remembered per item and counted once per session without crediting broken sources.
+  useEffect(() => {
+    if (!activeUrl || !activeSource || request?.isTrailer || failedUrls.has(activeUrl)) return undefined;
+    if (activeSource.url !== activeUrl) return undefined;
+    const canonical = getCanonicalSourceKey(activeSource);
+    const itemKey = getContentItemStreamKey(request);
+    if (!canonical || !itemKey) return undefined;
+    const sessionKey = `${itemKey}:${canonical}`;
+    if (sessionRecordedRef.current.has(sessionKey)) return undefined;
+
+    const isDirect = isDirectMediaUrl(activeUrl);
+    const delayMs = isDirect ? (isDirectVideoPlaying ? 2500 : 8000) : 5000;
+    const timer = window.setTimeout(() => {
+      if (failedUrls.has(activeUrl)) return;
+      sessionRecordedRef.current.add(sessionKey);
+      recordStreamSelection(request, activeSource, {
+        incrementCount: true,
+        updateSeriesLast: !hasSavedSeriesLastStream(request)
+      });
+    }, delayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [activeUrl, activeSource, request, failedUrls, isDirectVideoPlaying]);
 
   const canUseVideoJs = isDirectMediaUrl(activeUrl);
 
@@ -1720,14 +1788,30 @@ export function VideoPlayerModal({ request, onClose }) {
     return 'fas fa-expand-arrows-alt';
   };
 
+  const recordUserSourcePick = useCallback((source) => {
+    if (!source || request?.isTrailer) return;
+    const canonical = getCanonicalSourceKey(source);
+    const itemKey = getContentItemStreamKey(request);
+    if (!canonical || !itemKey) return;
+    const sessionKey = `${itemKey}:${canonical}`;
+    const alreadyCounted = sessionRecordedRef.current.has(sessionKey);
+    sessionRecordedRef.current.add(sessionKey);
+    recordStreamSelection(request, source, {
+      incrementCount: !alreadyCounted,
+      updateSeriesLast: true
+    });
+  }, [request]);
+
   const handleSwitchSource = () => {
     const candidates = displayedSources.filter((s) => s.url && !failedUrls.has(s.url));
     if (!candidates.length) return;
     const currentIndex = candidates.findIndex((source) => source.url === activeUrl);
     const nextIndex = currentIndex >= 0 ? (currentIndex + 1) % candidates.length : 0;
+    const chosen = candidates[nextIndex];
     setHasManualSourceSelection(true);
-    setActiveUrl(candidates[nextIndex]?.url || '');
+    setActiveUrl(chosen?.url || '');
     setIframeReloadKey(0);
+    recordUserSourcePick(chosen);
   };
 
   const handleSelectSource = useCallback((source) => {
@@ -1735,7 +1819,35 @@ export function VideoPlayerModal({ request, onClose }) {
     setHasManualSourceSelection(true);
     setActiveUrl(source.url);
     setIframeReloadKey((current) => current + 1);
-  }, [failedUrls]);
+    recordUserSourcePick(source);
+  }, [failedUrls, recordUserSourcePick]);
+
+  const resolvedHasNextEpisode = useMemo(() => {
+    if (typeof hasNextEpisode === 'boolean') return hasNextEpisode;
+    if (!request || request.mediaType !== 'series' || request.isTrailer) return false;
+    const curSeason = Number(request.seasonNumber || 1);
+    const curEp = Number(request.episodeNumber || 1);
+    const nextEpNum = curEp + 1;
+    if (Array.isArray(request.seasonEpisodes) && request.seasonEpisodes.length > 0) {
+      const nextObj = request.seasonEpisodes.find((ep) => Number(ep?.episode_number ?? ep?.episodeNumber) === nextEpNum);
+      if (!nextObj) return false;
+      const airTs = Date.parse(nextObj?.air_date || nextObj?.airDate || '');
+      return !(Number.isFinite(airTs) && airTs > Date.now() + 36 * 60 * 60 * 1000);
+    }
+    const matchedSeason = Array.isArray(request.seasons)
+      ? request.seasons.find((s) => Number(s?.season_number ?? s?.seasonNumber) === curSeason)
+      : null;
+    const epCount = Number(request.seasonEpisodeCount || matchedSeason?.episode_count || matchedSeason?.episodeCount || 0);
+    return epCount > 0 && nextEpNum <= epCount;
+  }, [hasNextEpisode, request]);
+
+  const canShowNextEpisode = Boolean(resolvedHasNextEpisode && typeof onNextEpisode === 'function');
+
+  const handleNextEpisodeClick = useCallback(() => {
+    if (!canShowNextEpisode) return;
+    latestPlaybackTimeRef.current = 0;
+    onNextEpisode();
+  }, [canShowNextEpisode, onNextEpisode]);
 
   const handleOpenSources = useCallback(() => {
     focusSourceAfterExpandRef.current = true;
@@ -2006,6 +2118,25 @@ export function VideoPlayerModal({ request, onClose }) {
               >
                 <i className={`fas ${playerDisplayMode === 1 ? 'fa-expand' : 'fa-compress-arrows-alt'} text-xs`} />
               </button>
+              {canShowNextEpisode && (
+                <button
+                  type="button"
+                  data-player-action="true"
+                  data-player-next-episode="true"
+                  onClick={handleNextEpisodeClick}
+                  onFocus={() => {
+                    focusZoneRef.current = 'controls';
+                    playerFocusTargetRef.current = 'controls';
+                  }}
+                  className={`${actionButtonClass} inline-flex items-center gap-1.5`}
+                  aria-label="Next episode"
+                  title={`Next Episode (S${request?.seasonNumber || 1} E${(Number(request?.episodeNumber) || 1) + 1})`}
+                >
+                  <i className="fas fa-step-forward text-[10px]" />
+                  <span className="sm:hidden">Next</span>
+                  <span className="hidden sm:inline">Next Ep</span>
+                </button>
+              )}
               <button
                 type="button"
                 data-player-action="true"
@@ -2198,6 +2329,7 @@ export function VideoPlayerModal({ request, onClose }) {
                   isTv={isTv}
                   title={request?.seriesTitle || request?.title || ''}
                   onToggleFullscreen={handleToggleFullscreen}
+                  onNextEpisode={canShowNextEpisode ? handleNextEpisodeClick : undefined}
                 />
                 </div>
               </div>

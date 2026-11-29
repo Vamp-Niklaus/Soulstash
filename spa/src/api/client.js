@@ -80,6 +80,9 @@ export function clearAuthSession(clearWatch = true) {
     import('../utils/watchProgress.js')
       .then(({ clearLocalAccountWatchData }) => clearLocalAccountWatchData?.())
       .catch(() => {});
+    import('../utils/streamPreferences.js')
+      .then(({ clearLocalAccountStreamPreferences }) => clearLocalAccountStreamPreferences?.())
+      .catch(() => {});
   }
   emitAuthChange();
 }
