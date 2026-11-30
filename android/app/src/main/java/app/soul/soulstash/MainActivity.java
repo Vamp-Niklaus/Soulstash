@@ -27,6 +27,7 @@ public class MainActivity extends BridgeActivity {
     private View customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
     private float currentScale = 1.0f;
+    private boolean playerImmersive = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -116,6 +117,12 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    // Called from ZoomPlugin to hide/restore status and navigation bars during player playback
+    public void setPlayerImmersive(boolean immersive) {
+        playerImmersive = immersive;
+        runOnUiThread(this::applySystemBars);
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
@@ -135,8 +142,12 @@ public class MainActivity extends BridgeActivity {
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
         controller.setAppearanceLightStatusBars(false);
         controller.setAppearanceLightNavigationBars(false);
-        controller.show(WindowInsetsCompat.Type.statusBars());
-        controller.hide(WindowInsetsCompat.Type.navigationBars());
+        if (playerImmersive) {
+            controller.hide(WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.navigationBars());
+        } else {
+            controller.show(WindowInsetsCompat.Type.statusBars());
+            controller.hide(WindowInsetsCompat.Type.navigationBars());
+        }
         controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
     }
 

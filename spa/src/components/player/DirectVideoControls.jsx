@@ -16,6 +16,8 @@ const KARTOONS_ICONS = {
   compress: '/kartoons-icons/15.png',
   settings: '/kartoons-icons/17.png',
   list: '/kartoons-icons/18.png',
+  prevEp: '/kartoons-icons/5.png',
+  nextEp: '/kartoons-icons/6.png',
   skipBackward: '/kartoons-icons/19.png',
   skipForward: '/kartoons-icons/20.png',
   check: '/kartoons-icons/24.png',
@@ -416,6 +418,16 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           <button
             type="button"
             className={TOP_ICON_BTN}
+            title="Audio"
+            aria-label="Audio"
+            aria-expanded={menu === 'audio'}
+            onClick={() => setMenu(menu === 'audio' ? null : 'audio')}
+          >
+            <img src={KARTOONS_ICONS.audio} alt="audio" className="h-5 w-5 sm:h-6 sm:w-6 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
+          </button>
+          <button
+            type="button"
+            className={TOP_ICON_BTN}
             title={`Quality (${currentLevel ? levelLabel(currentLevel) : 'Auto'})`}
             aria-label="Quality"
             aria-expanded={menu === 'quality'}
@@ -603,13 +615,13 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
               <img src={snap.paused ? KARTOONS_ICONS.play : KARTOONS_ICONS.pause} alt={snap.paused ? 'play' : 'pause'} className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
             </button>
             {onPrevEpisode && (
-              <button type="button" className={TRANSPORT_BTN} onClick={onPrevEpisode} aria-label="Previous episode" title="Previous episode">
-                <i className="fas fa-step-backward text-xs sm:text-sm" />
+              <button type="button" className={TRANSPORT_BTN} onClick={onPrevEpisode} aria-label="Previous episode" title="Previous">
+                <img src={KARTOONS_ICONS.prevEp} alt="previous" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
               </button>
             )}
             {onNextEpisode && (
-              <button type="button" className={TRANSPORT_BTN} onClick={onNextEpisode} aria-label="Next episode" title="Next episode">
-                <i className="fas fa-step-forward text-xs sm:text-sm" />
+              <button type="button" className={TRANSPORT_BTN} onClick={onNextEpisode} aria-label="Next episode" title="Next">
+                <img src={KARTOONS_ICONS.nextEp} alt="next" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
               </button>
             )}
             <div className="mx-1.5 sm:mx-2.5 font-mono text-[11px] sm:text-[13px] text-white">

@@ -82,11 +82,29 @@ export function AppShell() {
     window.addEventListener('focus', handleFocus);
 
     let appStateHandle = null;
+    let urlOpenHandle = null;
     if (Capacitor.isNativePlatform()) {
       CapApp.addListener('appStateChange', ({ isActive }) => {
         if (isActive) triggerSync(false);
       })
         .then((h) => { appStateHandle = h; })
+        .catch(() => {});
+
+      const handleDeepLink = (rawUrl) => {
+        if (!rawUrl) return;
+        try {
+          const parsed = new URL(rawUrl);
+          const target = `${parsed.pathname || '/'}${parsed.search || ''}${parsed.hash || ''}`;
+          if (target) navigate(target);
+        } catch (_) {}
+      };
+
+      CapApp.getLaunchUrl()
+        .then((res) => { if (res?.url) handleDeepLink(res.url); })
+        .catch(() => {});
+
+      CapApp.addListener('appUrlOpen', ({ url }) => handleDeepLink(url))
+        .then((h) => { urlOpenHandle = h; })
         .catch(() => {});
     }
 
@@ -97,8 +115,11 @@ export function AppShell() {
       if (appStateHandle && typeof appStateHandle.remove === 'function') {
         appStateHandle.remove();
       }
+      if (urlOpenHandle && typeof urlOpenHandle.remove === 'function') {
+        urlOpenHandle.remove();
+      }
     };
-  }, []);
+  }, [navigate]);
 
   // Automatically reset scroll position on route change (except when returning to pages with preserved scroll)
   useEffect(() => {

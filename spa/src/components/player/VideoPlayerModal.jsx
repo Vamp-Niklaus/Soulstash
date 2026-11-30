@@ -5,6 +5,7 @@ import { SESSION_SCRAPED } from '../../utils/constants.js';
 import { isDirectMediaUrl } from '../../utils/formatters.js';
 import { DirectVideoControls } from './DirectVideoControls.jsx';
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { ScreenOrientation } from '@capacitor/screen-orientation';
 import React, { useState, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from '../../utils/toast.js';
@@ -22,6 +23,7 @@ import { useAppLayoutMode } from '../../hooks/useAppLayoutMode.js';
 
 // Native tap plugin for Android TV cross-origin iframe focus
 const NativeTap = registerPlugin('NativeTap');
+const ZoomPlugin = registerPlugin('ZoomPlugin');
 
 async function nativeTapCenter(el) {
   if (!Capacitor.isNativePlatform() || !el) return;
@@ -516,9 +518,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     }
   }, [isTv, updatePlayerDisplayMode]);
 
-  // Auto-enter fullscreen on mount for web/desktop; Capacitor Android uses full-bleed fixed inset-0.
+  // Auto-enter fullscreen on mount:
+  // - Web/desktop: requestFullscreen() on root container
+  // - Capacitor Android: lock landscape orientation & hide system status/nav bars (immersive)
   useEffect(() => {
-    if (!Capacitor.isNativePlatform()) {
+    if (Capacitor.isNativePlatform()) {
+      ScreenOrientation.lock({ orientation: 'landscape' }).catch(() => {});
+      ZoomPlugin.setImmersive({ immersive: true }).catch(() => {});
+    } else {
       rootRef.current?.requestFullscreen?.().catch(() => {});
     }
     const onFsChange = () => {
@@ -529,6 +536,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
       document.removeEventListener('webkitfullscreenchange', onFsChange);
+      if (Capacitor.isNativePlatform()) {
+        ScreenOrientation.unlock().catch(() => {});
+        ZoomPlugin.setImmersive({ immersive: false }).catch(() => {});
+      }
     };
   }, []);
 
@@ -2238,10 +2249,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 transition: 'transform 0.2s ease',
                 backgroundColor: 'black'
               }}
-              allowFullScreen={true}
-              webkitallowfullscreen="true"
-              mozallowfullscreen="true"
-              allow="autoplay *; fullscreen *; encrypted-media *; picture-in-picture *; display-capture *"
+              // Omit fullscreen from iframe allow so the source's own fullscreen button cannot hijack Top Layer and hide our Menu.
+              allow="autoplay *; encrypted-media *; picture-in-picture *; display-capture *"
               referrerPolicy={activeUrl.includes('youtube.com') || activeUrl.includes('youtube-nocookie.com') || activeUrl.includes('kartoons') ? 'strict-origin-when-cross-origin' : 'no-referrer'}
               title="Soulstash Player"
             />
@@ -2262,13 +2271,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         />
       )}
 
-      {/* Watching: small floating Menu button in top-left (positioned below stream title/year, auto-hides after 3.5s) */}
+      {/* Watching: small floating Menu button in top-left (positioned below stream title/year, auto-hides after 2s) */}
       {!menuOpen && (
         <div
           className={`absolute left-3 z-20 flex items-center gap-2 transition-opacity duration-300 ${
             menuBtnVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
-          style={{ top: isAndroid ? 'calc(max(env(safe-area-inset-top, 0px), 16px) + 44px)' : '56px' }}
+          style={{ top: isAndroid ? '48px' : '56px' }}
         >
           <button
             type="button"
@@ -2296,20 +2305,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           }}
         >
           {/* Top Bar */}
-          <div
-            className="flex items-center gap-2 sm:gap-3 bg-gradient-to-b from-black/90 to-transparent px-4 pb-10 pt-4 sm:px-6"
-            style={{ paddingTop: isAndroid ? 'max(env(safe-area-inset-top, 0px), 16px)' : undefined }}
-          >
-            <button
-              type="button"
-              data-player-action="true"
-              onClick={handleCloseClick}
-              aria-label="Back to title"
-              title="Back"
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
-            >
-              <i className="fas fa-arrow-left text-base" />
-            </button>
+          <div className="flex items-center gap-2 sm:gap-3 bg-gradient-to-b from-black/90 to-transparent px-4 pb-10 pt-4 sm:px-6">
             <div className="mr-auto min-w-0 px-1">
               <div className="truncate text-lg sm:text-2xl font-bold tracking-wide text-white">
                 {request?.seriesTitle || request?.title || 'Soulstash Player'}

@@ -14,4 +14,11 @@ public class ZoomPlugin extends Plugin {
         ((MainActivity) getActivity()).setFullscreenScale(scale);
         call.resolve();
     }
+
+    @PluginMethod
+    public void setImmersive(PluginCall call) {
+        boolean immersive = Boolean.TRUE.equals(call.getBoolean("immersive", false));
+        ((MainActivity) getActivity()).setPlayerImmersive(immersive);
+        call.resolve();
+    }
 }
