@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { imageUrl, mediaRoute } from '../../../utils/formatters.js';
 import { FALLBACK_POSTER } from '../../../utils/constants.js';
+import { ProgressiveImg } from '../ProgressiveImg.jsx';
 
 function formatRemaining(currentTime, duration) {
   if (!duration || duration <= 0) return '';
@@ -71,12 +72,15 @@ export const ContinueWatchingCard = React.forwardRef(function ContinueWatchingCa
       }}
     >
       <div className="cardImageWrap relative overflow-hidden rounded-[14px] bg-[#1a1a1a]">
-        <img
-          src={posterSrc}
+        <ProgressiveImg
+          path={posterSrc}
+          size="w342"
+          lowSize="w154"
           alt={title}
           className="cardImg fadeImg"
           loading="lazy"
           decoding="async"
+          fallback={FALLBACK_POSTER}
           onError={() => {
             setImgFailed(true);
             onImageError?.();

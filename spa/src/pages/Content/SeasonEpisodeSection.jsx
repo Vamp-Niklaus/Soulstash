@@ -212,36 +212,30 @@ export function SeasonEpisodeSection({
             )}
           </div>
 
-          {/* ── Episode count + range dropdown (>20 episodes) + scroll arrows ── */}
+          {/* ── Episode count + range dropdown (>20 episodes) ── */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-[#b7b7b7]">{allEpisodes.length} episodes</p>
-            {allEpisodes.length > 0 && (
+            {allEpisodes.length > GROUP_SIZE && (
               <div className="flex shrink-0 items-center gap-2">
-                {allEpisodes.length > GROUP_SIZE && (
-                  <RangeDropdown
-                    ranges={episodeRanges}
-                    activeIndex={episodeRangeIdx}
-                    onSelect={(idx) => {
-                      setEpisodeRangeIdx(idx);
-                      episodeScrollerRef.current?.scrollTo({ left: 0, behavior: 'smooth' });
-                    }}
-                    label="Episode range"
-                  />
-                )}
-                <div className="hidden items-center gap-2 md:flex">
-                  <ScrollArrow direction="left" onClick={() => episodeScrollerRef.current?.scrollBy({ left: -320, behavior: 'smooth' })} label="Scroll episodes left" />
-                  <ScrollArrow direction="right" onClick={() => episodeScrollerRef.current?.scrollBy({ left: 320, behavior: 'smooth' })} label="Scroll episodes right" />
-                </div>
+                <RangeDropdown
+                  ranges={episodeRanges}
+                  activeIndex={episodeRangeIdx}
+                  onSelect={(idx) => {
+                    setEpisodeRangeIdx(idx);
+                    episodeScrollerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  label="Episode range"
+                />
               </div>
             )}
           </div>
         </div>
 
-        {/* ── Episode cards ── */}
+        {/* ── Netflix-style column-wise episode list ── */}
         {seasonLoading && <EpisodeRowSkeleton />}
 
         {!seasonLoading && displayedEpisodes.length > 0 && (
-          <div ref={episodeScrollerRef} className="cast-scroll flex gap-3 overflow-x-auto pb-2">
+          <div ref={episodeScrollerRef} className="flex flex-col divide-y divide-white/[0.07]">
             {displayedEpisodes.map((episode) => {
               const epNum = Number(episode.episode_number);
               const seasonNum = Number(episode.season_number || selectedSeason);

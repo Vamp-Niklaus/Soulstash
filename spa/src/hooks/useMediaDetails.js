@@ -34,29 +34,32 @@ export function useMediaDetails(id, type) {
           } catch (e) {}
         }
 
-        try {
-          const mediaType = type === 'series' ? 'Series' : 'Movie';
-          const rating = await apiFetch(`/api/ratings/${mediaType}/${detailResult.id}`);
-          const imdbRating = getValidImdbRating(rating?.imdb_rating);
-          const voteAverage = getValidVoteAverage(rating?.vote_average);
-          
-          if (imdbRating != null) {
-            detailResult.imdb_rating = imdbRating;
+        if (detailResult.imdb_rating == null) {
+          try {
+            const mediaType = type === 'series' ? 'Series' : 'Movie';
+            const rating = await apiFetch(`/api/ratings/${mediaType}/${detailResult.id}`);
+            const imdbRating = getValidImdbRating(rating?.imdb_rating);
+            const voteAverage = getValidVoteAverage(rating?.vote_average);
+            
+            if (imdbRating != null) {
+              detailResult.imdb_rating = imdbRating;
+            }
+            if (voteAverage != null) {
+              detailResult.vote_average = voteAverage;
+            }
+            if (rating?.imdbID) {
+              detailResult.imdb_id = rating.imdbID;
+            }
+          } catch (e) {
+            // silently ignore — TMDB rating is the fallback
           }
-          if (voteAverage != null) {
-            detailResult.vote_average = voteAverage;
-          }
-          if (rating?.imdbID) {
-            detailResult.imdb_id = rating.imdbID;
-          }
-        } catch (e) {
-          // silently ignore — TMDB rating is the fallback
         }
       }
       return detailResult;
     },
-    retry: 3,
-    retryDelay: 2500,
+    staleTime: 15 * 60 * 1000,
+    retry: 2,
+    retryDelay: 1500,
   });
 
   const content = contentData || null;

@@ -26,6 +26,8 @@ export function UpcomingPage() {
     queryKey: ['upcoming', adminMode],
     queryFn: fetchUpcoming,
     initialPageParam: 1,
+    staleTime: 30 * 60 * 1000,
+    gcTime: 60 * 60 * 1000,
     getNextPageParam: (lastPage, allPages, lastPageParam) => {
       const pageList = Array.isArray(lastPage?.results) ? lastPage.results : (Array.isArray(lastPage?.movies) ? lastPage.movies : (Array.isArray(lastPage) ? lastPage : []));
       if (!pageList.length) {
@@ -44,6 +46,13 @@ export function UpcomingPage() {
   useEffect(() => {
     document.title = 'Upcoming | Soulstash';
   }, []);
+
+  // Prefetch next page in advance so scrolling is seamless
+  useEffect(() => {
+    if (data?.pages?.length === 1 && hasNextPage && !isFetchingNextPage) {
+      fetchNextPage();
+    }
+  }, [data?.pages?.length, hasNextPage, isFetchingNextPage, fetchNextPage]);
 
   const items = useMemo(() => {
     if (!data) return [];

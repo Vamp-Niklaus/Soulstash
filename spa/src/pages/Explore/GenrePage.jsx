@@ -1,7 +1,7 @@
 import { apiFetch } from '../../api/client.js';
 import { KARTOONS_PROXY } from '../../api/kartoons.js';
 import React, { useRef, useEffect, useMemo } from 'react';
-import { Link, Navigate, useParams } from 'react-router-dom';
+import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthSession } from '../../hooks/index.js';
 import { SectionHeader } from '../../components/ui/SectionHeader.jsx';
@@ -30,6 +30,7 @@ const GENRE_CHIP_IDS = ['anime', 'cartoon', 28, 12, 16, 35, 80, 18, 10751, 14, 2
 
 export function GenrePage() {
   const { id, name } = useParams();
+  const location = useLocation();
   const queryClient = useQueryClient();
   const { user } = useAuthSession();
   const adminMode = Number(user?.adminMode ?? (user?.showAdult ? 1 : 0));
@@ -58,9 +59,23 @@ export function GenrePage() {
     refetch,
   } = useInfiniteQuery({
     queryKey: ['genre', genreId, adminMode],
+    staleTime: 15 * 60 * 1000,
     initialData: () => {
-      // Seed first page directly from Home page shelf cache if available
-      const shelfData = queryClient.getQueryData(['moviesByGenre', genreId, adminMode])
+      // Seed first page directly from router state, Home page cache, or shelf cache if available
+      const stateList = location.state?.initialMovies;
+      if (Array.isArray(stateList) && stateList.length > 0) {
+        return {
+          pages: [{
+            movies: stateList,
+            results: stateList,
+            pagination: { page: 1, limit: stateList.length, total: 500, pages: 50, next_tmdb_page: 4, has_more: true }
+          }],
+          pageParams: [{ page: 1, tmdb_page: 1 }]
+        };
+      }
+      const homeData = queryClient.getQueryData(['home', adminMode]);
+      const homeCat = homeData?.categories?.[String(genreId)];
+      const shelfData = homeCat || queryClient.getQueryData(['moviesByGenre', genreId, adminMode])
         || queryClient.getQueryData(['moviesByGenre', genreId]);
       if (shelfData) {
         const rawList = Array.isArray(shelfData) ? shelfData : (shelfData.results || shelfData.movies || []);
@@ -306,25 +321,6 @@ export function GenrePage() {
 
   return (
     <section className="content-section">
-      <div className="mb-4 flex gap-2 overflow-x-auto pb-2 filter-scrollbar-hidden" aria-label="Genres">
-        {GENRE_CHIP_IDS.map((gid) => {
-          const label = TMDB_GENRE_NAMES[gid];
-          if (!label) return null;
-          const active = String(gid) === String(genreId);
-          return (
-            <Link
-              key={gid}
-              to={`/genre/${gid}/${encodeURIComponent(label)}`}
-              replace
-              className={`shrink-0 rounded-full border px-4 py-2 text-sm transition-colors focus:outline-none focus:ring-2 focus:ring-white ${
-                active ? 'border-white bg-white text-black' : 'border-white/15 bg-white/[0.06] text-white hover:bg-white/[0.14]'
-              }`}
-            >
-              {label}
-            </Link>
-          );
-        })}
-      </div>
       <SectionHeader title={displayGenreName} large />
 
       {isError ? (

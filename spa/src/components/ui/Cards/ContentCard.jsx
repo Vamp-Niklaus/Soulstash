@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FALLBACK_AVATAR, FALLBACK_POSTER } from '../../../utils/constants.js';
+import { ProgressiveImg } from '../ProgressiveImg.jsx';
 import {
   formatRuntime, yearFrom, formatAnticipatedReleaseDate, getLanguageName, getPrimaryCountry,
   getDirectorLabel, getDirectorPeople, getValidImdbRating,
@@ -45,8 +46,10 @@ export const ContentCard = React.forwardRef(function ContentCard({ item, status 
       aria-label={title}
     >
       <div className="cardImageWrap relative">
-        <img
-          src={imageUrl(poster, 'w342')}
+        <ProgressiveImg
+          path={poster}
+          size="w342"
+          lowSize="w154"
           alt={title}
           className="cardImg fadeImg"
           loading="lazy"

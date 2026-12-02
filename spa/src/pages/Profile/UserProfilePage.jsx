@@ -372,27 +372,29 @@ export function UserProfilePage() {
             ) : null}
           </div>
           {favoritePeople.length ? (
-            <div className="grid gap-2 grid-cols-4 sm:grid-cols-6 lg:grid-cols-8">
+            <div className="grid gap-3 sm:gap-4 grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7">
               {favoritePeople.map((person) => (
-              <div key={person.id} className="group relative w-full rounded-[18px] border border-white/10 bg-white/[0.03] p-2.5">
+              <div key={person.id} className="group relative w-full rounded-[18px] border border-white/10 bg-white/[0.03] p-2 sm:p-2.5">
                 <button
                   type="button"
                   className="w-full text-left"
                   onClick={() => navigate(`/person/${person.id}`)}
                 >
-                  <div className="aspect-[2/3] overflow-hidden rounded-[16px] bg-[#111111]">
+                  <div className="aspect-[2/3] overflow-hidden rounded-[14px] bg-[#111111]">
                     <img
                       src={imageUrl(person.profile_path, 'w300_and_h450_face') || FALLBACK_AVATAR}
                       alt={person.name}
+                      loading="lazy"
+                      decoding="async"
                       className="h-full w-full object-cover"
                       onError={(event) => {
                         event.currentTarget.src = FALLBACK_AVATAR;
                       }}
                     />
                   </div>
-                  <div className="mt-2">
-                    <h3 className="truncate text-[14px] font-semibold text-white">{person.name}</h3>
-                    <p className="text-[11px] text-[#9a9a9a]">{person.known_for_department || 'Known for'}</p>
+                  <div className="mt-2 px-0.5">
+                    <h3 className="line-clamp-2 text-[13px] sm:text-[14px] font-semibold leading-snug text-white">{person.name}</h3>
+                    <p className="mt-0.5 truncate text-[11px] text-[#9a9a9a]">{person.known_for_department || 'Known for'}</p>
                   </div>
                 </button>
                 {isOwner ? <button

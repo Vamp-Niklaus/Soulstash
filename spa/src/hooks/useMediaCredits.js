@@ -8,6 +8,7 @@ export function useMediaCredits(id, type) {
     error: creditsErrorObj
   } = useQuery({
     queryKey: ['credits', type, id],
+    staleTime: 30 * 60 * 1000,
     queryFn: async () => {
       let creditPath = `/api/series/${id}/credits`;
       if (type === 'movie') creditPath = `/api/movie/${id}/credits`;

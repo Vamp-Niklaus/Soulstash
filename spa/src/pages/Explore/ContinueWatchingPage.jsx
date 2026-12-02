@@ -32,7 +32,15 @@ export function ContinueWatchingPage() {
   }, []);
 
   const visibleItems = useMemo(() => {
-    return list.filter((item) => (item?.poster_path || item?.image || item?.backdrop_path || item?.backdrop) && !failedCardIds.has(item.id || item.key));
+    return (Array.isArray(list) ? list : []).filter(
+      (item) => Boolean(
+        item &&
+        item.key &&
+        (item.title || item.name) &&
+        (item.poster_path || item.image || item.backdrop_path || item.backdrop || item.coverImage) &&
+        !failedCardIds.has(item.id || item.key)
+      )
+    );
   }, [list, failedCardIds]);
 
   return (
@@ -71,7 +79,7 @@ export function ContinueWatchingPage() {
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 gap-3 sm:gap-4">
+        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 gap-2 sm:gap-3 lg:gap-4">
           {visibleItems.map((entry) => (
             <ContinueWatchingCard
               key={entry.key || `continue-page-${entry.id}`}

@@ -26,6 +26,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { FALLBACK_AVATAR, FALLBACK_POSTER } from '../../utils/constants.js';
 import { imageUrl } from '../../utils/formatters.js';
+import { ProgressiveImg } from '../../components/ui/ProgressiveImg.jsx';
 import { ActionButton } from '../../components/ui/ActionButton.jsx';
 import { DetailStat } from '../../components/ui/Cards/DetailStat.jsx';
 import { useArtworkAtmosphere } from '../../hooks/useArtworkAtmosphere.js';
@@ -184,11 +185,13 @@ export function DetailHero({
           backdrops.map((backdrop, index) => {
             const isCurrent = index === currentBackdropIndex;
             return (
-              <img
+              <ProgressiveImg
                 key={backdrop.file_path || index}
-                src={imageUrl(backdrop.file_path, 'w1280')}
+                path={backdrop.file_path}
+                size="w1280"
+                lowSize="w300"
                 alt={`${title} backdrop ${index + 1}`}
-                fetchPriority={index === 0 ? 'high' : 'auto'}
+                loading={index === 0 ? 'eager' : 'lazy'}
                 decoding={index === 0 ? 'sync' : 'async'}
                 className={`absolute inset-0 h-full w-full object-cover object-[center_22%] transition-opacity duration-[1200ms] ease-in-out will-change-[opacity] ${
                   isCurrent ? 'opacity-100 z-[2]' : 'opacity-0 z-[1] pointer-events-none'

@@ -235,7 +235,7 @@ export function UserCollectionDetailPage() {
           ? collections.find((item) => item.name === decodedCollectionName || item._id === decodedCollectionName)
           : publicCollection) || null;
     if (!raw) return null;
-    if (!isOwner && publicEnrichedRatings.length && Array.isArray(raw.movies)) {
+    if (publicEnrichedRatings.length && Array.isArray(raw.movies)) {
       return normalizeCollection({
         ...raw,
         movies: mergeImdbRatings(raw.movies, publicEnrichedRatings)
@@ -261,7 +261,23 @@ export function UserCollectionDetailPage() {
     enrichedSignaturesRef.current.add(signature);
 
     let cancelled = false;
+    const mergeImmediateRatings = (enrichedItems) => {
+      if (cancelled || !Array.isArray(enrichedItems) || !enrichedItems.length) return;
+      setPublicEnrichedRatings((prev) => {
+        const byKey = new Map(prev.map((entry) => [`${entry.mediaType}:${entry.tmdbID}`, entry]));
+        for (const entry of enrichedItems) {
+          if (entry?.tmdbID && entry?.mediaType) {
+            byKey.set(`${entry.mediaType}:${entry.tmdbID}`, entry);
+          }
+        }
+        return Array.from(byKey.values());
+      });
+    };
+
     if (isOwner && !isTmdb && !isLetterboxd) {
+      enrichPublicItemsRatingsInBackground(needsEnrich)
+        .then(mergeImmediateRatings)
+        .catch(() => {});
       enrichCollectionRatingsInBackground(collection)
         .then((res) => {
           if (cancelled || !res) return;
@@ -270,18 +286,7 @@ export function UserCollectionDetailPage() {
         .catch(() => {});
     } else {
       enrichPublicItemsRatingsInBackground(needsEnrich)
-        .then((enrichedItems) => {
-          if (cancelled || !Array.isArray(enrichedItems) || !enrichedItems.length) return;
-          setPublicEnrichedRatings((prev) => {
-            const byKey = new Map(prev.map((entry) => [`${entry.mediaType}:${entry.tmdbID}`, entry]));
-            for (const entry of enrichedItems) {
-              if (entry?.tmdbID && entry?.mediaType) {
-                byKey.set(`${entry.mediaType}:${entry.tmdbID}`, entry);
-              }
-            }
-            return Array.from(byKey.values());
-          });
-        })
+        .then(mergeImmediateRatings)
         .catch(() => {});
     }
 
