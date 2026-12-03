@@ -1,6 +1,7 @@
 import { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getCurrentUsername } from '../api/client.js';
+import { useQuery } from '@tanstack/react-query';
+import { apiFetch, getCurrentUsername } from '../api/client.js';
 
 import { useMediaDetails } from './useMediaDetails.js';
 import { useMediaCredits } from './useMediaCredits.js';
@@ -13,8 +14,17 @@ export function useDetailPage(id, type, auth) {
   // Content
   const { content, loading, loadError } = useMediaDetails(id, type);
 
-  // Credits
+  // Credits (fetched in parallel with content)
   const { credits, creditsCrew, creditsLoading, creditsError } = useMediaCredits(id, type);
+
+  // Similar content (fetched in parallel with content & credits)
+  const { data: similarData } = useQuery({
+    queryKey: ['similar', type, id, 1],
+    queryFn: () => apiFetch(type === 'series' ? `/api/series/${id}/similar?page=1` : `/api/movies/${id}/similar?page=1`),
+    enabled: Boolean(id && (type === 'movie' || type === 'series')),
+    staleTime: 15 * 60 * 1000,
+    retry: 1,
+  });
 
   // Seasons
   const { selectedSeason, setSelectedSeason, seasonDetails, seasonLoading } = useSeasonDetails(id, type, content);
@@ -52,6 +62,8 @@ export function useDetailPage(id, type, auth) {
     creditsCrew,
     creditsLoading,
     creditsError,
+    similarResults: similarData?.results || [],
+    similarTotalPages: similarData?.total_pages || 1,
     selectedSeason,
     setSelectedSeason,
     seasonDetails,

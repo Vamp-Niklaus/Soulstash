@@ -16,7 +16,7 @@ import './styles.css';
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 5 * 60 * 1000, // 5 minutes fresh data
+      staleTime: 2 * 60 * 1000, // Serve cached copy immediately, refresh if older than 2 min
       gcTime: 1000 * 60 * 60 * 24, // Keep inactive query data for at most one day
       refetchOnWindowFocus: false, // Avoid excessive network hits
       retry: 2,
@@ -28,7 +28,7 @@ const queryClient = new QueryClient({
 const QUERY_CACHE_KEY = 'SOULSTASH_REACT_QUERY_CACHE_V3';
 const LEGACY_QUERY_CACHE_KEYS = ['SOULSTASH_REACT_QUERY_CACHE_V2', 'SOULSTASH_REACT_QUERY_CACHE_V1'];
 const MAX_PERSISTED_QUERY_CACHE_BYTES = 24 * 1024 * 1024;
-const MAX_PERSISTED_QUERY_COUNT = 100;
+const MAX_PERSISTED_QUERY_COUNT = 120;
 const legacyCacheCleanup = Promise.all(LEGACY_QUERY_CACHE_KEYS.map((key) => del(key).catch(() => {})));
 
 function boundPersistedQueryClient(client) {
@@ -36,9 +36,25 @@ function boundPersistedQueryClient(client) {
   if (!originalState || !Array.isArray(originalState.queries)) return client;
 
   const recentQueries = [...originalState.queries]
-    .filter((query) => !Array.isArray(query?.state?.data?.pages))
     .sort((a, b) => (Number(b?.state?.dataUpdatedAt) || 0) - (Number(a?.state?.dataUpdatedAt) || 0))
-    .slice(0, MAX_PERSISTED_QUERY_COUNT);
+    .slice(0, MAX_PERSISTED_QUERY_COUNT)
+    .map((query) => {
+      // Keep only the first 2 pages of infinite queries so IndexedDB stays fast and compact
+      if (Array.isArray(query?.state?.data?.pages) && query.state.data.pages.length > 2) {
+        return {
+          ...query,
+          state: {
+            ...query.state,
+            data: {
+              ...query.state.data,
+              pages: query.state.data.pages.slice(0, 2),
+              pageParams: Array.isArray(query.state.data.pageParams) ? query.state.data.pageParams.slice(0, 2) : [],
+            },
+          },
+        };
+      }
+      return query;
+    });
 
   while (recentQueries.length >= 0) {
     const bounded = {
@@ -89,8 +105,7 @@ persistQueryClient({
   persister: idbPersister,
   maxAge: 1000 * 60 * 60 * 24, // 1 day max cache age
   dehydrateOptions: {
-    shouldDehydrateQuery: (query) =>
-      query.state.status === 'success' && !Array.isArray(query.state.data?.pages)
+    shouldDehydrateQuery: (query) => query.state.status === 'success'
   },
 });
 

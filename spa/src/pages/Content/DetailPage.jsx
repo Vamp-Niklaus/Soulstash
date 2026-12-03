@@ -602,8 +602,8 @@ export function DetailPage({ type }) {
 
       {/* 5. Similar Content */}
       <SimilarSection 
-        similar={content.similar?.results || content.recommendations?.results}
-        totalPages={content.similar?.total_pages || content.recommendations?.total_pages} 
+        similar={page.similarResults?.length ? page.similarResults : (content.similar?.results || content.recommendations?.results)}
+        totalPages={page.similarResults?.length ? page.similarTotalPages : (content.similar?.total_pages || content.recommendations?.total_pages)} 
         collections={page.collections} 
         type={type} 
       />
