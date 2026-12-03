@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import { SectionHeader } from '../../components/ui/SectionHeader.jsx';
 import { ContentCard } from '../../components/ui/Cards/ContentCard.jsx';
@@ -17,9 +17,12 @@ export function SimilarSection({ similar = [], totalPages = 1, collections = [],
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [hasMore, setHasMore] = useState(true);
+  const initSigRef = useRef('');
+  const advSigRef = useRef('');
 
-  // Initialize with the first page from the props or fetch directly
+  // Initialize with the first page from the props or fetch directly (guarded against duplicate re-fetches)
   useEffect(() => {
+    const sig = `${type}:${id}:${adminMode}`;
     if (similar && similar.length > 0) {
       const currentIdNum = Number(id);
       const seen = new Set();
@@ -31,13 +34,17 @@ export function SimilarSection({ similar = [], totalPages = 1, collections = [],
         if (!item.poster_path) return false;
         return true;
       });
-      setItems(initialItems);
-      setPage(1);
+      setItems(prev => {
+        if (prev.length > initialItems.length && initSigRef.current === sig) return prev;
+        return initialItems;
+      });
+      initSigRef.current = sig;
       setHasMore(totalPages > 1 || similar.length === 20);
       preloadImages(initialItems.map(item => item.poster_path));
 
-      // Advance load next 2 pages (page 2 & 3)
-      if (totalPages > 1 || similar.length >= 10) {
+      // Advance load next 2 pages (page 2 & 3) only once per title
+      if ((totalPages > 1 || similar.length >= 10) && advSigRef.current !== sig) {
+        advSigRef.current = sig;
         const ep2 = type === 'series' ? `/api/series/${id}/similar?page=2` : `/api/movies/${id}/similar?page=2`;
         const ep3 = type === 'series' ? `/api/series/${id}/similar?page=3` : `/api/movies/${id}/similar?page=3`;
         Promise.allSettled([apiFetch(ep2), apiFetch(ep3)]).then(([r2, r3]) => {
@@ -72,7 +79,8 @@ export function SimilarSection({ similar = [], totalPages = 1, collections = [],
           }
         }).catch(() => {});
       }
-    } else if (id) {
+    } else if (id && initSigRef.current !== sig) {
+      initSigRef.current = sig;
       let ignore = false;
       setLoading(true);
       const endpoint = type === 'series'
@@ -99,8 +107,9 @@ export function SimilarSection({ similar = [], totalPages = 1, collections = [],
           setHasMore(backendHasMore !== false && (data?.total_pages || 1) > 1 && results.length > 0);
           preloadImages(initialItems.map(item => item.poster_path));
 
-          // Advance load next 2 pages (page 2 & 3)
-          if ((data?.total_pages || 1) > 1 && backendHasMore !== false) {
+          // Advance load next 2 pages (page 2 & 3) only once per title
+          if ((data?.total_pages || 1) > 1 && backendHasMore !== false && advSigRef.current !== sig) {
+            advSigRef.current = sig;
             const ep2 = type === 'series' ? `/api/series/${id}/similar?page=2` : `/api/movies/${id}/similar?page=2`;
             const ep3 = type === 'series' ? `/api/series/${id}/similar?page=3` : `/api/movies/${id}/similar?page=3`;
             Promise.allSettled([apiFetch(ep2), apiFetch(ep3)]).then(([r2, r3]) => {
