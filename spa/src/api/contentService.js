@@ -31,46 +31,6 @@ const MOVIE_GENRE_FOR = {
   10759: '28|12', 10765: '878|14', 10768: '10752|36', 10762: '10751', 10764: '99'
 };
 
-const ANTICIPATED_UPCOMING_MOVIE_IDS = [
-  1170608, // Dune: Part Three
-  911916, // Spider-Man: Beyond the Spider-Verse
-  1003596, // Avengers: Doomsday
-  806704, // The Batman: Part II
-  1421903, // Werwulf
-  1003598, // Avengers: Secret Wars
-  1457866, // THE FURTHER MIS-ADVENTURES OF CLIFF BOOTH
-  421892, // Shrek 5
-  1147572, // Narnia: The Magician's Nephew
-  216527, // Avatar 4
-  1523140, // Man of Tomorrow
-  1273002, // 28 Years Later: Part III
-  393209, // Avatar 5
-  1047807, // Heat 2
-  1260649, // Jumanji: Open World
-  1198577, // They Follow
-  1540936, // Anything but Ghosts
-  1297467, // The Exorcist: Martyrs
-  1417668, // Star Wars: Starfighter
-  1327821, // Incredibles 3
-  1485839, // Elden Ring
-  1177369, // The Legend of Zelda
-  1320786, // Terrifier 4
-  1024604, // Frozen III
-  1401586, // Sonic the Hedgehog 4
-  755679, // Fast Forever
-  1090869, // The Lord of the Rings: The Hunt for Gollum
-  701244, // The Take
-  1497464, // Gatto
-  1077873, // The Princess Diaries 3
-  1293690, // Untitled X-Men Film
-  1384758, // Ice Age: Boiling Point
-  1280608, // Evil Dead Wrath
-  1300968, // The Hunger Games: Sunrise on the Reaping
-  1300926 // The Angry Birds Movie 3
-];
-const ANTICIPATED_STORAGE_KEY = 'soulstash_anticipated_upcoming_v1';
-const ANTICIPATED_TTL_MS = 6 * 60 * 60 * 1000;
-
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -521,45 +481,6 @@ export async function getPopular(query, { adminMode, signal }) {
   };
 }
 
-let anticipatedMemory = null;
-
-async function getAnticipatedUpcoming(signal) {
-  const now = Date.now();
-  if (anticipatedMemory && now - anticipatedMemory.at < ANTICIPATED_TTL_MS) return anticipatedMemory.items;
-  try {
-    const stored = JSON.parse(localStorage.getItem(ANTICIPATED_STORAGE_KEY) || 'null');
-    if (stored?.items?.length && now - Number(stored.at) < ANTICIPATED_TTL_MS) {
-      anticipatedMemory = stored;
-      return stored.items;
-    }
-  } catch {}
-
-  const details = await Promise.all(
-    ANTICIPATED_UPCOMING_MOVIE_IDS.map((id) => tmdbTryGet(`/3/movie/${id}`, { language: 'en-US' }, { signal }))
-  );
-  const items = details
-    .filter((detail) => detail && str(detail.poster_path))
-    .map((detail) => ({
-      id: detail.id,
-      title: str(detail.title),
-      name: str(detail.title),
-      release_date: str(detail.release_date),
-      poster_path: detail.poster_path,
-      backdrop_path: detail.backdrop_path,
-      overview: detail.overview,
-      popularity: detail.popularity,
-      vote_average: detail.vote_average,
-      vote_count: detail.vote_count,
-      media_type: 'Movie'
-    }));
-
-  anticipatedMemory = { at: now, items };
-  if (items.length) {
-    try { localStorage.setItem(ANTICIPATED_STORAGE_KEY, JSON.stringify(anticipatedMemory)); } catch {}
-  }
-  return items;
-}
-
 function discoverUpcomingItems(data, adminMode) {
   const results = Array.isArray(data?.results) ? data.results : [];
   const items = [];
@@ -574,28 +495,14 @@ function discoverUpcomingItems(data, adminMode) {
   return items;
 }
 
-/**
- * Page 1 starts with the hand-picked most anticipated films, followed by TMDB's upcoming
- * films by popularity; later pages continue the TMDB feed.
- */
+/** Upcoming films by popularity. No hand-picked title list. */
 export async function getUpcoming(query, { adminMode, signal }) {
   const page = positiveInt(query.get('page'), 1);
   const today = todayUtc();
-  const anticipated = await getAnticipatedUpcoming(signal);
-  const anticipatedIds = new Set(anticipated.map((item) => String(item.id)));
-  const targetCount = page === 1 ? anticipated.length + 15 : 20;
+  const targetCount = 20;
 
   const items = [];
   const seen = new Set();
-  if (page === 1) {
-    for (const item of anticipated) {
-      const id = String(item.id);
-      if (!seen.has(id)) {
-        seen.add(id);
-        items.push({ ...item });
-      }
-    }
-  }
 
   let currentTmdbPage = page;
   let totalPages = 1;
@@ -613,7 +520,6 @@ export async function getUpcoming(query, { adminMode, signal }) {
     totalResults = Math.max(totalResults, Math.trunc(num(data.total_results)));
     for (const item of discoverUpcomingItems(data, adminMode)) {
       const id = String(item.id);
-      if (page > 1 && anticipatedIds.has(id)) continue;
       if (seen.has(id)) continue;
       seen.add(id);
       items.push(item);

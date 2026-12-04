@@ -7,7 +7,7 @@ const pkg = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
-  const backendUrl = env.VITE_API_BASE_URL || env.BACKEND_URL || process.env.BACKEND_URL || 'https://soulstash-backend.onrender.com';
+  const backendUrl = String(env.VITE_API_BASE_URL || '').split(',')[0].trim() || env.BACKEND_URL || process.env.BACKEND_URL || 'https://soulstash-backend.onrender.com';
   const tmdbProxyDevUrl = env.TMDB_PROXY_DEV_URL || `http://localhost:${env.TMDB_PROXY_PORT || 8787}`;
 
   return {

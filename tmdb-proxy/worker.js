@@ -80,10 +80,15 @@ export default {
 
     const target = upstreamUrlFor(url);
     const cacheKey = new Request(target.toString(), { method: 'GET' });
-    const cache = caches.default;
+    // caches.default throws on *.workers.dev. Skip it and call TMDB directly.
+    let cache = null;
+    try { cache = caches.default; } catch { cache = null; }
 
-    let upstream = await cache.match(cacheKey);
-    const cacheStatus = upstream ? 'HIT' : 'MISS';
+    let upstream = null;
+    if (cache) {
+      try { upstream = await cache.match(cacheKey); } catch { cache = null; }
+    }
+    const cacheStatus = upstream ? 'HIT' : (cache ? 'MISS' : 'BYPASS');
 
     if (!upstream) {
       const headers = { Accept: 'application/json' };
@@ -109,8 +114,8 @@ export default {
           'Cache-Control': `public, max-age=${edgeTtlSeconds(url.pathname)}`
         }
       });
-      if (response.ok) {
-        ctx.waitUntil(cache.put(cacheKey, upstream.clone()));
+      if (response.ok && cache) {
+        try { ctx.waitUntil(cache.put(cacheKey, upstream.clone())); } catch { /* no edge cache on this host */ }
       }
     }
 

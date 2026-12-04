@@ -10,8 +10,10 @@
 
 import { fetchWithFailover } from '../api/client.js';
 
-const CONFIG_STORAGE_KEY = 'soulstash_content_filter_v1';
+const CONFIG_STORAGE_KEY = 'soulstash_content_filter_v2';
 const CONFIG_REFRESH_MS = 30 * 60 * 1000;
+// Backends without /api/content-filter return 404; don't re-ask on every filtered item.
+const CONFIG_RETRY_MS = 5 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const DEFAULT_KEYWORDS = [
@@ -28,9 +30,11 @@ export const DEFAULT_KEYWORDS = [
   { id: '1326', name: 'infidelity' },
   { id: '286925', name: 'taboo' },
   { id: '11034', name: 'fetish' },
-  { id: '2804', name: 'passion' }
+  { id: '2804', name: 'passion' },
+  { id: '', name: 'Porn' }
 ];
 
+// Fallback copy of tmdb.admin_setting_monolith "adult_criteria" (updated 2026-11-21).
 export const DEFAULT_TREE = {
   id: 'node_root',
   type: 'decision',
@@ -40,25 +44,63 @@ export const DEFAULT_TREE = {
   noNode: {
     id: 'node_keywords',
     type: 'decision',
-    field: 'adult_keywords',
+    field: 'is_indian',
     operator: 'is_true',
-    yesNode: { id: 'res_keywords_true', type: 'result', isAdult: true },
+    yesNode: {
+      id: 'node_6xnynfy',
+      type: 'decision',
+      field: 'vote_count',
+      operator: '<=',
+      value: 0,
+      yesNode: { id: 'node_xder63l', type: 'result', isAdult: true },
+      noNode: { id: 'node_7xn5nkk', type: 'result' }
+    },
     noNode: {
       id: 'node_age',
       type: 'decision',
       field: 'release_age_days',
-      operator: '>=',
-      value: 60,
+      operator: '<=',
+      value: 7000,
       yesNode: {
         id: 'node_votes',
         type: 'decision',
         field: 'vote_count',
-        operator: '<',
-        value: 30,
+        operator: '<=',
+        value: 4,
         yesNode: { id: 'res_low_votes_old', type: 'result', isAdult: true },
-        noNode: { id: 'res_good_votes', type: 'result', isAdult: false }
+        noNode: {
+          id: 'node_66jcts9',
+          type: 'decision',
+          field: 'vote_count',
+          operator: '<',
+          value: 50,
+          yesNode: {
+            id: 'node_p0f2dnl',
+            type: 'decision',
+            field: 'adult_keywords',
+            operator: 'is_true',
+            yesNode: { id: 'node_eo1xlr2', type: 'result', isAdult: true },
+            noNode: {
+              id: 'node_0j53vzo',
+              type: 'decision',
+              field: 'has_imdb',
+              operator: 'is_false',
+              yesNode: { id: 'node_avqd5qz', type: 'result', isAdult: true },
+              noNode: { id: 'node_tsgogpf', type: 'result' }
+            }
+          },
+          noNode: { id: 'node_5bpv7mt', type: 'result' }
+        }
       },
-      noNode: { id: 'res_new_release_safe', type: 'result', isAdult: false }
+      noNode: {
+        id: 'node_c6r26el',
+        type: 'decision',
+        field: 'vote_count',
+        operator: '<',
+        value: 20,
+        yesNode: { id: 'node_qxg4a9h', type: 'result', isAdult: true },
+        noNode: { id: 'node_75l9jf9', type: 'result' }
+      }
     }
   }
 };
@@ -105,6 +147,7 @@ const engine = {
     Array.isArray(storedConfig?.keywords) && storedConfig.keywords.length ? storedConfig.keywords : DEFAULT_KEYWORDS
   ),
   loadedAt: Number(storedConfig?.savedAt) || 0,
+  attemptedAt: 0,
   loading: null
 };
 
@@ -126,7 +169,11 @@ function applyConfig(config) {
 /** Refreshes the admin-configured tree and keywords from the backend (non-blocking). */
 export function refreshAdultFilterConfig(force = false) {
   if (engine.loading) return engine.loading;
-  if (!force && Date.now() - engine.loadedAt < CONFIG_REFRESH_MS) return Promise.resolve();
+  const now = Date.now();
+  if (!force && (now - engine.loadedAt < CONFIG_REFRESH_MS || now - engine.attemptedAt < CONFIG_RETRY_MS)) {
+    return Promise.resolve();
+  }
+  engine.attemptedAt = now;
   engine.loading = fetchWithFailover('/api/content-filter', { signal: AbortSignal.timeout(20000) })
     .then((response) => (response.ok ? response.json() : null))
     .then(applyConfig)

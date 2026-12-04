@@ -15,8 +15,13 @@ import { resolveLocalContentRoute } from './contentRoutes.js';
 // ---------------------------------------------------------------------------
 
 export const BACKEND_URLS = (() => {
-  if (import.meta.env.VITE_API_BASE_URL) {
-    return [import.meta.env.VITE_API_BASE_URL];
+  // Comma-separated list; later entries are failover backends.
+  const configured = String(import.meta.env.VITE_API_BASE_URL || '')
+    .split(',')
+    .map((url) => url.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  if (configured.length) {
+    return configured;
   }
   return [
     'https://soulstash-backend.onrender.com',
