@@ -8,6 +8,7 @@ const pkg = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const backendUrl = env.VITE_API_BASE_URL || env.BACKEND_URL || process.env.BACKEND_URL || 'https://soulstash-backend.onrender.com';
+  const tmdbProxyDevUrl = env.TMDB_PROXY_DEV_URL || `http://localhost:${env.TMDB_PROXY_PORT || 8787}`;
 
   return {
     root: 'spa',
@@ -33,10 +34,10 @@ export default defineConfig(({ mode }) => {
               }
             },
             {
-              urlPattern: /\/api\/(home|trending|popular|genres|movies|series).*/i,
+              urlPattern: ({ url }) => url.pathname.startsWith('/3/') || url.pathname.startsWith('/tmdb/3/'),
               handler: 'StaleWhileRevalidate',
               options: {
-                cacheName: 'api-runtime-cache',
+                cacheName: 'tmdb-proxy-cache',
                 expiration: {
                   maxEntries: 100,
                   maxAgeSeconds: 60 * 60 * 24 // 24 hours
@@ -56,6 +57,11 @@ export default defineConfig(({ mode }) => {
         '/api': {
           target: backendUrl,
           changeOrigin: true
+        },
+        '/tmdb': {
+          target: tmdbProxyDevUrl,
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/tmdb/, '')
         }
       }
     },

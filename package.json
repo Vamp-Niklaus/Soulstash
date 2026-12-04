@@ -6,9 +6,12 @@
   "scripts": {
     "start": "node server.js",
     "build": "vite build --configLoader native",
-    "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
+    "dev": "concurrently \"npm run dev:server\" \"npm run dev:proxy\" \"npm run dev:client\"",
     "dev:server": "node server.js",
+    "dev:proxy": "node tmdb-proxy/server.mjs",
     "dev:client": "vite --configLoader native",
+    "start:proxy": "node tmdb-proxy/server.mjs",
+    "deploy:proxy": "cd tmdb-proxy && npx wrangler deploy",
     "dev:full": "npm run dev",
     "render-build": "npm run build",
     "desktop": "tauri",

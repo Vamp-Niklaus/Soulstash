@@ -8,6 +8,8 @@
  * Note: Caching is now handled globally by @tanstack/react-query.
  */
 
+import { resolveLocalContentRoute } from './contentRoutes.js';
+
 // ---------------------------------------------------------------------------
 // 1. Where is the backend?
 // ---------------------------------------------------------------------------
@@ -193,8 +195,15 @@ async function handleApiError(response) {
 
 /**
  * Standard fetch that automatically adds the base URL and the Auth Token.
+ * TMDB content routes (see contentRoutes.js) are answered in the browser from TMDB
+ * through the TMDB proxy; everything else goes to the backend.
  */
 export async function apiFetch(path, options = {}) {
+  const localRoute = resolveLocalContentRoute(path, options);
+  if (localRoute) {
+    return normalizeApiPayload(await localRoute());
+  }
+
   const token = getToken();
   
   const headers = {
@@ -212,8 +221,10 @@ export async function apiFetch(path, options = {}) {
     await handleApiError(response);
   }
 
-  const data = await response.json();
+  return normalizeApiPayload(await response.json());
+}
 
+function normalizeApiPayload(data) {
   // Automatic compatibility normalization between Go backend and SPA:
   if (data && typeof data === 'object' && !Array.isArray(data)) {
     // If response has results array (like /api/movies, /api/trending, /api/popular, /api/search), provide .movies alias
@@ -238,6 +249,12 @@ export async function apiFetch(path, options = {}) {
  * Similar to apiFetch, but for streaming continuous data (like server-sent events).
  */
 export async function streamApiFetch(path, options = {}) {
+  const localRoute = resolveLocalContentRoute(path, options);
+  if (localRoute) {
+    options.onEvent?.(await localRoute());
+    return;
+  }
+
   const token = getToken();
   
   const headers = {

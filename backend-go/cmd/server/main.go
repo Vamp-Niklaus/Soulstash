@@ -108,9 +108,6 @@ func main() {
 	authHandler := handler.NewAuthHandler(authSvc, cfg.JWTSecret)
 	collectionHandler := handler.NewCollectionHandler(collectionSvc, cfg.JWTSecret, userRepo)
 	contentHandler := handler.NewContentHandler(tmdbClient, ratingsSvc, adultEngine, userRepo, cfg.JWTSecret, cfg.WatchmodeAPIKey)
-	if redisCache != nil {
-		contentHandler.SetRedisCache(redisCache)
-	}
 	if mongoClient != nil {
 		contentHandler.SetDatabase(mongoClient.Database())
 	}

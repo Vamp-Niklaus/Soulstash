@@ -10,6 +10,9 @@ on:
 permissions:
   contents: write
 
+env:
+  VITE_TMDB_PROXY_URL: ${{ vars.VITE_TMDB_PROXY_URL }}
+
 jobs:
   check-version:
     name: Check version update

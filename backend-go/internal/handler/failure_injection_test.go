@@ -45,29 +45,6 @@ func TestFailureInjection_MalformedJSONPayload(t *testing.T) {
 	}
 }
 
-func TestFailureInjection_TMDBUpstreamError(t *testing.T) {
-	mockTMDB := &mockTMDBClient{
-		getFunc: func(ctx context.Context, endpoint string, queryParams map[string]string) (map[string]any, error) {
-			return nil, errors.New("upstream gateway timeout (504)")
-		},
-	}
-	ratingsSvc := &mockRatingsService{}
-	adultEngine := service.NewAdultDecisionEngine()
-
-	h := handler.NewContentHandler(mockTMDB, ratingsSvc, adultEngine, nil, "testsecret")
-
-	r := chi.NewRouter()
-	r.Get("/movies/{id}", h.GetMovieDetail)
-
-	req := httptest.NewRequest(http.MethodGet, "/movies/999999", nil)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-
-	if w.Code != http.StatusNotFound {
-		t.Errorf("expected 404 Not Found for upstream failure, got %d", w.Code)
-	}
-}
-
 func TestFailureInjection_EmptyPayloadValidation(t *testing.T) {
 	mockRepo := newMockUserRepo()
 	jwtSecret := "test-jwt-secret-key-at-least-32-chars-long"

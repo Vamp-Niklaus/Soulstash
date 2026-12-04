@@ -1,29 +1,32 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '../api/client.js';
-import { getValidImdbRating, getValidVoteAverage } from '../utils/formatters.js';
+import { getKartoonsSeriesExtras, mergeKartoonsIntoSeries } from '../api/kartoonsMerge.js';
+import { getValidImdbRating } from '../utils/formatters.js';
 
 export function useMediaDetails(id, type) {
+  const isTitle = type === 'movie' || type === 'series';
+
   const {
-    data: contentData,
+    data: detailData,
     isLoading: loading,
     error: loadErrorObj
   } = useQuery({
     queryKey: ['detail', type, id],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       let detailPath;
       if (type === 'movie') detailPath = `/api/movies/${id}`;
       else if (type === 'person') detailPath = `/api/people/${id}`;
       else detailPath = `/api/series/${id}`;
       
-      const detailResult = await apiFetch(detailPath);
+      const detailResult = await apiFetch(detailPath, { signal });
 
       if (detailResult?.id && type !== 'person') {
         // Guarantee images (backdrops & posters) are always present even if parent response lacked them
         if (!detailResult.images?.backdrops?.length || !detailResult.images?.posters?.length) {
           try {
             const imgEndpoint = type === 'series' ? `/api/series/${id}/images` : `/api/movies/${id}/images`;
-            const imgData = await apiFetch(imgEndpoint);
+            const imgData = await apiFetch(imgEndpoint, { signal });
             if (imgData && (imgData.backdrops || imgData.posters)) {
               detailResult.images = {
                 ...(detailResult.images || {}),
@@ -33,27 +36,6 @@ export function useMediaDetails(id, type) {
             }
           } catch (e) {}
         }
-
-        if (detailResult.imdb_rating == null) {
-          try {
-            const mediaType = type === 'series' ? 'Series' : 'Movie';
-            const rating = await apiFetch(`/api/ratings/${mediaType}/${detailResult.id}`);
-            const imdbRating = getValidImdbRating(rating?.imdb_rating);
-            const voteAverage = getValidVoteAverage(rating?.vote_average);
-            
-            if (imdbRating != null) {
-              detailResult.imdb_rating = imdbRating;
-            }
-            if (voteAverage != null) {
-              detailResult.vote_average = voteAverage;
-            }
-            if (rating?.imdbID) {
-              detailResult.imdb_id = rating.imdbID;
-            }
-          } catch (e) {
-            // silently ignore — TMDB rating is the fallback
-          }
-        }
       }
       return detailResult;
     },
@@ -62,7 +44,55 @@ export function useMediaDetails(id, type) {
     retryDelay: 1500,
   });
 
-  const content = contentData || null;
+  const detailImdbId = detailData?.imdb_id || detailData?.external_ids?.imdb_id || '';
+
+  // IMDb rating is resolved by the backend after the TMDB detail has rendered.
+  const { data: ratingData } = useQuery({
+    queryKey: ['detailRating', type, id],
+    queryFn: async ({ signal }) => {
+      const payload = await apiFetch('/api/ratings/imdb/enrich', {
+        method: 'POST',
+        body: JSON.stringify({
+          items: [{
+            id: Number(id),
+            media_type: type === 'series' ? 'Series' : 'Movie',
+            imdb_id: detailImdbId,
+            vote_average: detailData?.vote_average
+          }]
+        }),
+        signal
+      });
+      const enriched = Array.isArray(payload?.items) ? payload.items[0] : null;
+      return {
+        imdb_rating: getValidImdbRating(enriched?.imdb_rating),
+        imdb_id: enriched?.imdb_id || enriched?.imdbID || ''
+      };
+    },
+    enabled: isTitle && Boolean(detailData?.id),
+    staleTime: 6 * 60 * 60 * 1000,
+    retry: 1,
+  });
+
+  // Kartoons title and extra seasons are merged in once they arrive.
+  const { data: kartoonsExtras } = useQuery({
+    queryKey: ['kartoonsSeries', id, detailData?.name || '', detailData?.first_air_date || ''],
+    queryFn: () => getKartoonsSeriesExtras(detailData),
+    enabled: type === 'series' && Boolean(detailData?.id),
+    staleTime: 30 * 60 * 1000,
+    retry: 1,
+  });
+
+  const content = useMemo(() => {
+    if (!detailData) return null;
+    let merged = detailData;
+    if (type === 'series' && kartoonsExtras) merged = mergeKartoonsIntoSeries(merged, kartoonsExtras);
+    if (ratingData?.imdb_rating != null) {
+      merged = { ...merged, imdb_rating: ratingData.imdb_rating };
+      if (ratingData.imdb_id && !merged.imdb_id) merged.imdb_id = ratingData.imdb_id;
+    }
+    return merged;
+  }, [detailData, kartoonsExtras, ratingData, type]);
+
   const loadError = loadErrorObj ? loadErrorObj.message || 'Unable to load this page.' : '';
 
   useEffect(() => {
