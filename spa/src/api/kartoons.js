@@ -1,4 +1,4 @@
-import { apiFetch, API_BASE_URL } from './client.js';
+import { apiFetch, API_BASE_URL, fetchWithFailover } from './client.js';
 
 // All Kartoons requests go through our backend, which adds the bearer/Stremio tokens.
 export const KARTOONS_PROXY = `${API_BASE_URL}/api/kartoons/proxy`;
@@ -46,8 +46,7 @@ export async function fetchKartoonsStremioStreams(type, id, force = false) {
   }
 
   // 2. Direct client fallback
-  const url = `${KARTOONS_STREMIO}/stream/${type}/${encodeURIComponent(id)}.json`;
-  const res = await fetch(url, { cache: 'no-store' });
+  const res = await fetchWithFailover(`/api/kartoons/proxy/stremio/stream/${type}/${encodeURIComponent(id)}.json`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`Kartoons Stremio ${res.status}`);
   const json = await res.json().catch(() => ({}));
   const streams = (json.streams || [])

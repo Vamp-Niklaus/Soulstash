@@ -12,19 +12,92 @@
 // 1. Where is the backend?
 // ---------------------------------------------------------------------------
 
-export const API_BASE_URL = (() => {
+export const BACKEND_URLS = (() => {
   if (import.meta.env.VITE_API_BASE_URL) {
-    return import.meta.env.VITE_API_BASE_URL;
+    return [import.meta.env.VITE_API_BASE_URL];
   }
-  return 'https://soulstash-backend.onrender.com';
+  return [
+    'https://soulstash-backend.onrender.com',
+    'https://soulstash-backend1.onrender.com',
+  ];
 })();
 
+let activeBackendIndex = (() => {
+  try {
+    const saved = sessionStorage.getItem('soulstash_active_backend_idx');
+    const idx = Number(saved);
+    if (Number.isInteger(idx) && idx >= 0 && idx < BACKEND_URLS.length) return idx;
+  } catch {}
+  return 0;
+})();
+
+export let API_BASE_URL = BACKEND_URLS[activeBackendIndex];
+
+export function getApiBaseUrl() {
+  return BACKEND_URLS[activeBackendIndex] || BACKEND_URLS[0];
+}
+
+function rotateBackend(failedIndex) {
+  if (BACKEND_URLS.length <= 1) return false;
+  const nextIndex = (failedIndex + 1) % BACKEND_URLS.length;
+  activeBackendIndex = nextIndex;
+  API_BASE_URL = BACKEND_URLS[nextIndex];
+  try { sessionStorage.setItem('soulstash_active_backend_idx', String(nextIndex)); } catch {}
+  console.warn(`[Soulstash API] Backend #${failedIndex + 1} unavailable, failing over to ${API_BASE_URL}`);
+  return true;
+}
+
+function isFailoverStatus(status) {
+  return status === 502 || status === 503 || status === 504 || status === 521 || status === 522 || status === 524;
+}
+
 /** Helper to attach the base URL to our API requests */
-function buildApiUrl(path) {
+function buildApiUrl(path, baseUrl = getApiBaseUrl()) {
   if (typeof path === 'string' && (path.startsWith('/api/') || path.startsWith('/image/'))) {
-    return `${API_BASE_URL}${path}`;
+    return `${baseUrl}${path}`;
   }
   return path;
+}
+
+/**
+ * Fetches an API path with automatic failover to the backup backend if the active
+ * backend is unreachable, times out, or returns 502/503/504.
+ */
+export async function fetchWithFailover(path, options = {}) {
+  const isRelativeApi = typeof path === 'string' && (path.startsWith('/api/') || path.startsWith('/image/'));
+  const startIdx = activeBackendIndex;
+  const maxAttempts = isRelativeApi ? BACKEND_URLS.length : 1;
+
+  let lastErr = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const idx = (startIdx + attempt) % BACKEND_URLS.length;
+    const url = buildApiUrl(path, BACKEND_URLS[idx]);
+    const signal = options.signal || (typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined);
+
+    try {
+      const response = await fetch(url, { ...options, signal });
+      if (isFailoverStatus(response.status) && attempt + 1 < maxAttempts) {
+        rotateBackend(idx);
+        continue;
+      }
+      if (idx !== activeBackendIndex) {
+        activeBackendIndex = idx;
+        API_BASE_URL = BACKEND_URLS[idx];
+        try { sessionStorage.setItem('soulstash_active_backend_idx', String(idx)); } catch {}
+      }
+      return response;
+    } catch (err) {
+      lastErr = err;
+      // Do not failover if the caller explicitly aborted the request
+      if (options.signal?.aborted) throw err;
+      if (attempt + 1 < maxAttempts) {
+        rotateBackend(idx);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr || new Error('All backends unavailable');
 }
 
 // ---------------------------------------------------------------------------
@@ -122,7 +195,6 @@ async function handleApiError(response) {
  * Standard fetch that automatically adds the base URL and the Auth Token.
  */
 export async function apiFetch(path, options = {}) {
-  const url = buildApiUrl(path);
   const token = getToken();
   
   const headers = {
@@ -134,10 +206,7 @@ export async function apiFetch(path, options = {}) {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  // Sensible default request timeout (20s) to prevent hanging requests on slow/dead networks
-  const signal = options.signal || (typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined);
-
-  const response = await fetch(url, { ...options, headers, signal });
+  const response = await fetchWithFailover(path, { ...options, headers });
   
   if (!response.ok) {
     await handleApiError(response);
@@ -169,7 +238,6 @@ export async function apiFetch(path, options = {}) {
  * Similar to apiFetch, but for streaming continuous data (like server-sent events).
  */
 export async function streamApiFetch(path, options = {}) {
-  const url = buildApiUrl(path);
   const token = getToken();
   
   const headers = {
@@ -185,7 +253,7 @@ export async function streamApiFetch(path, options = {}) {
     headers['Content-Type'] = 'application/json';
   }
   
-  const response = await fetch(url, { signal, headers, method, body, cache: cache || 'no-store' });
+  const response = await fetchWithFailover(path, { signal, headers, method, body, cache: cache || 'no-store' });
 
   if (!response.ok) {
     await handleApiError(response);
