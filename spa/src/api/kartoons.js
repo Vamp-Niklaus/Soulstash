@@ -1,9 +1,30 @@
-import { apiFetch, API_BASE_URL, fetchWithFailover } from './client.js';
+import { apiFetch, fetchWithFailover, getApiBaseUrl } from './client.js';
 
-// All Kartoons requests go through our backend, which adds the bearer/Stremio tokens.
-export const KARTOONS_PROXY = `${API_BASE_URL}/api/kartoons/proxy`;
-const KARTOONS_API = KARTOONS_PROXY;
-const KARTOONS_STREMIO = `${KARTOONS_API}/stremio`;
+/**
+ * Cloudflare Kartoons proxy when VITE_KARTOONS_PROXY_URL is set. Tokens stay on the worker.
+ * If that host has no token yet, calls fall back to the backend proxy.
+ */
+export function kartoonsProxyBase() {
+  const configured = String(import.meta.env.VITE_KARTOONS_PROXY_URL || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  return `${getApiBaseUrl()}/api/kartoons/proxy`;
+}
+
+export async function kartoonsFetchResponse(path, options = {}) {
+  const relative = String(path || '').replace(/^\/+/, '');
+  const configured = String(import.meta.env.VITE_KARTOONS_PROXY_URL || '').trim().replace(/\/+$/, '');
+  if (configured) {
+    try {
+      const response = await fetch(`${configured}/${relative}`, { ...options, mode: 'cors', credentials: 'omit' });
+      if (response.ok || (response.status !== 401 && response.status !== 403 && response.status < 500)) {
+        return response;
+      }
+    } catch {
+      // Worker unreachable: use the backend proxy.
+    }
+  }
+  return fetchWithFailover(`/api/kartoons/proxy/${relative}`, options);
+}
 
 // Cache for Stremio streams (5 min — m3u8 hashes rotate)
 const _streamCache = {};
@@ -46,7 +67,7 @@ export async function fetchKartoonsStremioStreams(type, id, force = false) {
   }
 
   // 2. Direct client fallback
-  const res = await fetchWithFailover(`/api/kartoons/proxy/stremio/stream/${type}/${encodeURIComponent(id)}.json`, { cache: 'no-store' });
+  const res = await kartoonsFetchResponse(`stremio/stream/${type}/${encodeURIComponent(id)}.json`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`Kartoons Stremio ${res.status}`);
   const json = await res.json().catch(() => ({}));
   const streams = (json.streams || [])
@@ -69,7 +90,7 @@ export async function resolveKartoonsMovieId(slug) {
 
   // 1. Fast direct movie detail lookup (returns exact _id and preserves related metadata)
   try {
-    const res = await fetch(`${KARTOONS_API}/movies/${encodeURIComponent(slug)}`, { cache: 'no-store' });
+    const res = await kartoonsFetchResponse(`movies/${encodeURIComponent(slug)}`, { cache: 'no-store' });
     if (res.ok) {
       const json = await res.json();
       if (json?.data?._id) return json.data._id;
@@ -80,8 +101,7 @@ export async function resolveKartoonsMovieId(slug) {
   const hex = String((slug || '').split('-').pop() || '').toLowerCase();
   if (!hex) return null;
   if (!_movieCatalogCache.data || Date.now() - _movieCatalogCache.at > 6 * 3600 * 1000) {
-    const url = `${KARTOONS_STREMIO}/catalog/movie/kartoons_movies.json`;
-    const res = await fetch(url, { cache: 'no-store' });
+    const res = await kartoonsFetchResponse('stremio/catalog/movie/kartoons_movies.json', { cache: 'no-store' });
     const json = await res.json().catch(() => ({}));
     _movieCatalogCache.data = json.metas || [];
     _movieCatalogCache.at = Date.now();
@@ -117,7 +137,7 @@ async function kartFetch(path, { signal } = {}) {
   else signal?.addEventListener('abort', abortFromCaller, { once: true });
   const timeout = window.setTimeout(() => controller.abort(), 15000);
   try {
-    const response = await fetch(`${KARTOONS_API}${path}`, {
+    const response = await kartoonsFetchResponse(path, {
       headers: { Accept: 'application/json' },
       signal: controller.signal,
       mode: 'cors',
@@ -169,7 +189,7 @@ export async function fetchKartoonsMovieDetail(slug, { signal } = {}) {
 
   // Direct fetch from /movies/:slug (returns full movie details + related titles)
   try {
-    const res = await fetch(`${KARTOONS_API}/movies/${encodeURIComponent(value)}`, {
+    const res = await kartoonsFetchResponse(`movies/${encodeURIComponent(value)}`, {
       headers: { Accept: 'application/json' },
       signal,
       mode: 'cors'

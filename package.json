@@ -12,6 +12,7 @@
     "dev:client": "vite --configLoader native",
     "start:proxy": "node tmdb-proxy/server.mjs",
     "deploy:proxy": "cd tmdb-proxy && npx wrangler deploy",
+    "deploy:kartoons": "cd kartoons-proxy && npx wrangler deploy",
     "dev:full": "npm run dev",
     "render-build": "npm run build",
     "desktop": "tauri",

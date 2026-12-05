@@ -1,5 +1,5 @@
 import { apiFetch } from '../../api/client.js';
-import { KARTOONS_PROXY } from '../../api/kartoons.js';
+import { kartoonsFetchResponse } from '../../api/kartoons.js';
 import React, { useRef, useEffect, useMemo } from 'react';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
@@ -110,7 +110,7 @@ export function GenrePage() {
       };
 
       if (gLower === 'anime' || gLower === 'kartoons-anime') {
-        const res = await fetch(`${KARTOONS_PROXY}/shows?page=${pageNum}&category=Anime`);
+        const res = await kartoonsFetchResponse(`shows?page=${pageNum}&category=Anime`);
         const json = await res.json().catch(() => ({}));
         const raw = (Array.isArray(json?.data) ? json.data : (Array.isArray(json) ? json : []))
           .filter(isValidImage);
@@ -135,8 +135,8 @@ export function GenrePage() {
       }
       if (gLower === 'cartoon' || gLower === 'kartoons-cartoon') {
         const [showsRes, moviesRes] = await Promise.all([
-          fetch(`${KARTOONS_PROXY}/shows?page=${pageNum}&category=Cartoon`).catch(() => null),
-          fetch(`${KARTOONS_PROXY}/movies?page=${pageNum}&category=Cartoon`).catch(() => null)
+          kartoonsFetchResponse(`shows?page=${pageNum}&category=Cartoon`).catch(() => null),
+          kartoonsFetchResponse(`movies?page=${pageNum}&category=Cartoon`).catch(() => null)
         ]);
         const sJson = showsRes?.ok ? await showsRes.json().catch(() => ({})) : {};
         const mJson = moviesRes?.ok ? await moviesRes.json().catch(() => ({})) : {};

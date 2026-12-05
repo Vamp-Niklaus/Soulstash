@@ -15,10 +15,10 @@
  * TMDB. Same number and same title become one entry (fields from the priority source,
  * empty ones filled from the other). Same number, different title stay separate entries.
  *
- * Kartoons requests go through the backend's /api/kartoons/proxy, which holds the tokens.
+ * Kartoons requests go through the Cloudflare proxy when it has tokens, otherwise the backend proxy.
  */
 
-import { fetchWithFailover } from './client.js';
+import { kartoonsFetchResponse } from './kartoons.js';
 
 const REQUEST_TIMEOUT_MS = 20000;
 const requestCache = new Map();
@@ -135,7 +135,7 @@ function tmdbImagePath(value) {
 
 function kartoonsGet(path) {
   if (requestCache.has(path)) return requestCache.get(path);
-  const request = fetchWithFailover(`/api/kartoons/proxy/${path}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+  const request = kartoonsFetchResponse(path, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
     .then((response) => (response.ok ? response.json() : null))
     .catch(() => null)
     .then((payload) => {

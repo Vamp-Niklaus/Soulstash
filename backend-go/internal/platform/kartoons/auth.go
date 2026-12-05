@@ -111,6 +111,7 @@ type Manager struct {
 	lastChecked   time.Time
 	lastError     string
 	lastSync      time.Time
+	lastPushed    string
 	busy          atomic.Bool
 }
 
@@ -226,6 +227,7 @@ func (m *Manager) setAllLocked(ctx context.Context, access, refresh, stremio str
 	if bearerChanged {
 		m.lastError = ""
 	}
+	m.pushCloudflareLocked()
 	if m.store == nil {
 		return nil
 	}
@@ -328,6 +330,18 @@ func (m *Manager) Maintain(ctx context.Context) {
 			cancel()
 		}
 	}
+	m.pushCloudflareLocked()
+}
+
+// pushCloudflareLocked sends the current tokens to the Cloudflare Kartoons proxy.
+// The caller must hold m.mu. Unchanged tokens are not sent again.
+func (m *Manager) pushCloudflareLocked() {
+	signature := m.access + "\n" + m.refresh + "\n" + m.stremio
+	if signature == m.lastPushed || (m.access == "" && m.refresh == "" && m.stremio == "") {
+		return
+	}
+	m.lastPushed = signature
+	go PushCloudflare(m.access, m.refresh, m.stremio)
 }
 
 // Do sends req with the bearer token for Kartoons hosts. It refreshes the token when it
@@ -397,6 +411,7 @@ func (m *Manager) refreshLocked(ctx context.Context) {
 	m.lastError = ""
 	m.logger.Info("[Kartoons] token refreshed", slog.Time("access_expires", tokenExpiry(m.access)))
 	m.saveLocked()
+	m.pushCloudflareLocked()
 }
 
 func (m *Manager) saveLocked() {

@@ -15,6 +15,8 @@ import { resolveLocalContentRoute } from './contentRoutes.js';
 // ---------------------------------------------------------------------------
 
 export const BACKEND_URLS = (() => {
+  // In dev, /api is same-origin and Vite proxies it, so localhost is not blocked by CORS.
+  if (import.meta.env.DEV) return [''];
   // Comma-separated list; later entries are failover backends.
   const configured = String(import.meta.env.VITE_API_BASE_URL || '')
     .split(',')
@@ -24,8 +26,9 @@ export const BACKEND_URLS = (() => {
     return configured;
   }
   return [
-    'https://soulstash-backend.onrender.com',
+    'https://soulstash-light-backend.onrender.com',
     'https://soulstash-backend1.onrender.com',
+    'https://soulstash-backend.onrender.com',
   ];
 })();
 

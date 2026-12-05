@@ -1,0 +1,13 @@
+name = "soulstash-kartoons-proxy"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[triggers]
+crons = ["17 */6 * * *"]
+
+[[kv_namespaces]]
+binding = "KARTOONS"
+id = "3cda63d1c5c94a15a0fda6f6bc0e47e6"
+
+[vars]
+ALLOWED_ORIGINS = "*"
