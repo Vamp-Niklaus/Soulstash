@@ -72,6 +72,7 @@ func (s *Server) handleKartoonsResolveStream(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	started := time.Now()
 	token, tokenSource := kartoons.Default.StremioToken()
 	s.logger.Info("[Kartoons Stream Resolver] request",
 		slog.String("type", typ), slog.String("id", targetID), slog.String("slug", slug),
@@ -194,7 +195,8 @@ func (s *Server) handleKartoonsResolveStream(w http.ResponseWriter, r *http.Requ
 	}
 
 	s.logger.Info("[Kartoons Stream Resolver] resolved",
-		slog.String("id", targetID), slog.Int("upstreamStreams", len(stremio.Streams)), slog.Int("returned", len(playable)))
+		slog.String("id", targetID), slog.Int("upstreamStreams", len(stremio.Streams)), slog.Int("returned", len(playable)),
+		slog.Int64("duration_ms", time.Since(started).Milliseconds()))
 	writeJSON(http.StatusOK, map[string]any{"success": true, "streams": playable})
 }
 
@@ -340,4 +342,3 @@ func kartoonsSnippet(body []byte) string {
 	}
 	return text
 }
-

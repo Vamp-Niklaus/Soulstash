@@ -98,6 +98,12 @@ func TestTopLevelHealthAndCronEndpoints(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "OK", healthBody["status"])
 
+	reqHead := httptest.NewRequest(http.MethodHead, "/health", nil)
+	recHead := httptest.NewRecorder()
+	srv.Router().ServeHTTP(recHead, reqHead)
+	assert.Equal(t, http.StatusOK, recHead.Code)
+	assert.Empty(t, recHead.Body.String())
+
 	// 2. Cron keep-alive JSON response
 	reqCronJSON := httptest.NewRequest(http.MethodGet, "/cron/health", nil)
 	reqCronJSON.Header.Set("Accept", "application/json")

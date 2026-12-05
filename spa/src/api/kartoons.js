@@ -62,7 +62,10 @@ export async function fetchKartoonsStremioStreams(type, id, force = false) {
         _streamCache[cacheKey] = { at: Date.now(), streams: backendData.streams };
         return backendData.streams;
       }
-    } catch (_) {}
+      console.warn('[Soulstash Player] Kartoon resolve-stream returned no streams', backendData);
+    } catch (error) {
+      console.warn('[Soulstash Player] Kartoon resolve-stream failed', error?.message || error);
+    }
     if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 800));
   }
 

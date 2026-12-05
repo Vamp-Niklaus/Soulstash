@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { broadcastCollections } from '../../utils/collectionsCache.js';
+import { applyCollectionMutation } from '../../utils/collectionsCache.js';
 import {
   addCollectionItem,
   createCollection,
@@ -17,9 +17,7 @@ export function useCollectionMutations() {
     // The page reads from useLiveCollections (the shared local cache), not a
     // React Query collections query. Apply the authoritative server snapshot
     // so it re-renders immediately after every collection mutation.
-    if (Array.isArray(response?.collections)) {
-      broadcastCollections(response.collections, response.collectionVersion);
-    }
+    applyCollectionMutation(response);
     queryClient.invalidateQueries({ queryKey: collectionsQueryKey });
     queryClient.invalidateQueries({ queryKey: ['homePageData'] });
     queryClient.invalidateQueries({ queryKey: ['profile'] });

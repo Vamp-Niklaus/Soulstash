@@ -190,8 +190,13 @@ export function GenrePage() {
       const totalPages = Math.max(reportedPages > 1 ? reportedPages : 500, 50);
 
       const hasMoreBackend = lastPage?.pagination?.has_more;
-      if (hasMoreBackend === false) {
+      const isBollywood = String(genreId).toLowerCase() === 'bollywood';
+      if (hasMoreBackend === false && !isBollywood) {
         return undefined;
+      }
+      if (isBollywood) {
+        const pageList = lastPage?.results || lastPage?.movies || [];
+        if (currentPageNum > 1 && Array.isArray(pageList) && pageList.length === 0) return undefined;
       }
       const nextTmdbPage = lastPage?.pagination?.next_tmdb_page;
       if (nextTmdbPage && nextTmdbPage >= 500) {

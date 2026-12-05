@@ -201,9 +201,9 @@ func TestCollectionService_AddMovieDrawerAndEnrichMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddMovie failed: %v", err)
 	}
-	added := res.Collections[0].Movies[1].(map[string]any)
-	if added["id"] != 550 || added["imdb_rating"] != 8.8 || added["vote_average"] != 8.4 || added["imdb_id"] != "tt0137523" {
-		t.Fatalf("expected resolved rating fields on added item, got %+v", added)
+	added, ok := res.Item.(map[string]any)
+	if !ok || added["id"] != 550 || added["imdb_rating"] != 8.8 || added["vote_average"] != 8.4 || added["imdb_id"] != "tt0137523" {
+		t.Fatalf("expected resolved rating fields on added item, got %+v", res.Item)
 	}
 
 	// 2. EnrichMetadata enriches legacy unrated BSON item and updates stored collection

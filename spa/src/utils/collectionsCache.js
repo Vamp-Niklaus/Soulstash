@@ -187,6 +187,51 @@ export function broadcastCollections(nextCollections, version) {
   return collections;
 }
 
+function sameCollection(collection, collectionId) {
+  const id = String(collectionId);
+  return String(collection?._id || collection?.name) === id || String(collection?.name) === id;
+}
+
+function sameContent(item, contentId) {
+  return String(item?.movieId || item?.seriesId || item?.id || item?._id || '') === String(contentId);
+}
+
+/**
+ * Apply an add/remove without replacing every collection.
+ * Older responses that still include `collections` are applied as a full snapshot.
+ */
+export function applyCollectionMutation(response) {
+  if (Array.isArray(response?.collections)) {
+    return broadcastCollections(response.collections, response.collectionVersion);
+  }
+  const version = Number.isFinite(Number(response?.collectionVersion))
+    ? Number(response.collectionVersion)
+    : undefined;
+  const collectionId = response?.collectionId;
+  const current = normalizeCollections(getCachedUserCollections());
+  if (!collectionId || !current.length) {
+    if (version != null) setLastKnownCollectionVersion(version);
+    return current;
+  }
+
+  const next = current.map((collection) => {
+    if (!sameCollection(collection, collectionId)) return collection;
+    const movies = Array.isArray(collection.movies) ? collection.movies : [];
+    if (response?.removedId != null && response.removedId !== '') {
+      const kept = movies.filter((item) => !sameContent(item, response.removedId));
+      return { ...collection, movies: kept, movieCount: kept.length };
+    }
+    if (response?.item) {
+      const itemId = response.item.movieId || response.item.seriesId || response.item.id;
+      if (movies.some((item) => sameContent(item, itemId))) return collection;
+      const added = [...movies, response.item];
+      return { ...collection, movies: added, movieCount: added.length };
+    }
+    return collection;
+  });
+  return broadcastCollections(next, version);
+}
+
 // ---------------------------------------------------------------------------
 // Optimistic UI updates
 // These mutate the cache instantly so the UI feels instant,

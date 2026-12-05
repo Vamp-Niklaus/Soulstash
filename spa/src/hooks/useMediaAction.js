@@ -3,20 +3,16 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useLiveCollections } from './index.js';
 import { apiFetch, getToken } from '../api/client.js';
 import { toast } from '../utils/toast.js';
-import { broadcastCollections } from '../utils/collectionsCache.js';
+import { applyCollectionMutation } from '../utils/collectionsCache.js';
 import { buildCollectionItemPayload } from '../utils/collectionsApi.js';
 import { getCollectionStatus, createEmptyCollectionDraft } from '../utils/formatters.js';
 
 export function useMediaAction(id, type, content) {
   const queryClient = useQueryClient();
   const syncCollections = useCallback((response) => {
-    if (Array.isArray(response?.collections)) {
-      broadcastCollections(response.collections, response.collectionVersion);
-    }
-    queryClient.invalidateQueries({ queryKey: ['collections'] });
+    applyCollectionMutation(response);
     queryClient.invalidateQueries({ queryKey: ['homePageData'] });
     queryClient.invalidateQueries({ queryKey: ['profile'] });
-    queryClient.invalidateQueries({ queryKey: ['collection'] });
   }, [queryClient]);
 
   const { collections } = useLiveCollections();

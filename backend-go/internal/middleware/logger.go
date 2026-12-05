@@ -49,7 +49,7 @@ func Logger(logger *slog.Logger) func(http.Handler) http.Handler {
 				slog.String("method", r.Method),
 				slog.String("path", r.URL.Path),
 				slog.Int("status", interceptor.StatusCode()),
-				slog.Duration("duration", duration),
+				slog.Int64("duration_ms", duration.Milliseconds()),
 				slog.Int64("bytes", interceptor.written),
 			)
 		})

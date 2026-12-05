@@ -96,13 +96,14 @@ func (s *Server) setupMiddleware() {
 }
 
 func (s *Server) setupRoutes(deps *HandlerDeps) {
-	// Top-level Health, Readiness & Cron Keep-Alive endpoints (exempt from rate limits for Render & monitors)
-	s.router.Get("/health", s.handleHealth)
-	s.router.Get("/healthz", s.handleHealth)
-	s.router.Get("/ping", s.handleHealth)
-	s.router.Get("/cron/health", s.handleCronHealth)
-	s.router.Get("/cron-health", s.handleCronHealth)
-	s.router.Get("/keep-alive", s.handleCronHealth)
+	// Top-level Health, Readiness & Cron Keep-Alive endpoints (exempt from rate limits for Render & monitors).
+	// HEAD is what Render and UptimeRobot send. Chi does not attach it to GET, so it was 405.
+	mountGetHead(s.router, "/health", s.handleHealth)
+	mountGetHead(s.router, "/healthz", s.handleHealth)
+	mountGetHead(s.router, "/ping", s.handleHealth)
+	mountGetHead(s.router, "/cron/health", s.handleCronHealth)
+	mountGetHead(s.router, "/cron-health", s.handleCronHealth)
+	mountGetHead(s.router, "/keep-alive", s.handleCronHealth)
 
 	rateLimiter := middleware.NewRateLimiter(15000, 15*time.Minute)
 
@@ -118,6 +119,10 @@ func (s *Server) setupRoutes(deps *HandlerDeps) {
 				"status":    "OK",
 				"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 			})
+		})
+
+		r.Head("/health", func(w http.ResponseWriter, req *http.Request) {
+			w.WriteHeader(http.StatusOK)
 		})
 
 		r.Get("/ready", func(w http.ResponseWriter, req *http.Request) {
@@ -217,6 +222,11 @@ func (s *Server) setupStaticFiles() {
 	}
 }
 
+func mountGetHead(r chi.Router, pattern string, handler http.HandlerFunc) {
+	r.Get(pattern, handler)
+	r.Head(pattern, handler)
+}
+
 func (s *Server) Router() *chi.Mux {
 	return s.router
 }
@@ -238,6 +248,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, req *http.Request) {
+	if req.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	startKartoonsMaintenance()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -260,6 +274,10 @@ func startKartoonsMaintenance() {
 }
 
 func (s *Server) handleCronHealth(w http.ResponseWriter, req *http.Request) {
+	if req.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	startKartoonsMaintenance()
 	uptime := time.Since(s.startTime)
 	var m runtime.MemStats

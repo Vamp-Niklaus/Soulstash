@@ -13,12 +13,18 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // CollectionRepository defines methods for managing user collections and social connections
 type CollectionRepository interface {
 	GetUser(ctx context.Context, userIDOrUsername string) (*domain.User, error)
 	UpdateCollections(ctx context.Context, userID string, collections []domain.UserCollection) error
+	// PullCollectionItem removes one title inside MongoDB and returns the new version.
+	// It does not load or return the collection.
+	PullCollectionItem(ctx context.Context, userID, collectionID, contentID string) (version int, found bool, err error)
+	// PushCollectionItem appends one title inside MongoDB and returns the new version.
+	PushCollectionItem(ctx context.Context, userID, collectionID string, movie map[string]any) (version int, found bool, err error)
 	IncrementVersion(ctx context.Context, userID string) (int, error)
 	FollowUser(ctx context.Context, currentUsername, targetUsername string) error
 	UnfollowUser(ctx context.Context, currentUsername, targetUsername string) error
@@ -87,6 +93,100 @@ func (r *mongoCollectionRepo) UpdateCollections(ctx context.Context, userID stri
 		},
 	})
 	return err
+}
+
+func (r *mongoCollectionRepo) PullCollectionItem(ctx context.Context, userID, collectionID, contentID string) (int, bool, error) {
+	return r.mutateCollectionItem(ctx, userID, collectionID, contentID, nil)
+}
+
+func (r *mongoCollectionRepo) PushCollectionItem(ctx context.Context, userID, collectionID string, movie map[string]any) (int, bool, error) {
+	return r.mutateCollectionItem(ctx, userID, collectionID, "", movie)
+}
+
+// mutateCollectionItem updates one collection inside MongoDB. movie == nil removes contentID.
+// The user document stays in the database; only the new version number comes back.
+func (r *mongoCollectionRepo) mutateCollectionItem(ctx context.Context, userID, collectionID, contentID string, movie map[string]any) (int, bool, error) {
+	coll := r.db.Collection(mongodb.CollectionUsers)
+	filter := userFilter(userID)
+	id := strings.TrimSpace(collectionID)
+	filter["$or"] = []bson.M{
+		{"collections.name": id},
+		{"collections._id": id},
+		{"collections.name": bson.M{"$regex": "^" + regexp.QuoteMeta(id) + "$", "$options": "i"}},
+	}
+
+	now := time.Now()
+	var moviesExpr any
+	var countExpr any
+	if movie == nil {
+		kept := bson.M{
+			"$filter": bson.M{
+				"input": bson.M{"$ifNull": bson.A{"$$c.movies", bson.A{}}},
+				"as":    "m",
+				"cond":  bson.M{"$not": bson.A{movieIDMatchExpr(strings.TrimSpace(contentID))}},
+			},
+		}
+		moviesExpr = kept
+		countExpr = bson.M{"$size": kept}
+	} else {
+		moviesExpr = bson.M{"$concatArrays": bson.A{
+			bson.M{"$ifNull": bson.A{"$$c.movies", bson.A{}}},
+			bson.A{movie},
+		}}
+		countExpr = bson.M{"$add": bson.A{
+			bson.M{"$size": bson.M{"$ifNull": bson.A{"$$c.movies", bson.A{}}}},
+			1,
+		}}
+	}
+
+	isTarget := bson.M{"$or": bson.A{
+		bson.M{"$eq": bson.A{"$$c.name", id}},
+		bson.M{"$eq": bson.A{bson.M{"$toLower": bson.M{"$ifNull": bson.A{"$$c.name", ""}}}, strings.ToLower(id)}},
+		bson.M{"$eq": bson.A{bson.M{"$toString": bson.M{"$ifNull": bson.A{"$$c._id", ""}}}, id}},
+	}}
+	pipeline := mongo.Pipeline{
+		bson.D{{Key: "$set", Value: bson.M{
+			"collections": bson.M{"$map": bson.M{
+				"input": bson.M{"$ifNull": bson.A{"$collections", bson.A{}}},
+				"as":    "c",
+				"in": bson.M{"$cond": bson.A{
+					isTarget,
+					bson.M{"$mergeObjects": bson.A{
+						"$$c",
+						bson.M{"movies": moviesExpr, "movieCount": countExpr, "updatedAt": now},
+					}},
+					"$$c",
+				}},
+			}},
+			"collectionVersion": bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$collectionVersion", 0}}, 1}},
+			"updatedAt":         now,
+		}}},
+	}
+
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After).SetProjection(bson.M{"collectionVersion": 1})
+	var updated struct {
+		CollectionVersion int `bson:"collectionVersion"`
+	}
+	err := coll.FindOneAndUpdate(ctx, filter, pipeline, opts).Decode(&updated)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return updated.CollectionVersion, true, nil
+}
+
+func movieIDMatchExpr(contentID string) bson.M {
+	fields := []string{"id", "movieId", "seriesId", "tmdbId", "tmdbID", "mediaId", "contentId", "movie_id", "series_id", "media_id", "tmdb_id", "content_id"}
+	checks := make(bson.A, 0, len(fields))
+	for _, field := range fields {
+		checks = append(checks, bson.M{"$eq": bson.A{
+			bson.M{"$toString": bson.M{"$ifNull": bson.A{"$$m." + field, ""}}},
+			contentID,
+		}})
+	}
+	return bson.M{"$or": checks}
 }
 
 func (r *mongoCollectionRepo) IncrementVersion(ctx context.Context, userID string) (int, error) {

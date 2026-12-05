@@ -10,8 +10,7 @@ export default defineConfig(({ mode }) => {
   const spaDir = fileURLToPath(new URL('./spa', import.meta.url));
   const env = { ...loadEnv(mode, process.cwd(), ''), ...loadEnv(mode, spaDir, ''), ...loadEnv('production', spaDir, '') };
   const backendUrls = String(env.VITE_API_BASE_URL || '').split(',').map((url) => url.trim()).filter(Boolean);
-  // The dev proxy needs a backend that is actually awake. Prefer the failover host when it is listed.
-  const backendUrl = backendUrls.find((url) => url.includes('backend1')) || backendUrls[0] || env.BACKEND_URL || process.env.BACKEND_URL || 'https://soulstash-backend.onrender.com';
+  const backendUrl = backendUrls[0] || env.BACKEND_URL || process.env.BACKEND_URL || 'https://soulstash-light-backend.onrender.com';
   const tmdbProxyDevUrl = env.TMDB_PROXY_DEV_URL || `http://localhost:${env.TMDB_PROXY_PORT || 8787}`;
 
   return {

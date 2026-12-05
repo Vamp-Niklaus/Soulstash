@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, useLocation, useParams, useOutletContext } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '../../api/client.js';
-import { normalizeCollection, broadcastCollections } from '../../utils/collectionsCache.js';
+import { normalizeCollection, applyCollectionMutation } from '../../utils/collectionsCache.js';
 import {
   buildCollectionItemPayload,
   itemNeedsRatingEnrichment,
@@ -425,11 +425,7 @@ export function UserCollectionDetailPage() {
         method: 'POST',
         body: JSON.stringify(payload)
       });
-      if (Array.isArray(response?.collections)) {
-        broadcastCollections(response.collections, response.collectionVersion);
-      }
-      queryClient.invalidateQueries({ queryKey: ['collections'] });
-      queryClient.invalidateQueries({ queryKey: ['collection', username, decodedCollectionName] });
+      applyCollectionMutation(response);
       toast(response?.message || 'Added to collection');
     } catch (error) {
       if (error?.status === 409) {
@@ -483,11 +479,7 @@ export function UserCollectionDetailPage() {
           body: JSON.stringify(payload)
         }
       );
-      if (Array.isArray(response?.collections)) {
-        broadcastCollections(response.collections, response.collectionVersion);
-      }
-      queryClient.invalidateQueries({ queryKey: ['collections'] });
-      queryClient.invalidateQueries({ queryKey: ['collection', username, decodedCollectionName] });
+      applyCollectionMutation(response);
       toast(`Removed ${pendingRemoval.title}`);
     } catch (error) {
       const msg = error?.message === 'Failed to fetch' ? 'Network error' : (error?.message || 'Failed to remove');

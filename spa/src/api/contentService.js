@@ -345,6 +345,9 @@ async function discoverBollywood(query, { adminMode, signal }) {
 
   items = items.slice(0, targetCount);
   const pages = Math.max(500, page + 20);
+  // Each request walks one 4-month window. TMDB's total_pages is only the size of that
+  // window, so a small total_pages must not stop the next older window.
+  const windowIndex = clientTmdbPage > 0 ? Math.floor((clientTmdbPage - 1) / 4) : Math.floor((page - 1) / 3);
   return {
     movies: items,
     results: items,
@@ -354,7 +357,7 @@ async function discoverBollywood(query, { adminMode, signal }) {
       total: pages * limit,
       pages,
       next_tmdb_page: lastTmdbPage + 1,
-      has_more: lastTmdbPage < tmdbMaxPages
+      has_more: items.length > 0 && windowIndex < 40
     }
   };
 }

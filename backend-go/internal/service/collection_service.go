@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -29,7 +30,10 @@ type CollectionMutationResult struct {
 	Message           string                  `json:"message"`
 	CollectionVersion int                     `json:"collectionVersion"`
 	StaleResolved     bool                    `json:"staleResolved"`
-	Collections       []domain.UserCollection `json:"collections"`
+	Collections       []domain.UserCollection `json:"collections,omitempty"`
+	CollectionID      string                  `json:"collectionId,omitempty"`
+	RemovedID         string                  `json:"removedId,omitempty"`
+	Item              any                     `json:"item,omitempty"`
 	Extra             map[string]any          `json:"extra,omitempty"`
 }
 
@@ -249,16 +253,7 @@ func (s *collectionService) DeleteCollection(ctx context.Context, userID, collec
 
 func (s *collectionService) AddMovie(ctx context.Context, userID, collectionID string, movie map[string]any, clientVersion *int) (*CollectionMutationResult, error) {
 	tStart := time.Now()
-	user, err := s.repo.GetUser(ctx, userID)
-	getUserMs := time.Since(tStart).Milliseconds()
-	if err != nil {
-		return nil, err
-	}
-
-	idx := findCollectionIndex(user.Collections, collectionID)
-	if idx == -1 {
-		return nil, domain.NewAppError(domain.ErrNotFound, "Collection not found", 404)
-	}
+	_ = clientVersion
 
 	tmdbID := extractIntField(movie, "id", "tmdbId", "tmdbID", "movieId", "seriesId", "contentId", "mediaId")
 	mediaType := resolveMediaTypeFromMap(movie)
@@ -298,74 +293,84 @@ func (s *collectionService) AddMovie(ctx context.Context, userID, collectionID s
 	}
 
 	movie["addedAt"] = time.Now()
-	user.Collections[idx].Movies = append(user.Collections[idx].Movies, movie)
-	user.Collections[idx].MovieCount = len(user.Collections[idx].Movies)
-	user.Collections[idx].UpdatedAt = time.Now()
 
 	tUpd := time.Now()
-	if err := s.repo.UpdateCollections(ctx, userID, user.Collections); err != nil {
+	version, found, err := s.repo.PushCollectionItem(ctx, userID, collectionID, movie)
+	updMs := time.Since(tUpd).Milliseconds()
+	if err != nil {
+		slog.Error("collection add failed",
+			slog.String("user", userID),
+			slog.String("collection", collectionID),
+			slog.Int("content_id", tmdbID),
+			slog.Int64("rating_ms", resolveMs),
+			slog.Int64("mongo_ms", updMs),
+			slog.String("error", err.Error()))
 		return nil, err
 	}
-	updMs := time.Since(tUpd).Milliseconds()
-	if totalMs := time.Since(tStart).Milliseconds(); totalMs > 300 {
-		fmt.Printf("[Timing] AddMovie(%s): total=%dms getUser=%dms resolveRating=%dms update=%dms\n", collectionID, totalMs, getUserMs, resolveMs, updMs)
+	if !found {
+		slog.Warn("collection add missed",
+			slog.String("user", userID),
+			slog.String("collection", collectionID),
+			slog.Int("content_id", tmdbID),
+			slog.Int64("mongo_ms", updMs))
+		return nil, domain.NewAppError(domain.ErrNotFound, "Collection not found", 404)
 	}
-
-	stale := clientVersion != nil && *clientVersion != user.CollectionVersion
-	nextVersion := user.CollectionVersion + 1
+	slog.Info("collection add",
+		slog.String("user", userID),
+		slog.String("collection", collectionID),
+		slog.Int("content_id", tmdbID),
+		slog.Int64("rating_ms", resolveMs),
+		slog.Int64("mongo_ms", updMs),
+		slog.Int64("total_ms", time.Since(tStart).Milliseconds()),
+		slog.Int("version", version))
 
 	return &CollectionMutationResult{
 		Message:           "Item added to collection",
-		CollectionVersion: nextVersion,
-		StaleResolved:     stale,
-		Collections:       sanitizeCollections(user.Collections),
+		CollectionVersion: version,
+		CollectionID:      collectionID,
+		Item:              movie,
 	}, nil
 }
 
 func (s *collectionService) RemoveMovie(ctx context.Context, userID, collectionID string, contentID any, clientVersion *int) (*CollectionMutationResult, error) {
 	tStart := time.Now()
-	user, err := s.repo.GetUser(ctx, userID)
-	getUserMs := time.Since(tStart).Milliseconds()
-	if err != nil {
-		return nil, err
+	_ = clientVersion
+	target := normalizeID(contentID)
+	if target == "" {
+		return nil, domain.NewAppError(domain.ErrBadRequest, "Missing content id", 400)
 	}
 
-	idx := findCollectionIndex(user.Collections, collectionID)
-	if idx == -1 {
+	version, found, err := s.repo.PullCollectionItem(ctx, userID, collectionID, target)
+	mongoMs := time.Since(tStart).Milliseconds()
+	if err != nil {
+		slog.Error("collection remove failed",
+			slog.String("user", userID),
+			slog.String("collection", collectionID),
+			slog.String("content_id", target),
+			slog.Int64("mongo_ms", mongoMs),
+			slog.String("error", err.Error()))
+		return nil, err
+	}
+	if !found {
+		slog.Warn("collection remove missed",
+			slog.String("user", userID),
+			slog.String("collection", collectionID),
+			slog.String("content_id", target),
+			slog.Int64("mongo_ms", mongoMs))
 		return nil, domain.NewAppError(domain.ErrNotFound, "Collection not found", 404)
 	}
-
-	targetStr := normalizeID(contentID)
-	var filtered []any
-	for _, m := range user.Collections[idx].Movies {
-		mid := extractMovieID(m)
-		if mid != "" && mid == targetStr {
-			continue // removed!
-		}
-		filtered = append(filtered, m)
-	}
-
-	user.Collections[idx].Movies = filtered
-	user.Collections[idx].MovieCount = len(filtered)
-	user.Collections[idx].UpdatedAt = time.Now()
-
-	tUpd := time.Now()
-	if err := s.repo.UpdateCollections(ctx, userID, user.Collections); err != nil {
-		return nil, err
-	}
-	updMs := time.Since(tUpd).Milliseconds()
-	if totalMs := time.Since(tStart).Milliseconds(); totalMs > 300 {
-		fmt.Printf("[Timing] RemoveMovie(%s): total=%dms getUser=%dms update=%dms\n", collectionID, totalMs, getUserMs, updMs)
-	}
-
-	stale := clientVersion != nil && *clientVersion != user.CollectionVersion
-	nextVersion := user.CollectionVersion + 1
+	slog.Info("collection remove",
+		slog.String("user", userID),
+		slog.String("collection", collectionID),
+		slog.String("content_id", target),
+		slog.Int64("mongo_ms", mongoMs),
+		slog.Int("version", version))
 
 	return &CollectionMutationResult{
 		Message:           "Item removed from collection",
-		CollectionVersion: nextVersion,
-		StaleResolved:     stale,
-		Collections:       sanitizeCollections(user.Collections),
+		CollectionVersion: version,
+		CollectionID:      collectionID,
+		RemovedID:         target,
 	}, nil
 }
 

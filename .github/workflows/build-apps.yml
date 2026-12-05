@@ -2,7 +2,7 @@ name: Build Android and Windows apps
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/client-side-tmdb]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -11,7 +11,9 @@ permissions:
   contents: write
 
 env:
-  VITE_TMDB_PROXY_URL: ${{ vars.VITE_TMDB_PROXY_URL }}
+  VITE_TMDB_PROXY_URL: ${{ vars.VITE_TMDB_PROXY_URL != '' && vars.VITE_TMDB_PROXY_URL || 'https://soulstash-tmdb-proxy.soulstash-onrender.workers.dev' }}
+  VITE_KARTOONS_PROXY_URL: ${{ vars.VITE_KARTOONS_PROXY_URL != '' && vars.VITE_KARTOONS_PROXY_URL || 'https://soulstash-kartoons-proxy.soulstash-onrender.workers.dev' }}
+  VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL != '' && vars.VITE_API_BASE_URL || 'https://soulstash-light-backend.onrender.com' }}
 
 jobs:
   check-version:

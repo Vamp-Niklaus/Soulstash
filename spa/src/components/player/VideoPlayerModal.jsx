@@ -1036,11 +1036,17 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           console.warn('[Soulstash Player] Kartoon stream fetch failed:', err?.message || err);
           return [];
         });
-        const streams = rawStreams.filter((stream) => stream?.url && isDirectMediaUrl(stream.url));
+        const streams = rawStreams.filter((stream) => {
+          const url = String(stream?.url || '');
+          return url.startsWith('http://') || url.startsWith('https://');
+        });
         console.info(`[Soulstash Player] Kartoon streams resolved in ${Math.round(performance.now() - t0)}ms: ${streams.length} usable of ${rawStreams.length}`);
         if (rawStreams.length !== streams.length) {
-          console.warn('[Soulstash Player] Kartoon streams dropped (not recognised as direct media):',
-            rawStreams.filter((s) => !(s?.url && isDirectMediaUrl(s.url))).map((s) => s?.url));
+          console.warn('[Soulstash Player] Kartoon streams dropped (not an http url):',
+            rawStreams.filter((stream) => {
+              const url = String(stream?.url || '');
+              return !url.startsWith('http://') && !url.startsWith('https://');
+            }).map((stream) => stream?.url));
         }
         if (cancelled || !streams.length) return;
 

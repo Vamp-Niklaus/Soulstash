@@ -36,6 +36,16 @@ func (m *mockCollectionRepo) UpdateCollections(ctx context.Context, userID strin
 	return nil
 }
 
+func (m *mockCollectionRepo) PullCollectionItem(ctx context.Context, userID, collectionID, contentID string) (int, bool, error) {
+	m.user.CollectionVersion++
+	return m.user.CollectionVersion, true, nil
+}
+
+func (m *mockCollectionRepo) PushCollectionItem(ctx context.Context, userID, collectionID string, movie map[string]any) (int, bool, error) {
+	m.user.CollectionVersion++
+	return m.user.CollectionVersion, true, nil
+}
+
 func (m *mockCollectionRepo) IncrementVersion(ctx context.Context, userID string) (int, error) {
 	m.user.CollectionVersion++
 	return m.user.CollectionVersion, nil

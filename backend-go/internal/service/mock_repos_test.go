@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -204,6 +205,76 @@ func (m *mockCollectionRepo) UpdateCollections(ctx context.Context, userID strin
 		return nil
 	}
 	return domain.ErrNotFound
+}
+
+func (m *mockCollectionRepo) PullCollectionItem(ctx context.Context, userID, collectionID, contentID string) (int, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.changeItemLocked(collectionID, contentID, nil)
+}
+
+func (m *mockCollectionRepo) PushCollectionItem(ctx context.Context, userID, collectionID string, movie map[string]any) (int, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.changeItemLocked(collectionID, "", movie)
+}
+
+func (m *mockCollectionRepo) changeItemLocked(collectionID, contentID string, movie map[string]any) (int, bool, error) {
+	if m.user == nil {
+		return 0, false, nil
+	}
+	idx := -1
+	for i, collection := range m.user.Collections {
+		if strings.EqualFold(collection.Name, collectionID) || fmt.Sprint(collection.ID) == collectionID {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return 0, false, nil
+	}
+	if movie == nil {
+		kept := make([]any, 0, len(m.user.Collections[idx].Movies))
+		for _, item := range m.user.Collections[idx].Movies {
+			if mockItemID(item) == contentID {
+				continue
+			}
+			kept = append(kept, item)
+		}
+		m.user.Collections[idx].Movies = kept
+	} else {
+		m.user.Collections[idx].Movies = append(m.user.Collections[idx].Movies, movie)
+	}
+	m.user.Collections[idx].MovieCount = len(m.user.Collections[idx].Movies)
+	m.user.CollectionVersion++
+	return m.user.CollectionVersion, true, nil
+}
+
+func mockItemID(item any) string {
+	switch value := item.(type) {
+	case map[string]any:
+		for _, key := range []string{"id", "movieId", "seriesId", "contentId", "tmdbId"} {
+			if value[key] != nil {
+				return strings.TrimSpace(fmt.Sprint(value[key]))
+			}
+		}
+	case bson.M:
+		for _, key := range []string{"id", "movieId", "seriesId", "contentId", "tmdbId"} {
+			if value[key] != nil {
+				return strings.TrimSpace(fmt.Sprint(value[key]))
+			}
+		}
+	case bson.D:
+		for _, elem := range value {
+			switch strings.ToLower(elem.Key) {
+			case "id", "movieid", "seriesid", "contentid", "tmdbid":
+				if elem.Value != nil {
+					return strings.TrimSpace(fmt.Sprint(elem.Value))
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func (m *mockCollectionRepo) IncrementVersion(ctx context.Context, userID string) (int, error) {
