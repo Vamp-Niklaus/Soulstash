@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Soulstash",
-  "version": "4.2.20",
+  "version": "4.2.27",
   "identifier": "app.soul.soulstash.desktop",
   "build": {
     "frontendDist": "../spa/dist",

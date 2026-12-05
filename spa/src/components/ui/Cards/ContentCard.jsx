@@ -50,8 +50,8 @@ export const ContentCard = React.forwardRef(function ContentCard({ item, status 
       <div className="cardImageWrap relative">
         <ProgressiveImg
           path={poster}
-          size="w780"
-          lowSize="w780"
+          size="w342"
+          lowSize="w154"
           alt={title}
           className="cardImg fadeImg"
           loading="lazy"
