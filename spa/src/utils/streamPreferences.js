@@ -496,8 +496,8 @@ export function clearLocalAccountStreamPreferences() {
 
 export async function syncAccountStreamPreferences(force = false) {
   if (!getToken()) return null;
+  if (activePrefsSyncPromise) return activePrefsSyncPromise;
   const now = Date.now();
-  if (!force && activePrefsSyncPromise) return activePrefsSyncPromise;
   if (!force && now - lastPrefsSyncAt < 4000) return null;
 
   activePrefsSyncPromise = (async () => {

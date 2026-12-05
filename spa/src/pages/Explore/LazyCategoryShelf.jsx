@@ -156,7 +156,7 @@ export function LazyCategoryShelf({ genre, limit, preloadedMovies }) {
     <section className="content-section">
       <HomeShelfHeader 
         title={title} 
-        onViewAll={() => navigate(`/genre/${genreId}/${encodeURIComponent(String(title))}`, { state: { initialMovies: visibleMovies } })}
+        onViewAll={() => navigate(`/genre/${genreId}/${encodeURIComponent(String(title))}`, { state: { initialMovies: visibleMovies, nextWindow: fetchedMovies?.pagination?.next_window } })}
       />
       <div className={HOME_GRID_CLASS}>
         {visibleMovies.slice(0, displayLimit).map((item, index) => (

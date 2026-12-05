@@ -69,14 +69,63 @@ function buildApiUrl(path, baseUrl = getApiBaseUrl()) {
   return path;
 }
 
+const inflightGets = new Map();
+
+function getDedupeKey(path, options) {
+  const method = String(options?.method || 'GET').toUpperCase();
+  if (method !== 'GET' || options?.body || options?.signal) return '';
+  if (typeof path !== 'string') return '';
+  const headers = options?.headers || {};
+  const auth = headers.Authorization || headers.authorization || '';
+  return `${auth} ${path}`;
+}
+
+function snapshotResponse(response) {
+  return response.arrayBuffer().then((buf) => ({
+    status: response.status,
+    statusText: response.statusText,
+    headers: new Headers(response.headers),
+    buf
+  }));
+}
+
+function responseFromSnapshot(snap) {
+  return new Response(snap.buf.slice(0), {
+    status: snap.status,
+    statusText: snap.statusText,
+    headers: snap.headers
+  });
+}
+
 /**
  * Fetches an API path with automatic failover to the backup backend if the active
  * backend is unreachable, times out, or returns 502/503/504.
+ * Identical GETs that start together share one response.
  */
 export async function fetchWithFailover(path, options = {}) {
+  const key = getDedupeKey(path, options);
+  if (key) {
+    const existing = inflightGets.get(key);
+    if (existing) {
+      return existing.then(responseFromSnapshot);
+    }
+    const flight = fetchWithFailoverOnce(path, options).then(snapshotResponse);
+    inflightGets.set(key, flight);
+    flight.finally(() => {
+      if (inflightGets.get(key) === flight) inflightGets.delete(key);
+    });
+    return flight.then(responseFromSnapshot);
+  }
+  return fetchWithFailoverOnce(path, options);
+}
+
+async function fetchWithFailoverOnce(path, options = {}) {
   const isRelativeApi = typeof path === 'string' && (path.startsWith('/api/') || path.startsWith('/image/'));
+  const kartoonsPath = typeof path === 'string' && path.includes('/api/kartoons/');
   const startIdx = activeBackendIndex;
-  const maxAttempts = isRelativeApi ? BACKEND_URLS.length : 1;
+  // A Kartoons 401/502 means the catalog token was rejected. The backend itself is up,
+  // so walking the other hosts only multiplies the failure and can pin later calls on a dead host.
+  const maxAttempts = isRelativeApi && !kartoonsPath ? BACKEND_URLS.length : 1;
 
   let lastErr = null;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {

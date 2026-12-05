@@ -1,6 +1,33 @@
 import { useState, useEffect } from 'react';
 import { apiFetch, getToken, getCurrentUsername } from '../api/client.js';
 
+let profileHydration = null;
+
+function hydrateProfile(token) {
+  const now = Date.now();
+  if (
+    profileHydration &&
+    profileHydration.token === token &&
+    (profileHydration.pending || now - profileHydration.at < 120000)
+  ) {
+    return profileHydration.promise;
+  }
+  const entry = { token, at: now, pending: true, promise: null };
+  entry.promise = apiFetch('/api/user/profile')
+    .then((profileResponse) => {
+      entry.pending = false;
+      entry.at = Date.now();
+      return profileResponse;
+    })
+    .catch((error) => {
+      entry.pending = false;
+      entry.at = Date.now() - 100000;
+      throw error;
+    });
+  profileHydration = entry;
+  return entry.promise;
+}
+
 export function useAuthSession() {
   const [session, setSession] = useState(() => {
     const token = getToken();
@@ -40,7 +67,7 @@ export function useAuthSession() {
       // profile here so every layout (including the navbar and admin page) has
       // the same user data without requiring a visit to the profile route.
       if (token && username) {
-        apiFetch('/api/user/profile')
+        hydrateProfile(token)
           .then((profileResponse) => {
             const profile = profileResponse?.user || profileResponse;
             if (disposed || !profile || getToken() !== token || getCurrentUsername() !== username) return;

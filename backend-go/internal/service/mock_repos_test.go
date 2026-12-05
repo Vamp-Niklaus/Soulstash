@@ -213,10 +213,19 @@ func (m *mockCollectionRepo) PullCollectionItem(ctx context.Context, userID, col
 	return m.changeItemLocked(collectionID, contentID, nil)
 }
 
-func (m *mockCollectionRepo) PushCollectionItem(ctx context.Context, userID, collectionID string, movie map[string]any) (int, bool, error) {
+func (m *mockCollectionRepo) PushCollectionItem(ctx context.Context, userID, collectionID string, movie map[string]any, alsoRemoveFrom string) (int, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.changeItemLocked(collectionID, "", movie)
+	version, found, err := m.changeItemLocked(collectionID, "", movie)
+	if err != nil || !found || strings.TrimSpace(alsoRemoveFrom) == "" {
+		return version, found, err
+	}
+	if id := mockItemID(movie); id != "" {
+		if nextVersion, ok, pullErr := m.changeItemLocked(alsoRemoveFrom, id, nil); pullErr == nil && ok {
+			version = nextVersion
+		}
+	}
+	return version, true, nil
 }
 
 func (m *mockCollectionRepo) changeItemLocked(collectionID, contentID string, movie map[string]any) (int, bool, error) {

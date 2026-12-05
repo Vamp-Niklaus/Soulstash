@@ -604,8 +604,8 @@ export function clearLocalAccountWatchData() {
 
 export async function syncAccountWatchProgress(force = false) {
   if (!getToken()) return;
+  if (activeSyncPromise) return activeSyncPromise;
   const now = Date.now();
-  if (!force && activeSyncPromise) return activeSyncPromise;
   if (!force && now - lastSyncTime < 4000) return;
 
   activeSyncPromise = (async () => {

@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useLiveCollections } from './index.js';
 import { apiFetch, getToken } from '../api/client.js';
 import { toast } from '../utils/toast.js';
-import { applyCollectionMutation } from '../utils/collectionsCache.js';
+import { applyCollectionMutation, broadcastCollections, optimisticSetCollectionMembership } from '../utils/collectionsCache.js';
 import { buildCollectionItemPayload } from '../utils/collectionsApi.js';
 import { getCollectionStatus, createEmptyCollectionDraft } from '../utils/formatters.js';
 
@@ -30,19 +30,22 @@ export function useMediaAction(id, type, content) {
 
   const toggleCollectionMutation = useMutation({
     mutationFn: async ({ targetCollection, payload, opposite, oppositeActive }) => {
-      if (oppositeActive) {
-        await apiFetch(`/api/user/collections/${opposite}/remove`, {
+      let removed = null;
+      if (oppositeActive && opposite) {
+        removed = await apiFetch(`/api/user/collections/${encodeURIComponent(opposite)}/remove`, {
           method: 'POST',
           body: JSON.stringify({ id: resolvedId })
         });
       }
-      return apiFetch(`/api/user/collections/${encodeURIComponent(targetCollection)}/add`, {
+      const added = await apiFetch(`/api/user/collections/${encodeURIComponent(targetCollection)}/add`, {
         method: 'POST',
         body: JSON.stringify(payload)
       });
+      return { removed, added };
     },
-    onSuccess: (response) => {
-      syncCollections(response);
+    onSuccess: ({ removed, added }) => {
+      if (removed) syncCollections(removed);
+      if (added) syncCollections(added);
     },
     onError: (error) => {
       toast(error.message, 'error');
@@ -88,8 +91,23 @@ export function useMediaAction(id, type, content) {
 
       setPendingAction(targetCollection);
       
+      const opposite = targetCollection === 'Watched' ? 'Watchlist' : 'Watched';
+      const oppositeActive = targetCollection === 'Watched' ? status.watchlist : status.watched;
+      let snapshot = null;
       try {
+        if (alreadySaved && oppositeActive) {
+          snapshot = optimisticSetCollectionMembership(opposite, payload, false);
+          if (window.CollectionStore?.removeFromCollection) {
+            await window.CollectionStore.removeFromCollection(opposite, payload.movieId, payload.seriesId);
+            queryClient.invalidateQueries({ queryKey: ['collections'] });
+          } else {
+            await removeCollectionMutation.mutateAsync({ targetCollection: opposite, payload });
+          }
+          toast(`Removed from ${opposite}`, 'success');
+          return;
+        }
         if (alreadySaved) {
+          snapshot = optimisticSetCollectionMembership(targetCollection, payload, false);
           if (window.CollectionStore?.removeFromCollection) {
             await window.CollectionStore.removeFromCollection(
               targetCollection,
@@ -101,9 +119,9 @@ export function useMediaAction(id, type, content) {
             await removeCollectionMutation.mutateAsync({ targetCollection, payload });
           }
         } else {
-          const opposite = targetCollection === 'Watched' ? 'Watchlist' : 'Watched';
-          const oppositeActive = targetCollection === 'Watched' ? status.watchlist : status.watched;
-
+          snapshot = optimisticSetCollectionMembership(targetCollection, payload, true, {
+            exclusiveCollections: [opposite]
+          });
           if (window.CollectionStore?.addToCollection) {
             if (oppositeActive && window.CollectionStore?.removeFromCollection) {
               await window.CollectionStore.removeFromCollection(opposite, payload.movieId, payload.seriesId);
@@ -115,6 +133,8 @@ export function useMediaAction(id, type, content) {
           }
         }
         toast(alreadySaved ? `Removed from ${targetCollection}` : `Added to ${targetCollection}`, 'success');
+      } catch {
+        if (snapshot) broadcastCollections(snapshot);
       } finally {
         setPendingAction(null);
       }

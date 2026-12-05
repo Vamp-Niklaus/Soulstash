@@ -1,4 +1,4 @@
-import { apiFetch, fetchWithFailover, getApiBaseUrl } from './client.js';
+import { apiFetch, getApiBaseUrl } from './client.js';
 
 /**
  * Cloudflare Kartoons proxy when VITE_KARTOONS_PROXY_URL is set. Tokens stay on the worker.
@@ -10,20 +10,88 @@ export function kartoonsProxyBase() {
   return `${getApiBaseUrl()}/api/kartoons/proxy`;
 }
 
-export async function kartoonsFetchResponse(path, options = {}) {
-  const relative = String(path || '').replace(/^\/+/, '');
+const kartoonsFailCache = new Map();
+const kartoonsInflight = new Map();
+const KARTOONS_FAIL_TTL_MS = 60 * 1000;
+
+function cachedKartoonsFailure(relative) {
+  const cached = kartoonsFailCache.get(relative);
+  if (!cached || cached.until <= Date.now()) {
+    if (cached) kartoonsFailCache.delete(relative);
+    return null;
+  }
+  return new Response(cached.body || '{"success":false}', {
+    status: cached.status || 502,
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
+function rememberKartoonsFailure(relative, status, body) {
+  kartoonsFailCache.set(relative, {
+    until: Date.now() + KARTOONS_FAIL_TTL_MS,
+    status: status || 502,
+    body: body || '{"success":false}'
+  });
+}
+
+function kartoonsResponse(status, body, contentType) {
+  return new Response(body || '', {
+    status,
+    headers: { 'Content-Type': contentType || 'application/json' }
+  });
+}
+
+async function loadKartoons(relative, options) {
   const configured = String(import.meta.env.VITE_KARTOONS_PROXY_URL || '').trim().replace(/\/+$/, '');
   if (configured) {
     try {
       const response = await fetch(`${configured}/${relative}`, { ...options, mode: 'cors', credentials: 'omit' });
       if (response.ok || (response.status !== 401 && response.status !== 403 && response.status < 500)) {
-        return response;
+        return {
+          status: response.status,
+          body: await response.text(),
+          contentType: response.headers.get('content-type') || 'application/json'
+        };
       }
     } catch {
       // Worker unreachable: use the backend proxy.
     }
   }
-  return fetchWithFailover(`/api/kartoons/proxy/${relative}`, options);
+  // One backend only. A rejected Kartoons token is not a reason to fail over.
+  try {
+    const response = await fetch(`${getApiBaseUrl()}/api/kartoons/proxy/${relative}`, {
+      ...options,
+      mode: 'cors'
+    });
+    const body = await response.text().catch(() => '');
+    if (response.status === 401 || response.status === 403 || response.status >= 500) {
+      rememberKartoonsFailure(relative, response.status, body);
+    }
+    return {
+      status: response.status,
+      body,
+      contentType: response.headers.get('content-type') || 'application/json'
+    };
+  } catch (error) {
+    rememberKartoonsFailure(relative, 502, '');
+    throw error;
+  }
+}
+
+export async function kartoonsFetchResponse(path, options = {}) {
+  const relative = String(path || '').replace(/^\/+/, '');
+  const cached = cachedKartoonsFailure(relative);
+  if (cached) return cached;
+
+  let flight = kartoonsInflight.get(relative);
+  if (!flight) {
+    flight = loadKartoons(relative, options).finally(() => {
+      if (kartoonsInflight.get(relative) === flight) kartoonsInflight.delete(relative);
+    });
+    kartoonsInflight.set(relative, flight);
+  }
+  const result = await flight;
+  return kartoonsResponse(result.status, result.body, result.contentType);
 }
 
 // Cache for Stremio streams (5 min — m3u8 hashes rotate)

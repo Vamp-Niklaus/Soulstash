@@ -214,20 +214,35 @@ export function applyCollectionMutation(response) {
     return current;
   }
 
+  const dropId = response?.removedId != null && response.removedId !== '' ? String(response.removedId) : '';
+  const removedFrom = response?.removedFrom ? String(response.removedFrom) : '';
   const next = current.map((collection) => {
-    if (!sameCollection(collection, collectionId)) return collection;
-    const movies = Array.isArray(collection.movies) ? collection.movies : [];
-    if (response?.removedId != null && response.removedId !== '') {
-      const kept = movies.filter((item) => !sameContent(item, response.removedId));
-      return { ...collection, movies: kept, movieCount: kept.length };
+    let movies = Array.isArray(collection.movies) ? collection.movies : [];
+    let changed = false;
+    if (removedFrom && dropId && sameCollection(collection, removedFrom)) {
+      const kept = movies.filter((item) => !sameContent(item, dropId));
+      if (kept.length !== movies.length) {
+        movies = kept;
+        changed = true;
+      }
     }
-    if (response?.item) {
-      const itemId = response.item.movieId || response.item.seriesId || response.item.id;
-      if (movies.some((item) => sameContent(item, itemId))) return collection;
-      const added = [...movies, response.item];
-      return { ...collection, movies: added, movieCount: added.length };
+    if (collectionId && sameCollection(collection, collectionId)) {
+      if (response?.item) {
+        const itemId = response.item.movieId || response.item.seriesId || response.item.id;
+        if (!movies.some((item) => sameContent(item, itemId))) {
+          movies = [...movies, response.item];
+          changed = true;
+        }
+      } else if (dropId && !removedFrom) {
+        const kept = movies.filter((item) => !sameContent(item, dropId));
+        if (kept.length !== movies.length) {
+          movies = kept;
+          changed = true;
+        }
+      }
     }
-    return collection;
+    if (!changed) return collection;
+    return { ...collection, movies, movieCount: movies.length };
   });
   return broadcastCollections(next, version);
 }

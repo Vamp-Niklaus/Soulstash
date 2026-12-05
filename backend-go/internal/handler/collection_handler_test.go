@@ -41,7 +41,7 @@ func (m *mockCollectionRepo) PullCollectionItem(ctx context.Context, userID, col
 	return m.user.CollectionVersion, true, nil
 }
 
-func (m *mockCollectionRepo) PushCollectionItem(ctx context.Context, userID, collectionID string, movie map[string]any) (int, bool, error) {
+func (m *mockCollectionRepo) PushCollectionItem(ctx context.Context, userID, collectionID string, movie map[string]any, alsoRemoveFrom string) (int, bool, error) {
 	m.user.CollectionVersion++
 	return m.user.CollectionVersion, true, nil
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,7 +25,8 @@ type CollectionRepository interface {
 	// It does not load or return the collection.
 	PullCollectionItem(ctx context.Context, userID, collectionID, contentID string) (version int, found bool, err error)
 	// PushCollectionItem appends one title inside MongoDB and returns the new version.
-	PushCollectionItem(ctx context.Context, userID, collectionID string, movie map[string]any) (version int, found bool, err error)
+	// alsoRemoveFrom, when set, drops that same title from the named collection in the same write.
+	PushCollectionItem(ctx context.Context, userID, collectionID string, movie map[string]any, alsoRemoveFrom string) (version int, found bool, err error)
 	IncrementVersion(ctx context.Context, userID string) (int, error)
 	FollowUser(ctx context.Context, currentUsername, targetUsername string) error
 	UnfollowUser(ctx context.Context, currentUsername, targetUsername string) error
@@ -96,16 +98,16 @@ func (r *mongoCollectionRepo) UpdateCollections(ctx context.Context, userID stri
 }
 
 func (r *mongoCollectionRepo) PullCollectionItem(ctx context.Context, userID, collectionID, contentID string) (int, bool, error) {
-	return r.mutateCollectionItem(ctx, userID, collectionID, contentID, nil)
+	return r.mutateCollectionItem(ctx, userID, collectionID, contentID, nil, "")
 }
 
-func (r *mongoCollectionRepo) PushCollectionItem(ctx context.Context, userID, collectionID string, movie map[string]any) (int, bool, error) {
-	return r.mutateCollectionItem(ctx, userID, collectionID, "", movie)
+func (r *mongoCollectionRepo) PushCollectionItem(ctx context.Context, userID, collectionID string, movie map[string]any, alsoRemoveFrom string) (int, bool, error) {
+	return r.mutateCollectionItem(ctx, userID, collectionID, movieContentID(movie), movie, alsoRemoveFrom)
 }
 
 // mutateCollectionItem updates one collection inside MongoDB. movie == nil removes contentID.
 // The user document stays in the database; only the new version number comes back.
-func (r *mongoCollectionRepo) mutateCollectionItem(ctx context.Context, userID, collectionID, contentID string, movie map[string]any) (int, bool, error) {
+func (r *mongoCollectionRepo) mutateCollectionItem(ctx context.Context, userID, collectionID, contentID string, movie map[string]any, alsoRemoveFrom string) (int, bool, error) {
 	coll := r.db.Collection(mongodb.CollectionUsers)
 	filter := userFilter(userID)
 	id := strings.TrimSpace(collectionID)
@@ -144,19 +146,43 @@ func (r *mongoCollectionRepo) mutateCollectionItem(ctx context.Context, userID, 
 		bson.M{"$eq": bson.A{bson.M{"$toLower": bson.M{"$ifNull": bson.A{"$$c.name", ""}}}, strings.ToLower(id)}},
 		bson.M{"$eq": bson.A{bson.M{"$toString": bson.M{"$ifNull": bson.A{"$$c._id", ""}}}, id}},
 	}}
+	targetUpdate := bson.M{"$mergeObjects": bson.A{
+		"$$c",
+		bson.M{"movies": moviesExpr, "movieCount": countExpr, "updatedAt": now},
+	}}
+	var inExpr any = bson.M{"$cond": bson.A{isTarget, targetUpdate, "$$c"}}
+	oppositeName := strings.ToLower(strings.TrimSpace(alsoRemoveFrom))
+	if movie != nil && oppositeName != "" && strings.TrimSpace(contentID) != "" && oppositeName != strings.ToLower(id) {
+		isOpposite := bson.M{"$eq": bson.A{
+			bson.M{"$toLower": bson.M{"$ifNull": bson.A{"$$c.name", ""}}},
+			oppositeName,
+		}}
+		kept := bson.M{
+			"$filter": bson.M{
+				"input": bson.M{"$ifNull": bson.A{"$$c.movies", bson.A{}}},
+				"as":    "m",
+				"cond":  bson.M{"$not": bson.A{movieIDMatchExpr(strings.TrimSpace(contentID))}},
+			},
+		}
+		inExpr = bson.M{"$cond": bson.A{
+			isTarget,
+			targetUpdate,
+			bson.M{"$cond": bson.A{
+				isOpposite,
+				bson.M{"$mergeObjects": bson.A{
+					"$$c",
+					bson.M{"movies": kept, "movieCount": bson.M{"$size": kept}, "updatedAt": now},
+				}},
+				"$$c",
+			}},
+		}}
+	}
 	pipeline := mongo.Pipeline{
 		bson.D{{Key: "$set", Value: bson.M{
 			"collections": bson.M{"$map": bson.M{
 				"input": bson.M{"$ifNull": bson.A{"$collections", bson.A{}}},
 				"as":    "c",
-				"in": bson.M{"$cond": bson.A{
-					isTarget,
-					bson.M{"$mergeObjects": bson.A{
-						"$$c",
-						bson.M{"movies": moviesExpr, "movieCount": countExpr, "updatedAt": now},
-					}},
-					"$$c",
-				}},
+				"in":    inExpr,
 			}},
 			"collectionVersion": bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$collectionVersion", 0}}, 1}},
 			"updatedAt":         now,
@@ -175,6 +201,47 @@ func (r *mongoCollectionRepo) mutateCollectionItem(ctx context.Context, userID, 
 		return 0, false, err
 	}
 	return updated.CollectionVersion, true, nil
+}
+
+func movieContentID(movie map[string]any) string {
+	if movie == nil {
+		return ""
+	}
+	for _, key := range []string{"movieId", "seriesId", "id", "tmdbId", "tmdbID", "contentId", "mediaId"} {
+		raw, ok := movie[key]
+		if !ok || raw == nil {
+			continue
+		}
+		switch n := raw.(type) {
+		case int:
+			if n != 0 {
+				return strconv.Itoa(n)
+			}
+		case int32:
+			if n != 0 {
+				return strconv.FormatInt(int64(n), 10)
+			}
+		case int64:
+			if n != 0 {
+				return strconv.FormatInt(n, 10)
+			}
+		case float64:
+			if n != 0 {
+				return strconv.FormatInt(int64(n), 10)
+			}
+		case string:
+			s := strings.TrimSpace(n)
+			if s != "" && s != "0" {
+				return s
+			}
+		default:
+			s := strings.TrimSpace(fmt.Sprint(raw))
+			if s != "" && s != "0" && s != "<nil>" {
+				return s
+			}
+		}
+	}
+	return ""
 }
 
 func movieIDMatchExpr(contentID string) bson.M {

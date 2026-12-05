@@ -127,6 +127,23 @@ function uniquePopularItems(items) {
   return unique.sort((a, b) => num(b.popularity) - num(a.popularity));
 }
 
+function uniqueBollywoodItems(items) {
+  const seenId = new Set();
+  const seenTitle = new Set();
+  const unique = [];
+  for (const item of items) {
+    const idKey = `${item.media_type}:${item.id}`;
+    const title = String(item.title || item.name || '').trim().toLowerCase();
+    const year = String(item.release_date || item.first_air_date || '').slice(0, 4);
+    const titleKey = title ? `${title}:${year}` : '';
+    if (seenId.has(idKey) || (titleKey && seenTitle.has(titleKey))) continue;
+    seenId.add(idKey);
+    if (titleKey) seenTitle.add(titleKey);
+    unique.push(item);
+  }
+  return unique.sort((a, b) => num(b.popularity) - num(a.popularity));
+}
+
 /** Fetches movie + TV pages in parallel and groups them by page. */
 async function fetchMovieTvPages(pages, movie, tv, signal) {
   const responses = await Promise.all(
@@ -303,11 +320,13 @@ async function discoverBollywood(query, { adminMode, signal }) {
     }
     return fetchMovieTvPages(pages, movie, tv, signal);
   };
-  const tidy = (list) => withoutAnimeItems(uniquePopularItems(list));
+  const tidy = (list) => withoutAnimeItems(uniqueBollywoodItems(list));
 
   let items = [];
   let lastTmdbPage = 0;
   let tmdbMaxPages = 500;
+  let historyEnd = false;
+  let nextWindow = 0;
 
   if (adminMode === 2) {
     let currentPage = clientTmdbPage || (page - 1) * 10 + 1;
@@ -324,30 +343,29 @@ async function discoverBollywood(query, { adminMode, signal }) {
       if (newItems.length) items = tidy([...items, ...newItems]);
     }
   } else {
-    let currentWindow = Math.floor((page - 1) / 3);
-    let windowPages = [1, 2, 3, 4];
-    if (clientTmdbPage > 0) {
-      windowPages = [clientTmdbPage, clientTmdbPage + 1, clientTmdbPage + 2, clientTmdbPage + 3];
-      currentWindow = Math.floor((clientTmdbPage - 1) / 4);
+    const requestedWindow = query.has('window') ? positiveInt(query.get('window'), 0) : Math.max(0, page - 1);
+    let scanned = requestedWindow;
+    let emptyRun = 0;
+    const windowPages = [1, 2, 3, 4];
+    while (items.length < targetCount && scanned < 60 && emptyRun < 6) {
+      const batch = await fetchBatch(windowPages, true, scanned);
+      tmdbMaxPages = Math.max(tmdbMaxPages, batch.maxPages || 0);
+      scanned += 1;
+      const found = tidy(itemsFromPages(batch.moviePages, batch.tvPages, windowPages, adminMode, true));
+      if (!found.length) {
+        emptyRun += 1;
+        continue;
+      }
+      emptyRun = 0;
+      items = tidy([...items, ...found]);
     }
-    const first = await fetchBatch(windowPages, true, currentWindow);
-    tmdbMaxPages = first.maxPages;
-    lastTmdbPage = windowPages[windowPages.length - 1];
-    items = tidy(itemsFromPages(first.moviePages, first.tvPages, windowPages, adminMode, true));
-
-    if (items.length < targetCount) {
-      const nextPages = [1, 2, 3, 4].map((offset) => lastTmdbPage + offset);
-      const next = await fetchBatch(nextPages, true, currentWindow + 1);
-      lastTmdbPage = nextPages[nextPages.length - 1];
-      items = tidy([...items, ...itemsFromPages(next.moviePages, next.tvPages, nextPages, adminMode, true)]);
-    }
+    lastTmdbPage = scanned;
+    nextWindow = scanned;
+    historyEnd = scanned >= 60 || emptyRun >= 6;
   }
 
   items = items.slice(0, targetCount);
-  const pages = Math.max(500, page + 20);
-  // Each request walks one 4-month window. TMDB's total_pages is only the size of that
-  // window, so a small total_pages must not stop the next older window.
-  const windowIndex = clientTmdbPage > 0 ? Math.floor((clientTmdbPage - 1) / 4) : Math.floor((page - 1) / 3);
+  const pages = historyEnd ? page : Math.max(500, page + 20);
   return {
     movies: items,
     results: items,
@@ -357,7 +375,9 @@ async function discoverBollywood(query, { adminMode, signal }) {
       total: pages * limit,
       pages,
       next_tmdb_page: lastTmdbPage + 1,
-      has_more: items.length > 0 && windowIndex < 40
+      next_window: nextWindow,
+      history_end: historyEnd,
+      has_more: adminMode === 2 ? items.length > 0 && lastTmdbPage < tmdbMaxPages : !historyEnd
     }
   };
 }

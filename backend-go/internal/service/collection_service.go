@@ -33,6 +33,7 @@ type CollectionMutationResult struct {
 	Collections       []domain.UserCollection `json:"collections,omitempty"`
 	CollectionID      string                  `json:"collectionId,omitempty"`
 	RemovedID         string                  `json:"removedId,omitempty"`
+	RemovedFrom       string                  `json:"removedFrom,omitempty"`
 	Item              any                     `json:"item,omitempty"`
 	Extra             map[string]any          `json:"extra,omitempty"`
 }
@@ -294,8 +295,25 @@ func (s *collectionService) AddMovie(ctx context.Context, userID, collectionID s
 
 	movie["addedAt"] = time.Now()
 
+	opposite := exclusiveOpposite(collectionID)
+	removedID := ""
+	if opposite != "" {
+		if tmdbID > 0 {
+			removedID = strconv.Itoa(tmdbID)
+		} else if id, _ := movie["id"].(string); strings.TrimSpace(id) != "" {
+			removedID = strings.TrimSpace(id)
+		} else if id, _ := movie["movieId"].(string); strings.TrimSpace(id) != "" {
+			removedID = strings.TrimSpace(id)
+		} else if id, _ := movie["seriesId"].(string); strings.TrimSpace(id) != "" {
+			removedID = strings.TrimSpace(id)
+		}
+		if removedID == "" {
+			opposite = ""
+		}
+	}
+
 	tUpd := time.Now()
-	version, found, err := s.repo.PushCollectionItem(ctx, userID, collectionID, movie)
+	version, found, err := s.repo.PushCollectionItem(ctx, userID, collectionID, movie, opposite)
 	updMs := time.Since(tUpd).Milliseconds()
 	if err != nil {
 		slog.Error("collection add failed",
@@ -324,12 +342,28 @@ func (s *collectionService) AddMovie(ctx context.Context, userID, collectionID s
 		slog.Int64("total_ms", time.Since(tStart).Milliseconds()),
 		slog.Int("version", version))
 
-	return &CollectionMutationResult{
+	result := &CollectionMutationResult{
 		Message:           "Item added to collection",
 		CollectionVersion: version,
 		CollectionID:      collectionID,
 		Item:              movie,
-	}, nil
+	}
+	if opposite != "" {
+		result.RemovedFrom = opposite
+		result.RemovedID = removedID
+	}
+	return result, nil
+}
+
+func exclusiveOpposite(collectionID string) string {
+	switch strings.ToLower(strings.TrimSpace(collectionID)) {
+	case strings.ToLower(DefaultCollectionWatched):
+		return DefaultCollectionWatchlist
+	case strings.ToLower(DefaultCollectionWatchlist):
+		return DefaultCollectionWatched
+	default:
+		return ""
+	}
 }
 
 func (s *collectionService) RemoveMovie(ctx context.Context, userID, collectionID string, contentID any, clientVersion *int) (*CollectionMutationResult, error) {

@@ -64,11 +64,19 @@ export function GenrePage() {
       // Seed first page directly from router state, Home page cache, or shelf cache if available
       const stateList = location.state?.initialMovies;
       if (Array.isArray(stateList) && stateList.length > 0) {
+        const nextWindow = Number(location.state?.nextWindow);
         return {
           pages: [{
             movies: stateList,
             results: stateList,
-            pagination: { page: 1, limit: stateList.length, total: 500, pages: 50, next_tmdb_page: 4, has_more: true }
+            pagination: {
+              page: 1,
+              limit: stateList.length,
+              total: 500,
+              pages: 500,
+              next_window: Number.isFinite(nextWindow) && nextWindow >= 0 ? nextWindow : 1,
+              has_more: true
+            }
           }],
           pageParams: [{ page: 1, tmdb_page: 1 }]
         };
@@ -84,7 +92,13 @@ export function GenrePage() {
             pages: [{
               movies: rawList,
               results: rawList,
-              pagination: shelfData.pagination || { page: 1, limit: rawList.length, total: 500, pages: 50, next_tmdb_page: 4, has_more: true }
+              pagination: {
+              ...(shelfData.pagination || {}),
+              page: 1,
+              pages: 500,
+              next_window: shelfData.pagination?.next_window ?? 1,
+              has_more: shelfData.pagination?.history_end ? false : true
+            }
             }],
             pageParams: [{ page: 1, tmdb_page: 1 }]
           };
@@ -180,6 +194,12 @@ export function GenrePage() {
           pagination: { page: pageNum, pages: Math.max(sJson?.pagination?.totalPages || 1, mJson?.pagination?.totalPages || 1, 50) }
         };
       }
+      if (gLower === 'bollywood' && adminMode !== 2) {
+        const windowIndex = typeof pageParam === 'object' && pageParam.window != null
+          ? pageParam.window
+          : Math.max(0, (Number(pageNum) || 1) - 1);
+        return apiFetch(`/api/movies?genre=bollywood&limit=24&page=${pageNum}&window=${windowIndex}`);
+      }
       const tmdbQuery = tmdbPage ? `&tmdb_page=${tmdbPage}` : '';
       return apiFetch(`/api/movies?genre=${genreId}&limit=20&page=${pageNum}${tmdbQuery}`);
     },
@@ -191,12 +211,20 @@ export function GenrePage() {
 
       const hasMoreBackend = lastPage?.pagination?.has_more;
       const isBollywood = String(genreId).toLowerCase() === 'bollywood';
-      if (hasMoreBackend === false && !isBollywood) {
-        return undefined;
-      }
-      if (isBollywood) {
+      if (isBollywood && adminMode !== 2) {
+        if (lastPage?.pagination?.history_end) return undefined;
         const pageList = lastPage?.results || lastPage?.movies || [];
-        if (currentPageNum > 1 && Array.isArray(pageList) && pageList.length === 0) return undefined;
+        if (currentPageNum > 1 && hasMoreBackend === false && (!Array.isArray(pageList) || pageList.length === 0)) {
+          return undefined;
+        }
+        const nextWindow = Number(lastPage?.pagination?.next_window);
+        return {
+          page: currentPageNum + 1,
+          window: Number.isFinite(nextWindow) && nextWindow >= 0 ? nextWindow : currentPageNum
+        };
+      }
+      if (hasMoreBackend === false) {
+        return undefined;
       }
       const nextTmdbPage = lastPage?.pagination?.next_tmdb_page;
       if (nextTmdbPage && nextTmdbPage >= 500) {
@@ -233,8 +261,12 @@ export function GenrePage() {
         const itemId = item.id || item.slug || item.movieId || item.seriesId;
         const mediaType = ['Series', 'tv', 'series'].includes(String(item?.media_type || '')) || item?.first_air_date ? 'series' : 'movie';
         const itemKey = `${mediaType}:${itemId}`;
-        if (itemId && !seen.has(itemKey)) {
+        const title = String(item.title || item.name || '').trim().toLowerCase();
+        const year = String(item.release_date || item.first_air_date || '').slice(0, 4);
+        const titleKey = title ? `title:${title}:${year}` : '';
+        if (itemId && !seen.has(itemKey) && !(titleKey && seen.has(titleKey))) {
           seen.add(itemKey);
+          if (titleKey) seen.add(titleKey);
           deduped.push(item);
         }
       }
