@@ -398,16 +398,6 @@ export function UserCollectionDetailPage() {
     };
   }, [inLayout, singleCollectionBg, collection?.name]);
 
-  useEffect(() => {
-    console.log('[Soulstash][React] UserCollectionDetailPage mounted', {
-      route: window.location.pathname,
-      username,
-      collectionName: decodedCollectionName,
-      resolvedCollection: collection?.name || null,
-      loading
-    });
-  }, [username, decodedCollectionName, collection?.name, loading]);
-
   const movies = useMemo(() => filteredCollectionMovies(collection, filters, watchedIds), [collection, filters, watchedIds]);
 
   async function handleAddToCollection(item, mediaType) {

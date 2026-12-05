@@ -676,13 +676,28 @@ async function filterDetailRelatedContent(detail, isMovie, { adminMode, signal }
 export async function getMovieDetail(id, ctx) {
   let data;
   try {
-    data = await tmdbGet(`/3/movie/${id}`, { append_to_response: 'videos,images', include_image_language: 'en,null' }, { signal: ctx.signal });
+    data = await tmdbGet(`/3/movie/${id}`, { append_to_response: 'videos,images,release_dates', include_image_language: 'en,null' }, { signal: ctx.signal });
   } catch (error) {
     rethrowIfAborted(error, ctx.signal);
     throw contentError('Movie not found', 404);
   }
+  const certification = movieCertification(data);
+  if (certification) data.age_rating = certification;
+  delete data.release_dates;
   await filterDetailRelatedContent(data, true, ctx);
   return data;
+}
+
+/** Age certificate from TMDB release dates, e.g. "R" or "UA". Empty when TMDB has none. */
+function movieCertification(detail) {
+  const groups = Array.isArray(detail?.release_dates?.results) ? detail.release_dates.results : [];
+  const forCountry = (country) => {
+    const group = groups.find((entry) => entry?.iso_3166_1 === country);
+    const dates = Array.isArray(group?.release_dates) ? group.release_dates : [];
+    const rated = dates.find((entry) => str(entry?.certification).trim());
+    return rated ? str(rated.certification).trim() : '';
+  };
+  return forCountry('US') || forCountry('IN') || forCountry('GB');
 }
 
 export async function getSeriesDetail(id, ctx) {

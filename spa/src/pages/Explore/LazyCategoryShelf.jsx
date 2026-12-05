@@ -5,6 +5,7 @@ import { apiFetch } from '../../api/client.js';
 import { kartoonsFetchResponse } from '../../api/kartoons.js';
 import { HOME_GRID_CLASS } from '../../utils/constants.js';
 import { ContentCard } from '../../components/ui/Cards/ContentCard.jsx';
+import { ContentCardSkeleton } from '../../components/ui/Skeletons/ContentCardSkeleton.jsx';
 import { HomeShelfHeader } from './HomeShelfHeader.jsx';
 import { preloadImages } from '../../utils/preload.js';
 import { useAuthSession } from '../../hooks/index.js';
@@ -147,10 +148,24 @@ export function LazyCategoryShelf({ genre, limit, preloadedMovies }) {
 
   const loading = (!preloadedMovies || preloadedMovies.length === 0) && isLoading;
 
-  if (loading || !visibleMovies.length) return null;
-
   const isBollywood = String(genreId).toLowerCase() === 'bollywood';
   const title = isBollywood ? 'Latest in India' : (genre.name || genre);
+
+  // Hold the shelf's place while it loads so the rows below do not jump when it arrives.
+  if (loading) {
+    return (
+      <section className="content-section" aria-busy="true">
+        <HomeShelfHeader title={title} />
+        <div className={HOME_GRID_CLASS}>
+          {Array.from({ length: displayLimit }).map((_, index) => (
+            <ContentCardSkeleton key={index} />
+          ))}
+        </div>
+      </section>
+    );
+  }
+
+  if (!visibleMovies.length) return null;
 
   return (
     <section className="content-section">

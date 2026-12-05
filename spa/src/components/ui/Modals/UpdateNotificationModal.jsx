@@ -8,7 +8,8 @@ import { toast } from '../../../utils/toast.js';
 const STORAGE_KEY = 'soulstash_update_notification';
 const REPO = 'Vamp-Niklaus/Soulstash';
 
-const ApkUpdater = registerPlugin('ApkUpdater');
+// Native Android plugin (ApkUpdaterPlugin.java). Registered once here; other modules import it.
+export const ApkUpdater = registerPlugin('ApkUpdater');
 
 export function compareVersions(left, right) {
   const parse = (v) => (String(v || '').match(/\d+(?:\.\d+)*/)?.[0] || '').split('.').map((n) => Number(n) || 0);

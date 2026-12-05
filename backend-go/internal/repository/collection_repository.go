@@ -111,11 +111,16 @@ func (r *mongoCollectionRepo) mutateCollectionItem(ctx context.Context, userID, 
 	coll := r.db.Collection(mongodb.CollectionUsers)
 	filter := userFilter(userID)
 	id := strings.TrimSpace(collectionID)
-	filter["$or"] = []bson.M{
+	collectionMatch := []bson.M{
 		{"collections.name": id},
 		{"collections._id": id},
 		{"collections.name": bson.M{"$regex": "^" + regexp.QuoteMeta(id) + "$", "$options": "i"}},
 	}
+	// Collections created by the older backend keep an ObjectID _id, and the client sends its hex form.
+	if objID, err := bson.ObjectIDFromHex(id); err == nil {
+		collectionMatch = append(collectionMatch, bson.M{"collections._id": objID})
+	}
+	filter["$or"] = collectionMatch
 
 	now := time.Now()
 	var moviesExpr any
@@ -133,7 +138,8 @@ func (r *mongoCollectionRepo) mutateCollectionItem(ctx context.Context, userID, 
 	} else {
 		moviesExpr = bson.M{"$concatArrays": bson.A{
 			bson.M{"$ifNull": bson.A{"$$c.movies", bson.A{}}},
-			bson.A{movie},
+			// $literal keeps a title such as "$9.99" from being read as a field path.
+			bson.A{bson.M{"$literal": movie}},
 		}}
 		countExpr = bson.M{"$add": bson.A{
 			bson.M{"$size": bson.M{"$ifNull": bson.A{"$$c.movies", bson.A{}}}},

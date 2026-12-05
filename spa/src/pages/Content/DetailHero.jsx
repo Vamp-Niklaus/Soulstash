@@ -320,6 +320,19 @@ export function DetailHero({
   );
 }
 
+/**
+ * Last stat tile: seasons for a series, the age certificate for a movie, and the
+ * release status when the movie has no certificate (so "Released" is never shown as a rating).
+ */
+function lastStat(content, type, ageRatingLabel) {
+  if (type === 'series') {
+    return { label: 'Seasons', value: String(content.number_of_seasons || 'N/A') };
+  }
+  const rating = String(ageRatingLabel || '').trim();
+  if (rating && rating !== 'N/A') return { label: 'Age Rating', value: rating };
+  return { label: 'Status', value: content.status || 'N/A' };
+}
+
 // ---------------------------------------------------------------------------
 // Mobile / tablet layout
 // ---------------------------------------------------------------------------
@@ -361,10 +374,7 @@ function MobileLayout({
           <div className="mt-3 grid grid-rows-[auto_1fr] gap-2">
             <div className="grid grid-cols-2 gap-2">
               <DetailStat label="Country" value={countryLabel} />
-              <DetailStat
-                label={type === 'series' ? 'Seasons' : 'Age Rating'}
-                value={type === 'series' ? String(content.number_of_seasons || 'N/A') : ageRatingLabel}
-              />
+              <DetailStat {...lastStat(content, type, ageRatingLabel)} />
             </div>
             <div className="self-end">{directorStat}</div>
           </div>
@@ -440,10 +450,7 @@ function DesktopLayout({
             {directorStat}
             <DetailStat label="Country" value={countryLabel} />
             <DetailStat label="Language" value={languageName} />
-            <DetailStat
-              label={type === 'series' ? 'Seasons' : 'Age Rating'}
-              value={type === 'series' ? String(content.number_of_seasons || 'N/A') : (content.age_rating || content.status || 'N/A')}
-            />
+            <DetailStat {...lastStat(content, type, ageRatingLabel)} />
           </div>
         </div>
 

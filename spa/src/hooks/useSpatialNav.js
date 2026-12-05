@@ -142,12 +142,6 @@ if (typeof window !== 'undefined') {
   ['mousedown', 'touchstart', 'pointermove'].forEach(ev =>
     window.addEventListener(ev, hideRingImmediately, { passive: true, capture: true })
   );
-  document.addEventListener('focusin', e => console.info('[focusin]', e.target.tagName, e.target.getAttribute?.('aria-label') || e.target.className || ''), true);
-  window.addEventListener('blur', () => console.info('[window blur] activeElement =', document.activeElement?.tagName));
-  document.addEventListener('fullscreenchange', () =>
-    console.info('[fs]', performance.now() | 0, document.fullscreenElement?.tagName || 'exited'));
-  document.addEventListener('keydown', e =>
-    console.info('[key]', performance.now() | 0, e.key), true);
 }
 
 export function focusNavbar() {

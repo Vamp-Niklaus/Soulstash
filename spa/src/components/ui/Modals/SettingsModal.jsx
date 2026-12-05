@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 import { check as checkTauriUpdate } from '@tauri-apps/plugin-updater';
 import { AppLauncher } from '@capacitor/app-launcher';
@@ -10,8 +10,7 @@ import { toast } from '../../../utils/toast.js';
 import { useAuthSession } from '../../../hooks/useAuthSession.js';
 import { clearAuthSession } from '../../../api/client.js';
 
-// Native Android plugin (ApkUpdaterPlugin.java): downloads the APK and opens the installer.
-const ApkUpdater = registerPlugin('ApkUpdater');
+import { ApkUpdater } from './UpdateNotificationModal.jsx';
 
 function compareVersions(left, right) {
   const parse = (value) => (String(value || '').match(/\d+(?:\.\d+)*/)?.[0] || '').split('.').map((part) => Number(part) || 0);

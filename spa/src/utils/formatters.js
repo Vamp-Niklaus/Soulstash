@@ -194,8 +194,7 @@ export function getDirectorLabel(content, crew = [], type = 'movie') {
 
   // Search crew array
   const crewList = (crew?.length ? crew : content?.crew) || [];
-  const directors = crewList
-    .filter((p) => p?.job === 'Director' || p?.known_for_department === 'Directing')
+  const directors = directorsFromCrew(crewList)
     .map((p) => p?.name)
     .filter(Boolean);
 
@@ -220,7 +219,20 @@ export function getDirectorPeople(content, crew = [], type = 'movie') {
   if (type === 'series') return getUnique(content?.created_by);
 
   const crewList = (crew?.length ? crew : content?.crew) || [];
-  return getUnique(crewList.filter((p) => p?.job === 'Director' || p?.known_for_department === 'Directing'));
+  return getUnique(directorsFromCrew(crewList));
+}
+
+/**
+ * The people credited as Director on this title. `known_for_department` describes the
+ * person's career, so it also matches assistant directors and script supervisors; it is
+ * only used when the credits carry no job at all.
+ */
+function directorsFromCrew(crewList) {
+  const list = Array.isArray(crewList) ? crewList : [];
+  const directors = list.filter((p) => p?.job === 'Director');
+  if (directors.length) return directors;
+  if (list.some((p) => p?.job)) return [];
+  return list.filter((p) => p?.known_for_department === 'Directing');
 }
 
 /**
