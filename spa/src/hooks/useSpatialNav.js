@@ -4,6 +4,7 @@ import { App as CapApp } from '@capacitor/app';
 import { moveFocus, getOpenModal, getPreferredModalFocus, getPlayerModal, tryClose, focusFirstPlayerControl, restorePlayerStreamFocus } from '../utils/tvNavMappings.js';
 import { getFocusableIn, isVisible, applyFocus, FOCUSED, FOCUSABLE_SEL, getFocusable, lastFocused, setLastFocused } from '../utils/spatialCore.js';
 import { handleDirectOverlayKey } from '../components/player/directOverlayNav.js';
+import { saveVolumePref } from '../components/player/playerPrefs.js';
 
 const ACTIVATE  = new Set(['Enter', ' ']);
 const NAV       = new Set(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight']);
@@ -279,6 +280,7 @@ function handleKeyDown(e) {
         const next = Math.max(0, Math.min(1, (active.volume ?? 1) + (key === 'ArrowUp' ? 0.1 : -0.1)));
         active.volume = next;
         active.muted = next === 0;
+        saveVolumePref(active);
         window.dispatchEvent(new CustomEvent('soulstash:player-volume-changed'));
         return;
       }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { handleDirectOverlayKey, seekVideo, changeVideoVolume } from './directOverlayNav.js';
 import { getMediaDuration, seekTo } from './hlsSession.js';
+import { applyPlayerPrefs, saveRatePref, saveVolumePref } from './playerPrefs.js';
 import { Capacitor } from '@capacitor/core';
 
 const isNative = Capacitor.isNativePlatform();
@@ -63,6 +64,36 @@ function togglePlayEl(el) {
   else el.pause();
 }
 
+// Double-tap timing on touch screens: two taps this close together count as a double-tap,
+// and once a seek streak has started each further tap within the streak window seeks again.
+const DOUBLE_TAP_MS = 300;
+const TAP_STREAK_MS = 600;
+const TAP_SEEK_SECONDS = 10;
+
+const canPictureInPicture = !isNative && typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled);
+
+/**
+ * Letter and number shortcuts for the direct player (F for fullscreen is handled by the player modal).
+ * K play/pause, J / L seek 10 seconds, M mute, 0-9 jump to that tenth of the video.
+ * Returns true when the key was used.
+ */
+function runShortcut(e, video, hls) {
+  if (!video || e.altKey || e.ctrlKey || e.metaKey) return false;
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (key === 'k') togglePlayEl(video);
+  else if (key === 'j') seekVideo(video, -TAP_SEEK_SECONDS);
+  else if (key === 'l') seekVideo(video, TAP_SEEK_SECONDS);
+  else if (key === 'm') {
+    video.muted = !video.muted;
+    saveVolumePref(video);
+  } else if (key >= '0' && key <= '9' && key.length === 1) {
+    const duration = getMediaDuration(video, hls);
+    if (!Number.isFinite(duration) || duration <= 0) return false;
+    seekTo(video, (duration * Number(key)) / 10, hls);
+  } else return false;
+  return true;
+}
+
 function bufferedEndAt(el) {
   try {
     const b = el.buffered;
@@ -87,6 +118,11 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   const [aspectIndex, setAspectIndex] = useState(0);
   const [autoNext, setAutoNext] = useState(readAutoNext);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [inPip, setInPip] = useState(false);
+  // { side: 'back' | 'forward', total: seconds, id } while the double-tap seek badge is shown.
+  const [seekFlash, setSeekFlash] = useState(null);
+  const pointerTypeRef = useRef('mouse');
+  const tapRef = useRef({ at: 0, side: '', streak: false, total: 0, playTimer: 0, flashTimer: 0 });
   const overlayRef = useRef(null);
   const autoNextRef = useRef(autoNext);
   const onNextRef = useRef(onNextEpisode);
@@ -157,10 +193,29 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         loop: el.loop
       };
     });
+    applyPlayerPrefs(el);
     EVENTS.forEach((ev) => el.addEventListener(ev, sync));
     sync();
     return () => EVENTS.forEach((ev) => el.removeEventListener(ev, sync));
   }, [videoRef, hlsRef]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !canPictureInPicture) return undefined;
+    const onEnter = () => setInPip(true);
+    const onLeave = () => setInPip(false);
+    el.addEventListener('enterpictureinpicture', onEnter);
+    el.addEventListener('leavepictureinpicture', onLeave);
+    return () => {
+      el.removeEventListener('enterpictureinpicture', onEnter);
+      el.removeEventListener('leavepictureinpicture', onLeave);
+    };
+  }, [videoRef]);
+
+  useEffect(() => () => {
+    window.clearTimeout(tapRef.current.playTimer);
+    window.clearTimeout(tapRef.current.flashTimer);
+  }, []);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -185,7 +240,8 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         case 'ArrowDown': changeVideoVolume(el, -0.1); break;
         case 'Enter':
         case ' ': togglePlayEl(el); break;
-        default: return;
+        default:
+          if (!runShortcut(e, el, hlsRef?.current)) return;
       }
       e.preventDefault();
       e.stopPropagation();
@@ -193,7 +249,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     };
     el.addEventListener('keydown', onKey);
     return () => el.removeEventListener('keydown', onKey);
-  }, [videoRef, isTv]);
+  }, [videoRef, hlsRef, isTv]);
 
   useEffect(() => {
     if (!isTv) return undefined;
@@ -259,13 +315,76 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     draggingSeekRef.current = false;
     commitSeek();
   };
-  const toggleMute = () => { const v = el(); if (v) v.muted = !v.muted; };
+  const toggleMute = () => {
+    const v = el();
+    if (!v) return;
+    v.muted = !v.muted;
+    saveVolumePref(v);
+  };
   const setVolume = (value) => {
     const v = el();
     if (!v) return;
     const next = Number(value);
     v.volume = next;
     v.muted = next === 0;
+    saveVolumePref(v);
+  };
+  const togglePip = () => {
+    const v = el();
+    if (!v) return;
+    const done = document.pictureInPictureElement === v
+      ? document.exitPictureInPicture()
+      : v.requestPictureInPicture();
+    // Rejected when the stream has not loaded yet or the browser refuses; the button simply does nothing.
+    Promise.resolve(done).catch(() => {});
+  };
+
+  const tapSeek = (side) => {
+    const tap = tapRef.current;
+    tap.total += TAP_SEEK_SECONDS;
+    skip(side === 'forward' ? TAP_SEEK_SECONDS : -TAP_SEEK_SECONDS);
+    setSeekFlash({ side, total: tap.total, id: tap.at });
+    window.clearTimeout(tap.flashTimer);
+    tap.flashTimer = window.setTimeout(() => setSeekFlash(null), 700);
+  };
+
+  // Click or tap on the empty video area (not on a control).
+  // Mouse: one click plays or pauses; a double-click also toggles fullscreen (see onDoubleClick).
+  // Touch: one tap plays or pauses after a short wait, a double-tap on the left or right side
+  // seeks 10 seconds (further taps keep seeking), and a double-tap in the middle toggles fullscreen.
+  const onBackgroundClick = (e) => {
+    if (e.target !== e.currentTarget) return;
+    if (menu) { setMenu(null); return; }
+    if (pointerTypeRef.current !== 'touch') { togglePlay(); return; }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+    const side = x < 0.35 ? 'back' : x > 0.65 ? 'forward' : 'centre';
+    const tap = tapRef.current;
+    const now = performance.now();
+    const gap = now - tap.at;
+    const sameSide = tap.side === side;
+    tap.at = now;
+    tap.side = side;
+    window.clearTimeout(tap.playTimer);
+
+    if (tap.streak && sameSide && gap < TAP_STREAK_MS) {
+      tapSeek(side);
+      return;
+    }
+    if (sameSide && gap < DOUBLE_TAP_MS) {
+      if (side === 'centre') {
+        tap.at = 0;
+        onToggleFullscreen?.();
+        return;
+      }
+      tap.streak = true;
+      tap.total = 0;
+      tapSeek(side);
+      return;
+    }
+    tap.streak = false;
+    tap.playTimer = window.setTimeout(togglePlay, DOUBLE_TAP_MS);
   };
 
   const onOverlayKey = (e) => {
@@ -278,7 +397,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       videoRef.current,
       (target) => target.focus({ preventScroll: true })
     );
-    if (handled) {
+    if (handled || runShortcut(e, videoRef.current, hlsRef?.current)) {
       e.preventDefault();
       e.stopPropagation();
     }
@@ -296,7 +415,10 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     const idx = SPEEDS.indexOf(snap.rate);
     const next = SPEEDS[(idx + 1) % SPEEDS.length];
     const e = el();
-    if (e) e.playbackRate = next;
+    if (!e) return;
+    e.defaultPlaybackRate = next;
+    e.playbackRate = next;
+    saveRatePref(next);
   };
   const cycleAspect = () => setAspectIndex((i) => (i + 1) % ASPECTS.length);
   const toggleLoop = () => { const e = el(); if (e) e.loop = !e.loop; };
@@ -383,14 +505,16 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         transition: 'background 0.3s ease'
       }}
       onPointerMove={wake}
-      onPointerDown={wake}
+      onPointerDown={(e) => {
+        pointerTypeRef.current = e.pointerType || 'mouse';
+        wake();
+      }}
       onFocusCapture={wake}
       onKeyDown={onOverlayKey}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          if (menu) setMenu(null);
-          else togglePlay();
-        }
+      onClick={onBackgroundClick}
+      onDoubleClick={(e) => {
+        // The two clicks have already paused and resumed, so playback is unchanged.
+        if (e.target === e.currentTarget && pointerTypeRef.current !== 'touch' && !menu) onToggleFullscreen?.();
       }}
     >
       {/* Row 0: Kartoons top header — "Paused | Title" & Subtitles / Quality / Settings */}
@@ -537,6 +661,26 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         </button>
       </div>
 
+      {/* Double-tap seek badge */}
+      {seekFlash && (
+        <div
+          key={seekFlash.id}
+          aria-hidden="true"
+          className={`pointer-events-none absolute top-1/2 z-20 flex h-20 w-20 -translate-y-1/2 flex-col items-center justify-center rounded-full bg-black/55 text-white ${seekFlash.side === 'forward' ? 'right-[8%]' : 'left-[8%]'}`}
+          style={{ backdropFilter: 'blur(6px)' }}
+        >
+          <img
+            src={seekFlash.side === 'forward' ? KARTOONS_ICONS.skipForward : KARTOONS_ICONS.skipBackward}
+            alt=""
+            className="h-6 w-6 object-contain"
+            style={{ filter: 'brightness(0) invert(1)' }}
+          />
+          <span className="mt-0.5 text-[11px] font-semibold">
+            {seekFlash.side === 'forward' ? '+' : '-'}{seekFlash.total}s
+          </span>
+        </div>
+      )}
+
       {/* Buffering overlay with running.gif */}
       {snap.waiting && (
         <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5 p-3">
@@ -648,6 +792,14 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           </div>
 
           <div className="flex items-center">
+            {canPictureInPicture && !isTv && (
+              <button type="button" className={TRANSPORT_BTN} onClick={togglePip} aria-label={inPip ? 'Exit picture in picture' : 'Picture in picture'} aria-pressed={inPip} title={inPip ? 'Exit picture in picture' : 'Picture in picture'}>
+                <svg viewBox="0 0 24 24" className="h-4 w-4 sm:h-5 sm:w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="2" y="4" width="20" height="16" rx="2" />
+                  <rect x="12" y="11" width="7" height="6" rx="1" fill={inPip ? 'currentColor' : 'none'} />
+                </svg>
+              </button>
+            )}
             {onToggleFullscreen && (
               <button type="button" className={TRANSPORT_BTN} onClick={onToggleFullscreen} aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'} title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}>
                 <img src={isFullscreen ? KARTOONS_ICONS.compress : KARTOONS_ICONS.expand} alt="fullscreen" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />

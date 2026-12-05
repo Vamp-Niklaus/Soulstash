@@ -10,6 +10,7 @@
 // Down from the last row returns focus to the video. Inside an open menu, Up/Down move through its items.
 
 import { seekTo } from './hlsSession.js';
+import { saveVolumePref } from './playerPrefs.js';
 
 // Left/Right on the focused seek line jump this many seconds (the -10s / +10s buttons and the focused video keep 10s).
 export const SEEK_LINE_STEP = 120;
@@ -25,6 +26,7 @@ export function changeVideoVolume(video, delta) {
   const next = Math.max(0, Math.min(1, video.volume + delta));
   video.volume = next;
   video.muted = next === 0;
+  saveVolumePref(video);
 }
 
 const itemsIn = (container) => Array.from(
