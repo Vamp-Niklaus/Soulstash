@@ -226,6 +226,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     boxRef: mediaAreaRef,
     passClickRef,
     resetKey: `${activeUrl || ''}:${iframeReloadKey}`,
+    buttonScale: scale,
+    onFitChange: () => {
+      setScale(1.0);
+      setNativeScale(1.0);
+    },
     onTap: () => {
       if (menuOpenRef.current) {
         hideMenuBtnRef.current = true;
@@ -1278,7 +1283,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, [enterPlayerFullscreen, exitPlayerFullscreen, handleCloseClick, menuOpen, sourcesExpanded, toggleUnifiedFs]);
 
   const handleToggleZoom = () => {
-    setScale((prev) => (prev === 1.0 ? 1.15 : prev === 1.15 ? 1.3 : 1.0));
+    const next = gestures.fitMode !== 'normal' && scale === 1.0
+      ? 1.0
+      : (scale === 1.0 ? 1.15 : scale === 1.15 ? 1.3 : 1.0);
+    setScale(next);
+    setNativeScale(next);
+    gestures.resetFit?.();
+    gestures.showZoomHud?.(next === 1.0 ? 'Zoom: Fit' : next === 1.15 ? 'Zoom: Fill' : 'Zoom: Crop');
   };
 
   const getZoomLabel = () => {
@@ -1656,6 +1667,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     fitScale: gestures.fitScale,
     buttonScale: scale,
     brightness: gestures.brightness,
+    boxAspect: gestures.boxAspect,
     kind
   });
 

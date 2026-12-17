@@ -75,28 +75,33 @@ function measureContent(video, box) {
   return { fit, x: scaleX, y: scaleY };
 }
 
-export function playerStageStyle({ fitMode, fitScale, buttonScale, brightness, kind }) {
-  if (kind === 'iframe') {
-    const style = { transform: 'none', transformOrigin: 'center center' };
-    if (!native && brightness < 0.999) style.filter = `brightness(${(0.15 + brightness * 0.85).toFixed(3)})`;
-    return style;
-  }
+export function playerStageStyle({ fitMode, fitScale, buttonScale, brightness, kind, boxAspect }) {
   const zoom = buttonScale || 1;
-  const measured = Boolean(fitScale?.measured);
+  const measured = kind === 'video' && Boolean(fitScale?.measured);
   let objectFit;
   let transform = zoom !== 1 ? `scale(${zoom})` : 'none';
   if (fitMode === 'fit') {
     if (measured) {
       objectFit = 'contain';
       transform = `scale(${(fitScale.fit || 1) * zoom})`;
-    } else if (kind === 'video') objectFit = 'cover';
-    else transform = `scale(${(1.15 * zoom).toFixed(3)})`;
+    } else if (kind === 'video') {
+      objectFit = 'cover';
+    } else {
+      const wideFit = boxAspect && boxAspect > 1.85 ? clamp(boxAspect / (16 / 9), 1.15, 1.32) : 1.15;
+      transform = `scale(${(wideFit * zoom).toFixed(3)})`;
+    }
   } else if (fitMode === 'stretch') {
     if (measured) {
       objectFit = 'contain';
       transform = `scale(${(fitScale.x || 1) * zoom}, ${(fitScale.y || 1) * zoom})`;
-    } else if (kind === 'video') objectFit = 'fill';
-    else transform = `scale(${(1.06 * zoom).toFixed(3)}, ${(1.22 * zoom).toFixed(3)})`;
+    } else if (kind === 'video') {
+      objectFit = 'fill';
+    } else if (boxAspect && boxAspect > 1.85) {
+      const sx = clamp(boxAspect / (16 / 9), 1.12, 1.35);
+      transform = `scale(${(sx * zoom).toFixed(3)}, ${zoom.toFixed(3)})`;
+    } else {
+      transform = `scale(${(1.06 * zoom).toFixed(3)}, ${(1.22 * zoom).toFixed(3)})`;
+    }
   }
   const style = {
     transform,
@@ -110,15 +115,18 @@ export function playerStageStyle({ fitMode, fitScale, buttonScale, brightness, k
 
 export function PlayerGestureHud({ hud }) {
   if (!hud) return null;
+  const label = String(hud.value || '');
   const icon = hud.kind === 'volume'
     ? (hud.value <= 0 ? 'fa-volume-mute' : hud.value < 0.5 ? 'fa-volume-down' : 'fa-volume-up')
     : hud.kind === 'brightness'
       ? 'fa-sun'
-      : hud.value === 'Stretch'
+      : label === 'Stretch'
         ? 'fa-arrows-alt'
-        : hud.value === 'Fit'
-          ? 'fa-expand'
-          : 'fa-compress';
+        : label.includes('Crop')
+          ? 'fa-expand-arrows-alt'
+          : label === 'Fit' || label.includes('Fill')
+            ? 'fa-expand'
+            : 'fa-compress';
   const numeric = typeof hud.value === 'number';
   return (
     <div
@@ -155,26 +163,63 @@ export function PlayerGestureHud({ hud }) {
   );
 }
 
-export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, resetKey, onTap }) {
+function currentBoxAspect(boxRef) {
+  const rect = boxRef?.current?.getBoundingClientRect?.();
+  if (rect && rect.height > 0) return rect.width / rect.height;
+  if (typeof window !== 'undefined' && window.innerHeight > 0) return window.innerWidth / window.innerHeight;
+  return 16 / 9;
+}
+
+export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, resetKey, buttonScale = 1, onFitChange, onTap }) {
   const [fitMode, setFitMode] = useState('normal');
   const [fitScale, setFitScale] = useState({ fit: 1, x: 1, y: 1, measured: false });
   const [brightness, setBrightness] = useState(1);
   const [hud, setHud] = useState(null);
+  const [boxAspect, setBoxAspect] = useState(() => currentBoxAspect(boxRef));
   const pointers = useRef(new Map());
   const gesture = useRef(false);
+  const multiTouch = useRef(false);
+  const swipeChanged = useRef(false);
   const pinch = useRef(null);
   const levels = useRef({ volume: 1, brightness: 1 });
   const origin = useRef(null);
   const hideTimer = useRef(0);
   const onTapRef = useRef(onTap);
+  const onFitChangeRef = useRef(onFitChange);
   const fitModeRef = useRef(fitMode);
+  const buttonScaleRef = useRef(buttonScale);
   onTapRef.current = onTap;
+  onFitChangeRef.current = onFitChange;
   fitModeRef.current = fitMode;
+  buttonScaleRef.current = buttonScale;
+
+  const clearTouches = () => {
+    pointers.current.clear();
+    gesture.current = false;
+    multiTouch.current = false;
+    swipeChanged.current = false;
+    pinch.current = null;
+    origin.current = null;
+  };
 
   useEffect(() => {
     setFitMode('normal');
     setFitScale({ fit: 1, x: 1, y: 1, measured: false });
+    clearTouches();
   }, [resetKey]);
+
+  useEffect(() => {
+    const syncAspect = () => setBoxAspect(currentBoxAspect(boxRef));
+    syncAspect();
+    window.addEventListener('resize', syncAspect);
+    window.addEventListener('orientationchange', syncAspect);
+    window.addEventListener('blur', clearTouches);
+    return () => {
+      window.removeEventListener('resize', syncAspect);
+      window.removeEventListener('orientationchange', syncAspect);
+      window.removeEventListener('blur', clearTouches);
+    };
+  }, [boxRef]);
 
   useEffect(() => {
     if (!native) return undefined;
@@ -216,10 +261,10 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
     showHud({ kind: 'brightness', value: next });
   };
 
-  const applyFit = (mode) => {
+  const applyFit = (mode, { silent = false } = {}) => {
     const video = videoRef?.current;
-    if (!video) return;
     const box = boxRef?.current?.getBoundingClientRect();
+    if (box && box.height > 0) setBoxAspect(box.width / box.height);
     let measured = null;
     if (video && box && mode !== 'normal') {
       try { measured = measureContent(video, box); } catch { measured = null; }
@@ -227,19 +272,30 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
     if (mode === 'normal' || !measured) setFitScale({ fit: 1, x: 1, y: 1, measured: false });
     else setFitScale({ fit: measured.fit, x: measured.x, y: measured.y, measured: true });
     setFitMode(mode);
-    showHud({ kind: 'fit', value: mode === 'fit' ? 'Fit' : mode === 'stretch' ? 'Stretch' : 'Normal' });
+    if (!silent) {
+      onFitChangeRef.current?.(mode);
+      showHud({ kind: 'fit', value: mode === 'fit' ? 'Fit' : mode === 'stretch' ? 'Stretch' : 'Normal' });
+    }
+  };
+
+  const resetFit = () => applyFit('normal', { silent: true });
+
+  const showZoomHud = (label) => {
+    showHud({ kind: 'fit', value: label });
   };
 
   const screenZone = (clientX) => {
-    const width = window.innerWidth || 1;
-    const x = clientX / width;
+    const rect = boxRef?.current?.getBoundingClientRect?.();
+    const left = rect ? rect.left : 0;
+    const width = (rect && rect.width > 0 ? rect.width : window.innerWidth) || 1;
+    const x = (clientX - left) / width;
     if (x < 1 / 3) return 'brightness';
     if (x > 2 / 3) return 'volume';
     return 'middle';
   };
 
   const quietLevel = (kind, value) => {
-    const next = clamp(value, 0, 1);
+    const next = kind === 'brightness' ? clamp(value, 0.02, 1) : clamp(value, 0, 1);
     if (kind === 'volume') {
       levels.current.volume = next;
       if (native) playerZoom.setVolume?.({ value: next }).catch(() => {});
@@ -258,24 +314,44 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
     if (event.target?.closest?.('button, a, input, select, textarea, [data-player-action], [data-direct-slider], [data-direct-menu]')) return;
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pointers.current.size === 1) {
+      multiTouch.current = false;
       gesture.current = false;
+      swipeChanged.current = false;
       pinch.current = null;
       const video = videoRef?.current;
       const volume = !native && video ? (video.muted ? 0 : video.volume) : levels.current.volume;
-      origin.current = { x: event.clientX, y: event.clientY, volume, brightness: levels.current.brightness };
+      const touchOrigin = { x: event.clientX, y: event.clientY, volume, brightness: levels.current.brightness, side: null };
+      origin.current = touchOrigin;
+      if (native) {
+        playerZoom.getVolume?.().then((res) => {
+          if (Number.isFinite(res?.value)) {
+            levels.current.volume = res.value;
+            if (origin.current === touchOrigin && !swipeChanged.current && !multiTouch.current) {
+              touchOrigin.volume = res.value;
+            }
+          }
+        }).catch(() => {});
+        playerZoom.getBrightness?.().then((res) => {
+          if (Number.isFinite(res?.value) && res.value >= 0) {
+            levels.current.brightness = res.value;
+            if (origin.current === touchOrigin && !swipeChanged.current && !multiTouch.current) {
+              touchOrigin.brightness = res.value;
+            }
+          }
+        }).catch(() => {});
+      }
     } else if (pointers.current.size >= 2) {
+      multiTouch.current = true;
       gesture.current = true;
-      const start = origin.current;
-      if (start) quietLevel('volume', start.volume), quietLevel('brightness', start.brightness);
+      if (swipeChanged.current && origin.current?.side) {
+        const activeSide = origin.current.side;
+        quietLevel(activeSide, activeSide === 'volume' ? origin.current.volume : origin.current.brightness);
+        swipeChanged.current = false;
+        origin.current.side = null;
+      }
       if (enabled) {
-        const pts = [...pointers.current.values()];
-        const midX = pts.reduce((sum, p) => sum + p.x, 0) / pts.length;
-        if (screenZone(midX) === 'middle') {
-          const [a, b] = pts;
-          pinch.current = { distance: distance(a, b) || 1, stepped: false };
-        } else {
-          pinch.current = null;
-        }
+        const [a, b] = [...pointers.current.values()];
+        pinch.current = { distance: distance(a, b) || 1, stepped: false };
       }
     }
     if (event.cancelable) event.preventDefault();
@@ -287,20 +363,28 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     event.stopPropagation();
     if (!enabled) return;
-    if (pointers.current.size >= 2 && pinch.current && !pinch.current.stepped) {
-      const [a, b] = [...pointers.current.values()];
-      const ratio = distance(a, b) / pinch.current.distance;
-      if (ratio > 1 + PINCH_STEP || ratio < 1 - PINCH_STEP) {
-        pinch.current.stepped = true;
-        gesture.current = true;
-        const index = FIT_ORDER.indexOf(fitModeRef.current);
-        const next = FIT_ORDER[clamp(index + (ratio > 1 ? 1 : -1), 0, FIT_ORDER.length - 1)];
-        applyFit(next);
+    if (pointers.current.size >= 2) {
+      if (pinch.current && !pinch.current.stepped) {
+        const [a, b] = [...pointers.current.values()];
+        const ratio = distance(a, b) / pinch.current.distance;
+        if (ratio > 1 + PINCH_STEP || ratio < 1 - PINCH_STEP) {
+          pinch.current.stepped = true;
+          gesture.current = true;
+          let next;
+          if (fitModeRef.current === 'normal' && buttonScaleRef.current > 1.01) {
+            next = ratio > 1 ? (buttonScaleRef.current >= 1.2 ? 'stretch' : 'fit') : 'normal';
+          } else {
+            const index = FIT_ORDER.indexOf(fitModeRef.current);
+            next = FIT_ORDER[clamp(index + (ratio > 1 ? 1 : -1), 0, FIT_ORDER.length - 1)];
+          }
+          applyFit(next);
+        }
       }
-      event.preventDefault();
-      event.stopPropagation();
+      if (event.cancelable) event.preventDefault();
       return;
     }
+    // Never fall back into single-finger brightness/volume when lifting a finger after a pinch.
+    if (multiTouch.current) return;
     const start = origin.current;
     if (!start || pointers.current.size !== 1) return;
     const dx = event.clientX - start.x;
@@ -312,29 +396,37 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
       gesture.current = true;
       origin.current = { ...start, side };
     }
-    if (!gesture.current) return;
+    const activeSide = origin.current?.side;
+    if (!gesture.current || !activeSide) return;
     const delta = -(event.clientY - start.y) / LEVEL_SWIPE;
-    if (origin.current.side === 'volume') {
+    if (activeSide === 'volume') {
       if (!native && !videoRef?.current) return;
+      swipeChanged.current = true;
       applyVolume(start.volume + delta);
-    } else {
+    } else if (activeSide === 'brightness') {
+      swipeChanged.current = true;
       applyBrightness(start.brightness + delta);
     }
-    event.preventDefault();
-    event.stopPropagation();
+    if (event.cancelable) event.preventDefault();
   };
 
   const finishPointer = (event) => {
     const tracked = pointers.current.has(event.pointerId);
     pointers.current.delete(event.pointerId);
     if (!tracked) return;
-    const moved = origin.current
-      ? Math.hypot(event.clientX - origin.current.x, event.clientY - origin.current.y)
-      : 0;
-    const wasGesture = gesture.current || moved > TAP_MOVE;
-    if (pointers.current.size === 0) {
-      gesture.current = false;
+    if (pointers.current.size === 1) {
       pinch.current = null;
+    }
+    if (pointers.current.size === 0) {
+      const moved = origin.current
+        ? Math.hypot(event.clientX - origin.current.x, event.clientY - origin.current.y)
+        : 0;
+      const wasGesture = gesture.current || multiTouch.current || moved > TAP_MOVE;
+      gesture.current = false;
+      multiTouch.current = false;
+      swipeChanged.current = false;
+      pinch.current = null;
+      origin.current = null;
       if (!wasGesture) {
         onTapRef.current?.();
         if (passClickRef?.current && event.currentTarget) {
@@ -365,8 +457,11 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
     fitMode,
     fitScale,
     brightness,
+    boxAspect,
     hud,
     applyFit,
+    resetFit,
+    showZoomHud,
     bind: {
       onPointerDown,
       onPointerMove,
