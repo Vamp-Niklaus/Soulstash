@@ -3,12 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { apiFetch } from '../../api/client.js';
 import { getCuratedCards } from '../../api/letterboxd/service.js';
-import { HomeShelfHeader } from '../Explore/HomeShelfHeader.jsx';
-import { ContentCard } from '../../components/ui/Cards/ContentCard.jsx';
-import { GridSkeleton } from '../../components/ui/Skeletons/index.js';
 import { imageUrl, normalizeStoredCollectionItem } from '../../utils/formatters.js';
-import { HOME_GRID_CLASS } from '../../utils/constants.js';
-import { useHomeTwoRowLimit, useSessionState } from '../../hooks/index.js';
+import { useSessionState } from '../../hooks/index.js';
 import {
   isTmdbSource,
   isLetterboxdSource,
@@ -41,7 +37,6 @@ export function PostedCollectionsPage() {
     staleTime: 5 * 60 * 1000,
     retry: false
   });
-  const homeShelfLimit = useHomeTwoRowLimit();
   const sentinelRef = useRef(null);
   const restoredRef = useRef(false);
 
@@ -157,6 +152,7 @@ export function PostedCollectionsPage() {
         owner: card.owner,
         listSlug: card.listSlug,
         description: card.description || '',
+        directoryUser: card.directoryUser || '',
         banner: card.banner || posters[0] || '',
         movies: posters.slice(0, 14).map((src, index) => ({
           id: `lb-preview-${card.slug || index}-${index}`,
@@ -242,9 +238,14 @@ export function PostedCollectionsPage() {
   return (
     <section className="content-section space-y-6">
       {isInitialLoading ? (
-        <div className="space-y-8 pt-4">
-          <GridSkeleton count={7} />
-          <GridSkeleton count={7} />
+        <div className="grid grid-cols-1 gap-8 pt-2 sm:grid-cols-2">
+          {Array.from({ length: 4 }, (_, index) => (
+            <div key={`list-skeleton-${index}`}>
+              <div className="aspect-[8/3] animate-pulse rounded-lg bg-white/10" />
+              <div className="mt-3 h-5 w-2/3 animate-pulse rounded bg-white/10" />
+              <div className="mt-2 h-4 w-1/2 animate-pulse rounded bg-white/[0.06]" />
+            </div>
+          ))}
         </div>
       ) : userError && filteredEntries.length === 0 ? (
         <div className="app-error">
@@ -259,62 +260,70 @@ export function PostedCollectionsPage() {
         </div>
       ) : filteredEntries.length ? (
         <>
-          <div className="space-y-8">
+          <div className="grid grid-cols-1 gap-8 sm:grid-cols-2 sm:gap-x-6 sm:gap-y-8">
             {visibleEntries.map((col) => {
               const colTitle = col.displayName || formatListName(col.name);
               const isTm = isTmdbSource(col);
               const isLb = isLetterboxdSource(col);
+              const rawCreator = isLb ? (col.directoryUser || col.owner || LETTERBOXD_PUBLISHER_LABEL) : col.username;
               const colPublisher = isTm
                 ? TMDB_PUBLISHER_LABEL
                 : isLb
-                  ? LETTERBOXD_PUBLISHER_LABEL
+                  ? (/\d|_/.test(rawCreator) ? rawCreator : formatListName(rawCreator))
                   : col.username;
+              const creatorMark = /[a-z]/i.test(String(colPublisher).charAt(0))
+                ? String(colPublisher).charAt(0)
+                : (isLb ? 'L' : 'T');
               const profilePath = publisherProfilePath(col);
-              const items = col.movies || [];
-              const previewItems = items.slice(0, homeShelfLimit);
+              const posters = (col.movies || [])
+                .map((item) => item?.poster_path || item?.image || item?.coverImage)
+                .filter((src) => src && src !== 'null' && src !== 'undefined')
+                .slice(0, 4);
+              const openList = () => {
+                sessionStorage.setItem('posted_collections:scrollY', String(window.scrollY));
+                navigate(collectionDetailPath(col), { state: { collection: col, card: col } });
+              };
 
               return (
-                <section key={col._id} className="content-section">
-                  <HomeShelfHeader
-                    title={colTitle}
-                    publisher={colPublisher}
-                    onPublisherClick={profilePath ? () => {
-                      sessionStorage.setItem('posted_collections:scrollY', String(window.scrollY));
-                      navigate(profilePath);
-                    } : null}
-                    onViewAll={() => {
-                      sessionStorage.setItem('posted_collections:scrollY', String(window.scrollY));
-                      if (colPublisher) navigate(collectionDetailPath(col), { state: { collection: col } });
-                    }}
-                  />
-                  {previewItems.length ? (
-                    <div className={HOME_GRID_CLASS}>
-                      {isLb ? previewItems.map((item, index) => (
-                        <button
-                          key={`${col._id}-${item.id || index}`}
-                          type="button"
-                          className="card group relative"
-                          onClick={() => {
-                            sessionStorage.setItem('posted_collections:scrollY', String(window.scrollY));
-                            navigate(collectionDetailPath(col), { state: { card: col } });
-                          }}
-                        >
-                          <div className="cardImageWrap relative">
-                            <img src={imageUrl(item.poster_path, 'w342')} alt="" className="cardImg fadeImg" />
-                          </div>
-                        </button>
-                      )) : previewItems.map((item, index) => (
-                        <ContentCard
-                          key={`${col._id}-${item.id || item._id || index}`}
-                          item={item}
-                          data-card
+                <article key={col._id} className="min-w-0">
+                  <button type="button" onClick={openList} className="block w-full text-left">
+                    <div className="flex aspect-[8/3] overflow-hidden rounded-lg bg-white/[0.04]">
+                      {posters.map((src, index) => (
+                        <img
+                          key={`${col._id}-poster-${index}`}
+                          src={imageUrl(src, 'w342')}
+                          alt=""
+                          className="h-full min-w-0 flex-1 object-cover"
                         />
                       ))}
                     </div>
-                  ) : (
-                    <p className="text-sm text-white/40 pl-3">No titles in this list yet.</p>
-                  )}
-                </section>
+                    <h2 className="mt-3 line-clamp-2 text-[1.05rem] font-bold leading-snug text-white sm:text-lg">
+                      {colTitle}
+                    </h2>
+                  </button>
+                  <div className="mt-1 flex min-w-0 items-center gap-2 text-sm text-white/55">
+                    <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-white/15 text-[9px] font-bold uppercase text-white">
+                      {creatorMark}
+                    </span>
+                    <span className="truncate">
+                      Created by{' '}
+                      {profilePath ? (
+                        <button
+                          type="button"
+                          className="font-semibold text-white hover:underline"
+                          onClick={() => {
+                            sessionStorage.setItem('posted_collections:scrollY', String(window.scrollY));
+                            navigate(profilePath);
+                          }}
+                        >
+                          {colPublisher}
+                        </button>
+                      ) : (
+                        <span className="font-semibold text-white">{colPublisher}</span>
+                      )}
+                    </span>
+                  </div>
+                </article>
               );
             })}
           </div>
