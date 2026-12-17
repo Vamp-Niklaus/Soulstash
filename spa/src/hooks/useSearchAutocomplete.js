@@ -329,13 +329,16 @@ export function useSearchAutocomplete(searchQuery, searchTab, searchOpen, user) 
           media_type: mType === 'tv' ? 'Series' : mType === 'movie' ? 'Movie' : mType
         };
       });
-      if (incoming.length > 0) {
+      if (incoming.length > 0 || payload?.hasMore === true) {
         currentPageRef.current = nextPage;
+      }
+      if (incoming.length > 0) {
         const nextResults = mergeSearchResults(allResultsRef.current, incoming, 400, adminMode);
         allResultsRef.current = nextResults;
         setSearchResults(nextResults);
       }
-      setHasNextPage(incoming.length >= 10);
+      if (typeof payload?.hasMore === 'boolean') setHasNextPage(payload.hasMore && nextPage < 40);
+      else setHasNextPage(incoming.length >= 10);
     } catch (err) {
       if (err?.name !== 'AbortError') {
         console.warn('[Search] fetchNextPage error:', err.message);

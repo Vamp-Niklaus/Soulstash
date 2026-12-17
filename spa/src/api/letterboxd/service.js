@@ -3,14 +3,14 @@ import { LETTERBOXD_LIVE } from './env.js';
 import { fetchLetterboxdHtml, buildLetterboxdFilmUrl, buildLetterboxdListUrl, buildLetterboxdSearchUrl } from './native.js';
 import { parseFilmPageHtml, parseListPageHtml, parseSearchHtml } from './parsers.js';
 
-export async function getCuratedCards({ page = 1, limit = 24, q = '' } = {}) {
+export async function getCuratedCards({ page = 1, limit = 24, q = '', complete = !LETTERBOXD_LIVE } = {}) {
   const params = new URLSearchParams({
     page: String(page),
     limit: String(limit),
     q,
-    complete: LETTERBOXD_LIVE ? 'false' : 'true'
+    complete: complete ? 'true' : 'false'
   });
-  return klFetchJson(`/api/letterboxd/cards?${params}`);
+  return klFetchJson(`/api/letterboxd/cards?${params}`, { timeoutMs: 20000, tripBreaker: false });
 }
 
 export async function getScrapedFilms(owner, listSlug, { page = 1, limit = 60, resolvedOnly = false } = {}) {
@@ -21,7 +21,7 @@ export async function getScrapedFilms(owner, listSlug, { page = 1, limit = 60, r
       limit: String(limit),
       resolvedOnly: resolvedOnly ? 'true' : 'false'
     });
-    return await klFetchJson(`/api/letterboxd/cards/${encodeURIComponent(slug)}/films?${params}`);
+    return await klFetchJson(`/api/letterboxd/cards/${encodeURIComponent(slug)}/films?${params}`, { timeoutMs: 20000, tripBreaker: false });
   } catch (error) {
     if (error?.status === 404) return null;
     throw error;

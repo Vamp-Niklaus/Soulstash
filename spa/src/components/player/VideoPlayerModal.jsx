@@ -2130,16 +2130,19 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     );
   };
 
+  const inlineHost = inlineOpen && typeof document !== 'undefined'
+    ? document.getElementById('detail-hero-player-host')
+    : null;
+
   const modalContent = (
     <div
       ref={(node) => {
         rootRef.current = node;
         playerBoxRef.current = node;
       }}
-      className={inlineOpen
-        ? 'fixed inset-x-0 z-[1000002] overflow-hidden bg-black text-white select-none'
+      className={inlineHost
+        ? 'absolute inset-0 z-30 h-full w-full overflow-hidden bg-black text-white select-none'
         : 'fixed inset-0 z-[1000000] overflow-hidden bg-black text-white select-none'}
-      style={inlineOpen ? { top: topSafeInset, height: 'min(56.25vw, 45vh)' } : undefined}
       data-player-modal="true"
       data-player-mode={playerDisplayMode}
       onMouseMove={wakeMenuBtn}
@@ -2556,9 +2559,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         <aside
           data-player-sources-panel="true"
           className={inlineOpen
-            ? 'fixed inset-x-0 bottom-0 z-[1000003] flex flex-col border-t border-white/10 bg-zinc-950/95 backdrop-blur-md'
+            ? 'fixed inset-x-0 bottom-0 z-[1000003] flex max-h-[52dvh] flex-col border-t border-white/10 bg-zinc-950/95 backdrop-blur-md'
             : 'absolute inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-white/10 bg-zinc-950/95 backdrop-blur-md'}
-          style={inlineOpen ? { top: `calc(${topSafeInset} + min(56.25vw, 45vh))` } : undefined}
         >
           <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
             <h2 className="text-xl font-bold tracking-wide text-white">Sources</h2>
@@ -2600,5 +2602,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   );
 
   if (!isValidRequest) return null;
-  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
+  const portalTarget = inlineHost || (typeof document !== 'undefined' ? document.body : null);
+  return portalTarget ? createPortal(modalContent, portalTarget) : modalContent;
 }

@@ -148,9 +148,9 @@ function uniqueBollywoodItems(items) {
 async function fetchMovieTvPages(pages, movie, tv, signal) {
   const responses = await Promise.all(
     pages.flatMap((page) => [
-      tmdbTryGet(movie.endpoint, { ...movie.params, page }, { signal }).then((data) => ({ page, type: 'movie', data })),
-      tmdbTryGet(tv.endpoint, { ...tv.params, page }, { signal }).then((data) => ({ page, type: 'tv', data }))
-    ])
+      movie.skip ? null : tmdbTryGet(movie.endpoint, { ...movie.params, page }, { signal }).then((data) => ({ page, type: 'movie', data })),
+      tv.skip ? null : tmdbTryGet(tv.endpoint, { ...tv.params, page }, { signal }).then((data) => ({ page, type: 'tv', data }))
+    ].filter(Boolean))
   );
   const moviePages = new Map();
   const tvPages = new Map();
@@ -214,8 +214,14 @@ export async function discoverTitles(query, { adminMode, signal }) {
     movie.params.sort_by = tv.params.sort_by = `${sortBy}.${sortOrder}`;
     if (adminMode !== 2) movie.params['vote_count.gte'] = tv.params['vote_count.gte'] = '5';
     if (genreVal) {
-      movie.params.with_genres = MOVIE_GENRE_FOR[genreVal] || genreVal;
-      tv.params.with_genres = TV_GENRE_FOR[genreVal] || genreVal;
+      const movieGenre = Object.prototype.hasOwnProperty.call(MOVIE_GENRE_FOR, genreVal)
+        ? MOVIE_GENRE_FOR[genreVal]
+        : (Object.prototype.hasOwnProperty.call(TV_GENRE_FOR, genreVal) ? '' : genreVal);
+      const tvGenre = Object.prototype.hasOwnProperty.call(TV_GENRE_FOR, genreVal) ? TV_GENRE_FOR[genreVal] : '';
+      if (movieGenre) movie.params.with_genres = movieGenre;
+      if (tvGenre) tv.params.with_genres = tvGenre;
+      movie.skip = movieGenre === '';
+      tv.skip = tvGenre === '';
     }
     if (year) {
       movie.params.primary_release_year = year;

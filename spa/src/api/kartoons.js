@@ -130,8 +130,21 @@ export async function fetchKartoonsStremioStreams(type, id, force = false) {
     if (cached && Date.now() - cached.at < 5 * 60 * 1000) return cached.streams;
   }
 
-  // 1. Try our backend stream resolver first (fetches and un-proxies worker m3u8 playlists).
-  // Retry once: the backend can briefly return nothing when the upstream hiccups.
+  // 1. kl-fastapi holds the long-lived Stremio token and follows the worker hop.
+  try {
+    const klData = await klFetchJson(
+      `/api/kartoons/resolve-stream?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}`,
+      { timeoutMs: 18000, tripBreaker: false }
+    );
+    if (Array.isArray(klData?.streams) && klData.streams.length > 0) {
+      _streamCache[cacheKey] = { at: Date.now(), streams: klData.streams };
+      return klData.streams;
+    }
+  } catch (error) {
+    console.warn('[Soulstash Player] kl resolve-stream failed', error?.message || error);
+  }
+
+  // 2. Go resolver, then the worker. Retry once: upstream occasionally returns nothing.
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       // Render's free tier can take ~30-50s to wake up, so allow far longer than apiFetch's 20s default.

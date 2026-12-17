@@ -29,7 +29,14 @@ export function PopularPage() {
     getNextPageParam: (lastPage, allPages, lastPageParam) => {
       const pageList = Array.isArray(lastPage?.results) ? lastPage.results : (Array.isArray(lastPage?.movies) ? lastPage.movies : (Array.isArray(lastPage) ? lastPage : []));
       if (!pageList.length) {
-        return undefined;
+        const currentPageNum = Number(lastPageParam) || allPages.length;
+        const reportedPages = Number(lastPage?.total_pages || lastPage?.pagination?.pages);
+        const emptyTail = allPages.slice(-2).every((page) => {
+          const list = page?.results || page?.movies || [];
+          return !list.length;
+        });
+        if (!reportedPages || currentPageNum >= reportedPages || (emptyTail && currentPageNum > 1)) return undefined;
+        return currentPageNum + 1;
       }
       const currentPageNum = Number(lastPageParam) || allPages.length;
       const reportedPages = Number(lastPage?.total_pages || lastPage?.pagination?.pages);

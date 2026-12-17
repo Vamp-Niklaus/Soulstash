@@ -21,6 +21,20 @@ export function isLetterboxdSource(input) {
   return input.source === 'letterboxd' || String(input.username || '').toLowerCase() === LETTERBOXD_PUBLISHER;
 }
 
+/** Display name: title case when the whole name is one case, otherwise just the first letter. */
+export function formatListName(value) {
+  const clean = String(value || '')
+    .replace(/\s+collection$/i, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return 'Collection';
+  const letters = clean.replace(/[^A-Za-z]+/g, '');
+  const uniform = Boolean(letters) && (letters === letters.toLowerCase() || letters === letters.toUpperCase());
+  if (!uniform) return clean.charAt(0).toUpperCase() + clean.slice(1);
+  return clean.toLowerCase().replace(/\b([a-z])/g, (letter) => letter.toUpperCase());
+}
+
 /** Link to a collection's detail page, for user, Letterboxd, and TMDB collections. */
 export function collectionDetailPath(entry) {
   const rawName = entry?.name || entry?.collection?.name || 'Collection';
@@ -31,6 +45,11 @@ export function collectionDetailPath(entry) {
     return `/user/${TMDB_PUBLISHER}/collection/${name}?id=${tmdbId}`;
   }
   if (isLetterboxdSource(entry)) {
+    const owner = entry.owner || entry.collection?.owner;
+    const listSlug = entry.listSlug || entry.collection?.listSlug;
+    if (owner && listSlug) {
+      return `/letterboxd/${encodeURIComponent(owner)}/${encodeURIComponent(listSlug)}`;
+    }
     return `/user/${LETTERBOXD_PUBLISHER}/collection/${name}`;
   }
   return `/user/${encodeURIComponent(entry.username)}/collection/${name}`;

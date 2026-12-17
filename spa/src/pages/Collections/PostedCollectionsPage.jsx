@@ -1,18 +1,22 @@
 import React, { useMemo, useState, useEffect, useRef, useCallback } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { apiFetch } from '../../api/client.js';
+import { getCuratedCards } from '../../api/letterboxd/service.js';
 import { HomeShelfHeader } from '../Explore/HomeShelfHeader.jsx';
 import { ContentCard } from '../../components/ui/Cards/ContentCard.jsx';
 import { GridSkeleton } from '../../components/ui/Skeletons/index.js';
-import { normalizeStoredCollectionItem } from '../../utils/formatters.js';
+import { imageUrl, normalizeStoredCollectionItem } from '../../utils/formatters.js';
 import { HOME_GRID_CLASS } from '../../utils/constants.js';
 import { useHomeTwoRowLimit, useSessionState } from '../../hooks/index.js';
 import {
   isTmdbSource,
+  isLetterboxdSource,
   collectionDetailPath,
   publisherProfilePath,
-  TMDB_PUBLISHER_LABEL
+  formatListName,
+  TMDB_PUBLISHER_LABEL,
+  LETTERBOXD_PUBLISHER_LABEL
 } from '../../utils/collectionSource.js';
 
 export function PostedCollectionsPage() {
@@ -23,6 +27,20 @@ export function PostedCollectionsPage() {
   const [accumulatedTmdb, setAccumulatedTmdb] = useSessionState('posted_collections:accumulatedTmdb', []);
 
   const [isFetchingMoreTmdb, setIsFetchingMoreTmdb] = useState(false);
+  const {
+    data: letterboxdData,
+    isPending: letterboxdPending,
+    hasNextPage: letterboxdHasNext,
+    isFetchingNextPage: letterboxdFetching,
+    fetchNextPage: fetchNextLetterboxd
+  } = useInfiniteQuery({
+    queryKey: ['postedLetterboxdCards', false],
+    queryFn: ({ pageParam = 1 }) => getCuratedCards({ page: pageParam, limit: 12, complete: false }),
+    initialPageParam: 1,
+    getNextPageParam: (last) => (last?.hasMore ? (Number(last.page) || 1) + 1 : undefined),
+    staleTime: 5 * 60 * 1000,
+    retry: false
+  });
   const homeShelfLimit = useHomeTwoRowLimit();
   const sentinelRef = useRef(null);
   const restoredRef = useRef(false);
@@ -87,6 +105,7 @@ export function PostedCollectionsPage() {
     const username = entry?.username || col.username || '';
     const rawName = col.name || entry?.name || 'Collection';
     const name = rawName.replace(/\s+collection$/i, '').trim() || rawName;
+    const displayName = formatListName(name);
     const movies = Array.isArray(col.movies) ? col.movies : (Array.isArray(entry?.movies) ? entry.movies : []);
     const source = entry?.source === 'tmdb' ? 'tmdb' : '';
     const banner = col.banner || entry?.banner || (col.backdrop_path ? (col.backdrop_path.startsWith('http') ? col.backdrop_path : `https://image.tmdb.org/t/p/w1280${col.backdrop_path}`) : '');
@@ -97,6 +116,7 @@ export function PostedCollectionsPage() {
         ? `tmdb-${entry?.tmdbId || name}`
         : (col._id || entry?._id || `${username}-${name}`),
       name,
+      displayName,
       username: source === 'tmdb' ? 'tmdb' : username,
       source,
       tmdbId: entry?.tmdbId,
@@ -122,16 +142,44 @@ export function PostedCollectionsPage() {
     return list.map(toEntry).filter((c) => c.movies.length > 0);
   }, [accumulatedTmdb, tmdbInitialData, toEntry]);
 
-  // Interleave TMDB franchises and Community user lists into a rich, unified stream
+  const parsedLetterboxd = useMemo(() => {
+    const cards = (letterboxdData?.pages || []).flatMap((page) => page?.cards || []);
+    return cards.map((card) => {
+      const images = (Array.isArray(card.previewImages) ? card.previewImages : []).filter(Boolean);
+      const posters = images.length ? images : (card.banner ? [card.banner] : []);
+      const rawName = card.name || 'List';
+      return {
+        _id: `lb-${card.slug || card.listSlug || rawName}`,
+        name: rawName,
+        displayName: formatListName(rawName),
+        username: 'letterboxd',
+        source: 'letterboxd',
+        owner: card.owner,
+        listSlug: card.listSlug,
+        description: card.description || '',
+        banner: card.banner || posters[0] || '',
+        movies: posters.slice(0, 14).map((src, index) => ({
+          id: `lb-preview-${card.slug || index}-${index}`,
+          title: formatListName(rawName),
+          poster_path: src,
+          media_type: 'Movie'
+        }))
+      };
+    }).filter((card) => card.movies.length > 0 && card.owner && card.listSlug);
+  }, [letterboxdData]);
+
+  // One feed: TMDB franchises, community lists, and Letterboxd lists.
   const filteredEntries = useMemo(() => {
+    const streams = [parsedTmdbLists, parsedUserLists, parsedLetterboxd];
     const merged = [];
-    const max = Math.max(parsedTmdbLists.length, parsedUserLists.length);
-    for (let i = 0; i < max; i++) {
-      if (i < parsedTmdbLists.length) merged.push(parsedTmdbLists[i]);
-      if (i < parsedUserLists.length) merged.push(parsedUserLists[i]);
+    const max = Math.max(0, ...streams.map((list) => list.length));
+    for (let i = 0; i < max; i += 1) {
+      streams.forEach((list) => {
+        if (i < list.length) merged.push(list[i]);
+      });
     }
     return merged;
-  }, [parsedTmdbLists, parsedUserLists]);
+  }, [parsedTmdbLists, parsedUserLists, parsedLetterboxd]);
 
   const visibleEntries = useMemo(
     () => filteredEntries.slice(0, visibleCount),
@@ -177,6 +225,7 @@ export function PostedCollectionsPage() {
             const next = current + 6;
             if (next >= filteredEntries.length - 4) {
               loadNextTmdbBatch();
+              if (letterboxdHasNext && !letterboxdFetching) fetchNextLetterboxd();
             }
             return next;
           });
@@ -186,15 +235,12 @@ export function PostedCollectionsPage() {
     );
     observer.observe(sentinelRef.current);
     return () => observer.disconnect();
-  }, [filteredEntries.length, loadNextTmdbBatch, setVisibleCount]);
+  }, [filteredEntries.length, loadNextTmdbBatch, setVisibleCount, letterboxdHasNext, letterboxdFetching, fetchNextLetterboxd]);
 
-  const isInitialLoading = userPending && tmdbPending && filteredEntries.length === 0;
+  const isInitialLoading = userPending && tmdbPending && letterboxdPending && filteredEntries.length === 0;
 
   return (
     <section className="content-section space-y-6">
-      <Link to="/posted-letterbox" className="inline-flex items-center gap-2 rounded-full border border-[#00e054]/40 px-4 py-2 text-sm font-medium text-[#00e054]">
-        Letterboxd lists
-      </Link>
       {isInitialLoading ? (
         <div className="space-y-8 pt-4">
           <GridSkeleton count={7} />
@@ -215,11 +261,14 @@ export function PostedCollectionsPage() {
         <>
           <div className="space-y-8">
             {visibleEntries.map((col) => {
-              const colTitle = col.name;
+              const colTitle = col.displayName || formatListName(col.name);
               const isTm = isTmdbSource(col);
+              const isLb = isLetterboxdSource(col);
               const colPublisher = isTm
                 ? TMDB_PUBLISHER_LABEL
-                : col.username;
+                : isLb
+                  ? LETTERBOXD_PUBLISHER_LABEL
+                  : col.username;
               const profilePath = publisherProfilePath(col);
               const items = col.movies || [];
               const previewItems = items.slice(0, homeShelfLimit);
@@ -240,7 +289,21 @@ export function PostedCollectionsPage() {
                   />
                   {previewItems.length ? (
                     <div className={HOME_GRID_CLASS}>
-                      {previewItems.map((item, index) => (
+                      {isLb ? previewItems.map((item, index) => (
+                        <button
+                          key={`${col._id}-${item.id || index}`}
+                          type="button"
+                          className="card group relative"
+                          onClick={() => {
+                            sessionStorage.setItem('posted_collections:scrollY', String(window.scrollY));
+                            navigate(collectionDetailPath(col), { state: { card: col } });
+                          }}
+                        >
+                          <div className="cardImageWrap relative">
+                            <img src={imageUrl(item.poster_path, 'w342')} alt="" className="cardImg fadeImg" />
+                          </div>
+                        </button>
+                      )) : previewItems.map((item, index) => (
                         <ContentCard
                           key={`${col._id}-${item.id || item._id || index}`}
                           item={item}

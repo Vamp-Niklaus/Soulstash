@@ -504,6 +504,17 @@ export function UserCollectionDetailPage() {
     }
   }
 
+  if (isLetterboxd) {
+    return (
+      <div className="w-full max-w-none px-2 sm:px-5 md:px-4 lg:px-5 xl:px-5 2xl:px-8">
+        <div className="pb-6">
+          <div className="mb-6 h-[180px] w-full rounded-[24px] bg-white/[0.04] animate-pulse"></div>
+          <GridSkeleton count={14} />
+        </div>
+      </div>
+    );
+  }
+
   // Show skeleton if collection is loading OR if current collection does not match the requested collectionName
   // TMDB collections are matched by id, so the URL slug does not have to equal the TMDB name.
   const isMatching = isTmdb

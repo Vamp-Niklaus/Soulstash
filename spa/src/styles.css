@@ -314,14 +314,15 @@ body.collection-artwork-theme .collection-react-shell::before {
   backface-visibility: hidden;
 }
 
-.inline-player-spacer { display: none; }
-html.inline-player-open .inline-player-spacer {
-  display: block;
-  height: calc(var(--inline-player-top) + var(--inline-player-h));
+html.inline-player-open .detail-hero-backdrop {
+  position: relative;
+  z-index: 40;
 }
-html.inline-player-open .detail-hero-backdrop { display: none; }
+html.inline-player-open .detail-hero-backdrop > :not([data-player-modal='true']) {
+  visibility: hidden;
+}
+html.inline-player-open .detail-hero-portrait { display: none; }
 html.inline-player-open .detail-hero-mobile-meta { margin-top: 0.75rem; }
-html.inline-player-open .modern-navbar-react { visibility: hidden; }
 
 .modern-navbar-react {
   box-sizing: border-box;

@@ -142,9 +142,11 @@ export function GenrePage() {
           is_kartoons: true,
           kartoons_slug: item.slug
         }));
+        const pages = Number(json?.pagination?.totalPages || json?.pagination?.pages || 0);
+        const hasMore = json?.pagination?.hasMore === true || (pages > pageNum) || (!pages && movies.length >= 10 && pageNum < 80);
         return {
           movies,
-          pagination: { page: pageNum, pages: json?.pagination?.totalPages || 50 }
+          pagination: { page: pageNum, pages, hasMore }
         };
       }
       if (gLower === 'cartoon' || gLower === 'kartoons-cartoon') {
@@ -189,9 +191,16 @@ export function GenrePage() {
           kartoons_slug: item.slug
         }));
 
+        const showPages = Number(sJson?.pagination?.totalPages || sJson?.pagination?.pages || 0);
+        const moviePages = Number(mJson?.pagination?.totalPages || mJson?.pagination?.pages || 0);
+        const pages = Math.max(showPages, moviePages);
+        const count = mappedShows.length + mappedMovies.length;
+        const hasMore = sJson?.pagination?.hasMore === true || mJson?.pagination?.hasMore === true
+          || (pages > pageNum)
+          || (!pages && count >= 10 && pageNum < 80);
         return {
           movies: [...mappedShows, ...mappedMovies],
-          pagination: { page: pageNum, pages: Math.max(sJson?.pagination?.totalPages || 1, mJson?.pagination?.totalPages || 1, 50) }
+          pagination: { page: pageNum, pages, hasMore }
         };
       }
       if (gLower === 'bollywood' && adminMode !== 2) {
@@ -209,8 +218,17 @@ export function GenrePage() {
       if (isPureKartoonsGenre) {
         const pageList = lastPage?.movies || lastPage?.results || [];
         const pages = Number(lastPage?.pagination?.pages || lastPage?.pagination?.totalPages || 0);
-        if (!Array.isArray(pageList) || pageList.length === 0) return undefined;
+        const hasMore = lastPage?.pagination?.hasMore;
+        if (hasMore === false) return undefined;
         if (pages && currentPageNum >= pages) return undefined;
+        let empty = 0;
+        for (let i = allPages.length - 1; i >= 0; i -= 1) {
+          const list = allPages[i]?.movies || allPages[i]?.results || [];
+          if (list.length) break;
+          empty += 1;
+        }
+        if (!pageList.length && empty >= 2) return undefined;
+        if (currentPageNum >= 80) return undefined;
         return { page: currentPageNum + 1, tmdb_page: 1 };
       }
       const reportedPages = Number(lastPage?.total_pages || lastPage?.pagination?.pages);
@@ -270,7 +288,7 @@ export function GenrePage() {
         const itemKey = `${mediaType}:${itemId}`;
         const title = String(item.title || item.name || '').trim().toLowerCase();
         const year = String(item.release_date || item.first_air_date || '').slice(0, 4);
-        const titleKey = title ? `title:${title}:${year}` : '';
+        const titleKey = title ? `title:${mediaType}:${title}:${year}` : '';
         if (itemId && !seen.has(itemKey) && !(titleKey && seen.has(titleKey))) {
           seen.add(itemKey);
           if (titleKey) seen.add(titleKey);

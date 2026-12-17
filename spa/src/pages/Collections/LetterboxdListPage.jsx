@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { ContentCard } from '../../components/ui/Cards/ContentCard.jsx';
+import { GridSkeleton } from '../../components/ui/Skeletons/index.js';
 import { toast } from '../../utils/toast.js';
-import { mediaRoute } from '../../utils/formatters.js';
+import { formatListName } from '../../utils/collectionSource.js';
+import { imageUrl, mediaRoute } from '../../utils/formatters.js';
 import { LETTERBOXD_LIVE } from '../../api/letterboxd/env.js';
 import { getScrapedFilms, openListLive } from '../../api/letterboxd/service.js';
 import { matchLetterboxdFilms, resolveExactAndSave } from '../../api/letterboxd/tmdbMatch.js';
@@ -25,10 +27,11 @@ export function LetterboxdListPage() {
   const { owner, listSlug } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const seed = location.state?.card || null;
+  const seed = location.state?.card || location.state?.collection || null;
   const [liveFilms, setLiveFilms] = useState([]);
   const [matches, setMatches] = useState({});
   const [liveError, setLiveError] = useState('');
+  const [liveDone, setLiveDone] = useState(!LETTERBOXD_LIVE);
   const [busySlug, setBusySlug] = useState('');
 
   const scraped = useInfiniteQuery({
@@ -54,6 +57,7 @@ export function LetterboxdListPage() {
         if (cancelled) return;
         const films = (parsed.items || []).map((item) => ({ ...item, slug: item.filmSlug }));
         setLiveFilms(films);
+        setLiveDone(true);
         const started = performance.now();
         matchLetterboxdFilms(films, (slug, match) => {
           if (!cancelled) setMatches((prev) => ({ ...prev, [slug]: match }));
@@ -62,7 +66,10 @@ export function LetterboxdListPage() {
         });
       })
       .catch((error) => {
-        if (!cancelled) setLiveError(error?.message || 'Could not open this list');
+        if (!cancelled) {
+          setLiveError(error?.message || 'Could not open this list');
+          setLiveDone(true);
+        }
       });
     return () => {
       cancelled = true;
@@ -71,7 +78,8 @@ export function LetterboxdListPage() {
   }, [owner, listSlug]);
 
   const films = LETTERBOXD_LIVE && liveFilms.length ? liveFilms : savedFilms;
-  const unavailableOnWeb = !LETTERBOXD_LIVE && header && header.isComplete === false;
+  const previewItems = Array.isArray(seed?.movies) ? seed.movies.filter((item) => item?.poster_path) : [];
+  const waitingForFilms = (scraped.isPending && !films.length) || (LETTERBOXD_LIVE && !liveDone && !films.length);
 
   async function openFilm(film) {
     const slug = film.slug || film.letterboxdSlug;
@@ -95,12 +103,20 @@ export function LetterboxdListPage() {
     }
   }
 
+  if (waitingForFilms) {
+    return (
+      <section className="content-section space-y-4">
+        <div className="h-8 w-56 animate-pulse rounded-lg bg-white/10" />
+        <GridSkeleton count={14} />
+      </section>
+    );
+  }
+
   return (
     <section className="content-section space-y-4">
-      <h1 className="text-2xl font-semibold text-white">{header?.name || 'Letterboxd list'}</h1>
+      <h1 className="text-2xl font-semibold text-white">{formatListName(header?.name || 'Letterboxd list')}</h1>
       <p className="text-sm text-white/60">{header?.owner || owner} · {header?.movieCount || header?.expectedCount || films.length} films</p>
-      {header?.description ? <p className="max-w-3xl text-sm text-white/70">{header.description}</p> : null}
-      {unavailableOnWeb ? <p className="text-sm text-white/80">This list is available in the Soulstash app.</p> : null}
+      {header?.description ? <p className="line-clamp-2 max-w-3xl text-sm text-white/70">{header.description}</p> : null}
       {liveError && !films.length ? (
         <button type="button" className="rounded-full bg-white/10 px-4 py-2 text-sm" onClick={() => window.location.reload()}>Retry</button>
       ) : null}
@@ -114,12 +130,14 @@ export function LetterboxdListPage() {
             return <ContentCard key={`lb-${slug}`} item={card} />;
           }
           return (
-            <button key={`lb-${slug}`} type="button" onClick={() => openFilm(film)} className="aspect-[2/3] rounded-xl bg-white/5 p-3 text-left text-xs text-white/80">
-              {busySlug === slug ? 'Matching…' : film.title}
-              {film.releaseYear ? <div className="mt-1 text-white/45">{film.releaseYear}</div> : null}
-            </button>
+            <button key={`lb-${slug}`} type="button" onClick={() => openFilm(film)} aria-label={film.title || 'Film'} className="aspect-[2/3] animate-pulse rounded-xl bg-white/5" />
           );
         })}
+        {!films.length && previewItems.map((item, index) => (
+          <div key={`preview-${item.id || index}`} className="aspect-[2/3] overflow-hidden rounded-xl bg-white/5">
+            <img src={imageUrl(item.poster_path, 'w342')} alt="" className="h-full w-full object-cover" />
+          </div>
+        ))}
       </div>
       {!LETTERBOXD_LIVE && scraped.hasNextPage ? (
         <button type="button" className="rounded-full bg-white/10 px-4 py-2 text-sm" onClick={() => scraped.fetchNextPage()}>Load more</button>

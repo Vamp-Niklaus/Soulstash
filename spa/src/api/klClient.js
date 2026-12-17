@@ -16,7 +16,7 @@ export function warmKlBackend() {
   fetch(`${KL_API_URL}/health`, { method: 'HEAD', mode: 'no-cors' }).catch(() => {});
 }
 
-export async function klFetchJson(path, { signal, timeoutMs = 3000, method = 'GET', body } = {}) {
+export async function klFetchJson(path, { signal, timeoutMs = 3000, method = 'GET', body, tripBreaker = true } = {}) {
   if (Date.now() < klDownUntil) {
     throw new KlUnavailableError('kl-fastapi is cooling down');
   }
@@ -35,7 +35,7 @@ export async function klFetchJson(path, { signal, timeoutMs = 3000, method = 'GE
       body: body ? JSON.stringify(body) : undefined
     });
     if (response.status >= 500) {
-      klDownUntil = Date.now() + 30_000;
+      if (tripBreaker) klDownUntil = Date.now() + 30_000;
       throw new KlUnavailableError(`kl-fastapi ${response.status}`);
     }
     const json = await response.json().catch(() => ({}));
@@ -47,7 +47,7 @@ export async function klFetchJson(path, { signal, timeoutMs = 3000, method = 'GE
     klDownUntil = 0;
     return json;
   } catch (error) {
-    if (error?.name === 'AbortError' || error?.name === 'TypeError') {
+    if (tripBreaker && (error?.name === 'AbortError' || error?.name === 'TypeError')) {
       klDownUntil = Date.now() + 30_000;
     }
     throw error;
