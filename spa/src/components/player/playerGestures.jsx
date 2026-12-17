@@ -278,6 +278,7 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
         }
       }
     }
+    if (event.cancelable) event.preventDefault();
     event.stopPropagation();
   };
 
@@ -341,8 +342,8 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
           const x = event.clientX;
           const y = event.clientY;
           const restore = () => { surface.style.pointerEvents = 'auto'; };
-          surface.style.pointerEvents = 'none';
           window.setTimeout(() => {
+            surface.style.pointerEvents = 'none';
             if (!native) {
               restore();
               return;
@@ -351,7 +352,7 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
             Promise.resolve(playerTap.tap?.({ x: x * dpr, y: y * dpr }))
               .catch(() => {})
               .finally(() => window.setTimeout(restore, 160));
-          }, 48);
+          }, 320);
         }
       } else if (videoRef?.current && !native) {
         saveVolumePref(videoRef.current);
@@ -371,8 +372,13 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
       onPointerMove,
       onPointerUp: finishPointer,
       onPointerCancel: finishPointer,
+      onClick: (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      },
       onTouchStart: (event) => {
         if (event.target?.closest?.('button, a, input, select, textarea, [data-player-action], [data-direct-slider], [data-direct-menu]')) return;
+        if (event.cancelable) event.preventDefault();
         event.stopPropagation();
       }
     }
