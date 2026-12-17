@@ -130,7 +130,10 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   autoNextRef.current = autoNext;
   onNextRef.current = onNextEpisode;
 
-  const wake = () => setWakeTick((t) => t + 1);
+  const wake = () => {
+    setVisible(true);
+    setWakeTick((t) => t + 1);
+  };
 
   useEffect(() => {
     Object.values(KARTOONS_ICONS).forEach((src) => {
@@ -614,7 +617,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           type="button"
           onClick={() => skip(-10)}
           aria-label="Skip 10 seconds backward"
-          className={`pointer-events-auto flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full transition-transform hover:scale-115 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? '' : 'pointer-events-none'}`}
+          className={`flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full transition-transform hover:scale-115 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? 'pointer-events-auto' : 'pointer-events-none'}`}
           style={{ filter: 'drop-shadow(0 0 6px rgba(0, 0, 0, 0.75))' }}
         >
           <img
@@ -630,7 +633,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
             type="button"
             onClick={togglePlay}
             aria-label={snap.paused ? 'Play' : 'Pause'}
-            className={`pointer-events-auto flex h-14 w-14 sm:h-20 sm:w-20 items-center justify-center rounded-full transition-transform hover:scale-120 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? '' : 'pointer-events-none'}`}
+            className={`flex h-14 w-14 sm:h-20 sm:w-20 items-center justify-center rounded-full transition-transform hover:scale-120 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? 'pointer-events-auto' : 'pointer-events-none'}`}
             style={{ filter: 'drop-shadow(0 0 8px rgba(0, 0, 0, 0.75))' }}
           >
             <img
@@ -648,7 +651,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           type="button"
           onClick={() => skip(10)}
           aria-label="Skip 10 seconds forward"
-          className={`pointer-events-auto flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full transition-transform hover:scale-115 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? '' : 'pointer-events-none'}`}
+          className={`flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full transition-transform hover:scale-115 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? 'pointer-events-auto' : 'pointer-events-none'}`}
           style={{ filter: 'drop-shadow(0 0 6px rgba(0, 0, 0, 0.75))' }}
         >
           <img

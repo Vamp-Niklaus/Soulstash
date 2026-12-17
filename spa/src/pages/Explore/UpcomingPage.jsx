@@ -10,8 +10,10 @@ export function UpcomingPage() {
   const { user } = useAuthSession();
   const adminMode = Number(user?.adminMode ?? (user?.showAdult ? 1 : 0));
 
-  const fetchUpcoming = async ({ pageParam = 1 }) => {
-    return apiFetch(`/api/upcoming?page=${pageParam}`);
+  const fetchUpcoming = async ({ pageParam = { page: 1, tmdb_page: 1 } }) => {
+    const page = typeof pageParam === 'object' ? pageParam.page : pageParam;
+    const tmdbPage = typeof pageParam === 'object' ? pageParam.tmdb_page : 1;
+    return apiFetch(`/api/upcoming?page=${page}&tmdb_page=${tmdbPage}`);
   };
 
   const {
@@ -25,21 +27,16 @@ export function UpcomingPage() {
   } = useInfiniteQuery({
     queryKey: ['upcoming', adminMode],
     queryFn: fetchUpcoming,
-    initialPageParam: 1,
+    initialPageParam: { page: 1, tmdb_page: 1 },
     staleTime: 30 * 60 * 1000,
     gcTime: 60 * 60 * 1000,
     getNextPageParam: (lastPage, allPages, lastPageParam) => {
-      const pageList = Array.isArray(lastPage?.results) ? lastPage.results : (Array.isArray(lastPage?.movies) ? lastPage.movies : (Array.isArray(lastPage) ? lastPage : []));
-      if (!pageList.length) {
-        return undefined;
-      }
-      const currentPageNum = Number(lastPageParam) || allPages.length;
-      const reportedPages = Number(lastPage?.total_pages || lastPage?.pagination?.pages);
-      const totalPages = Math.max(reportedPages > 1 ? reportedPages : 500, 50);
-      if (currentPageNum < totalPages) {
-        return currentPageNum + 1;
-      }
-      return undefined;
+      if (lastPage?.pagination?.has_more === false) return undefined;
+      const pageList = Array.isArray(lastPage?.results) ? lastPage.results : (Array.isArray(lastPage?.movies) ? lastPage.movies : []);
+      const currentPageNum = typeof lastPageParam === 'object' ? Number(lastPageParam.page) : (Number(lastPageParam) || allPages.length);
+      const nextTmdb = Number(lastPage?.pagination?.next_tmdb_page);
+      if (!nextTmdb || !pageList.length) return undefined;
+      return { page: currentPageNum + 1, tmdb_page: nextTmdb };
     },
   });
 

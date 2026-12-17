@@ -37,5 +37,10 @@ export async function applyRotationMode(mode) {
 }
 
 export async function restoreAppOrientation() {
-  await applyRotationMode(getRotationMode());
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await ScreenOrientation.unlock();
+  } catch (_) {
+    // Leave orientation with Android so its own rotate chip can appear.
+  }
 }

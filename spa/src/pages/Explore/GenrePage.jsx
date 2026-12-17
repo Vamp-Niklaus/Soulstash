@@ -1,10 +1,12 @@
 import { apiFetch } from '../../api/client.js';
 import { kartoonsFetchResponse } from '../../api/kartoons.js';
-import React, { useRef, useEffect, useMemo } from 'react';
+import React, { useRef, useEffect, useMemo, useState } from 'react';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthSession } from '../../hooks/index.js';
 import { SectionHeader } from '../../components/ui/SectionHeader.jsx';
+import { MediaKindToggle } from '../../components/ui/MediaKindToggle.jsx';
+import { mixByRatio } from '../../utils/mixMedia.js';
 import { ContentCard } from '../../components/ui/Cards/ContentCard.jsx';
 import { GridSkeleton } from '../../components/ui/Skeletons/index.js';
 import { preloadImages } from '../../utils/preload.js';
@@ -34,6 +36,7 @@ export function GenrePage() {
   const queryClient = useQueryClient();
   const { user } = useAuthSession();
   const adminMode = Number(user?.adminMode ?? (user?.showAdult ? 1 : 0));
+  const [kind, setKind] = useState('all');
 
   const genreId = id;
   const genreName = decodeURIComponent(name || '');
@@ -58,9 +61,10 @@ export function GenrePage() {
     isFetchingNextPage,
     refetch,
   } = useInfiniteQuery({
-    queryKey: ['genre', genreId, adminMode],
+    queryKey: ['genre', genreId, adminMode, kind],
     staleTime: 15 * 60 * 1000,
     initialData: () => {
+      if (kind !== 'all') return undefined;
       // Seed first page directly from router state, Home page cache, or shelf cache if available
       const stateList = location.state?.initialMovies;
       if (Array.isArray(stateList) && stateList.length > 0) {
@@ -123,94 +127,54 @@ export function GenrePage() {
         );
       };
 
-      if (gLower === 'anime' || gLower === 'kartoons-anime') {
-        const res = await kartoonsFetchResponse(`shows?page=${pageNum}&category=Anime`);
-        const json = await res.json().catch(() => ({}));
-        const raw = (Array.isArray(json?.data) ? json.data : (Array.isArray(json) ? json : []))
-          .filter(isValidImage);
-        const movies = raw.map((item) => ({
-          id: `kartoons-${item.slug}`,
-          title: item.title,
-          name: item.title,
-          poster_path: item.image || item.coverImage || '',
-          backdrop_path: item.coverImage || item.image || '',
-          media_type: 'Series',
-          release_date: item.startYear ? `${item.startYear}-01-01` : '',
-          first_air_date: item.startYear ? `${item.startYear}-01-01` : '',
-          vote_average: Number(item.rating) || 0,
-          source: 'kartoons',
-          is_kartoons: true,
-          kartoons_slug: item.slug
-        }));
-        const pages = Number(json?.pagination?.totalPages || json?.pagination?.pages || 0);
-        const hasMore = json?.pagination?.hasMore === true || (pages > pageNum) || (!pages && movies.length >= 10 && pageNum < 80);
-        return {
-          movies,
-          pagination: { page: pageNum, pages, hasMore }
-        };
-      }
-      if (gLower === 'cartoon' || gLower === 'kartoons-cartoon') {
+      if (gLower === 'anime' || gLower === 'kartoons-anime' || gLower === 'cartoon' || gLower === 'kartoons-cartoon') {
+        const category = gLower.includes('anime') ? 'Anime' : 'Cartoon';
+        const wantShows = kind !== 'movie';
+        const wantMovies = kind !== 'series';
         const [showsRes, moviesRes] = await Promise.all([
-          kartoonsFetchResponse(`shows?page=${pageNum}&category=Cartoon`).catch(() => null),
-          kartoonsFetchResponse(`movies?page=${pageNum}&category=Cartoon`).catch(() => null)
+          wantShows ? kartoonsFetchResponse(`shows?page=${pageNum}&category=${category}`).catch(() => null) : null,
+          wantMovies ? kartoonsFetchResponse(`movies?page=${pageNum}&category=${category}`).catch(() => null) : null
         ]);
         const sJson = showsRes?.ok ? await showsRes.json().catch(() => ({})) : {};
         const mJson = moviesRes?.ok ? await moviesRes.json().catch(() => ({})) : {};
-        const sRaw = (Array.isArray(sJson?.data) ? sJson.data : (Array.isArray(sJson) ? sJson : []))
-          .filter(isValidImage);
-        const mRaw = (Array.isArray(mJson?.data) ? mJson.data : (Array.isArray(mJson) ? mJson : []))
-          .filter(isValidImage);
-
-        const mappedShows = sRaw.map((item) => ({
+        const mapKartoon = (item, mediaType) => ({
           id: `kartoons-${item.slug}`,
           title: item.title,
           name: item.title,
           poster_path: item.image || item.coverImage || '',
           backdrop_path: item.coverImage || item.image || '',
-          media_type: 'Series',
-          release_date: item.startYear ? `${item.startYear}-01-01` : '',
-          first_air_date: item.startYear ? `${item.startYear}-01-01` : '',
+          media_type: mediaType,
+          release_date: (item.releaseYear || item.startYear) ? `${item.releaseYear || item.startYear}-01-01` : '',
+          first_air_date: mediaType === 'Series' && item.startYear ? `${item.startYear}-01-01` : '',
           vote_average: Number(item.rating) || 0,
+          popularity: Number(item.rating) || 0,
           source: 'kartoons',
           is_kartoons: true,
           kartoons_slug: item.slug
-        }));
-
-        const mappedMovies = mRaw.map((item) => ({
-          id: `kartoons-${item.slug}`,
-          title: item.title,
-          name: item.title,
-          poster_path: item.image || item.coverImage || '',
-          backdrop_path: item.coverImage || item.image || '',
-          media_type: 'Movie',
-          release_date: item.releaseYear ? `${item.releaseYear}-01-01` : '',
-          first_air_date: '',
-          vote_average: Number(item.rating) || 0,
-          source: 'kartoons',
-          is_kartoons: true,
-          kartoons_slug: item.slug
-        }));
-
+        });
+        const shows = (Array.isArray(sJson?.data) ? sJson.data : (Array.isArray(sJson) ? sJson : []))
+          .filter(isValidImage)
+          .map((item) => mapKartoon(item, 'Series'));
+        const films = (Array.isArray(mJson?.data) ? mJson.data : (Array.isArray(mJson) ? mJson : []))
+          .filter(isValidImage)
+          .map((item) => mapKartoon(item, 'Movie'));
         const showPages = Number(sJson?.pagination?.totalPages || sJson?.pagination?.pages || 0);
         const moviePages = Number(mJson?.pagination?.totalPages || mJson?.pagination?.pages || 0);
         const pages = Math.max(showPages, moviePages);
-        const count = mappedShows.length + mappedMovies.length;
+        const movies = kind === 'all' ? mixByRatio([...films, ...shows]) : [...films, ...shows];
         const hasMore = sJson?.pagination?.hasMore === true || mJson?.pagination?.hasMore === true
           || (pages > pageNum)
-          || (!pages && count >= 10 && pageNum < 80);
-        return {
-          movies: [...mappedShows, ...mappedMovies],
-          pagination: { page: pageNum, pages, hasMore }
-        };
+          || (!pages && movies.length >= 10 && pageNum < 80);
+        return { movies, pagination: { page: pageNum, pages, hasMore } };
       }
       if (gLower === 'bollywood' && adminMode !== 2) {
         const windowIndex = typeof pageParam === 'object' && pageParam.window != null
           ? pageParam.window
           : Math.max(0, (Number(pageNum) || 1) - 1);
-        return apiFetch(`/api/movies?genre=bollywood&limit=24&page=${pageNum}&window=${windowIndex}`);
+        return apiFetch(`/api/movies?genre=bollywood&limit=24&page=${pageNum}&window=${windowIndex}&kind=${kind}`);
       }
       const tmdbQuery = tmdbPage ? `&tmdb_page=${tmdbPage}` : '';
-      return apiFetch(`/api/movies?genre=${genreId}&limit=20&page=${pageNum}${tmdbQuery}`);
+      return apiFetch(`/api/movies?genre=${genreId}&limit=20&page=${pageNum}&kind=${kind}${tmdbQuery}`);
     },
     initialPageParam: { page: 1, tmdb_page: 1 },
     getNextPageParam: (lastPage, allPages, lastPageParam) => {
@@ -383,7 +347,7 @@ export function GenrePage() {
 
   return (
     <section className="content-section">
-      <SectionHeader title={displayGenreName} large />
+      <SectionHeader title={displayGenreName} large aside={<MediaKindToggle value={kind} onChange={setKind} />} />
 
       {isError ? (
         <div className="app-error">

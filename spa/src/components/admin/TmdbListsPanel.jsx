@@ -9,7 +9,7 @@ export function TmdbListsPanel() {
   const { data, isPending, refetch } = useQuery({
     queryKey: ['adminTmdbCollections'],
     queryFn: () => apiFetch('/api/admin/tmdb-collections/status'),
-    refetchInterval: running ? 4000 : false
+    refetchInterval: (query) => (running || query.state.data?.importing ? 4000 : false)
   });
 
   useEffect(() => {
@@ -53,8 +53,9 @@ export function TmdbListsPanel() {
             Yesterday&apos;s export is saved on the health check. This walk marks each new collection and then continues from the ones still unmarked.
           </p>
           <p className="mt-2 text-sm text-[#b7b7b7]">
-            Last file: {data?.exportDate || 'not fetched yet'}
+            Last file: {data?.exportDate || (data?.importing ? 'fetching yesterday’s file…' : 'not fetched yet')}
           </p>
+          {data?.lastError ? <p className="mt-2 text-sm text-red-300">{data.lastError}</p> : null}
         </div>
         <button
           type="button"

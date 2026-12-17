@@ -1,17 +1,19 @@
-import React, { useRef, useEffect, useMemo } from 'react';
+import React, { useRef, useEffect, useMemo, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { apiFetch } from '../../api/client.js';
 import { useAuthSession } from '../../hooks/index.js';
 import { SectionHeader } from '../../components/ui/SectionHeader.jsx';
+import { MediaKindToggle } from '../../components/ui/MediaKindToggle.jsx';
 import { ContentCard } from '../../components/ui/Cards/ContentCard.jsx';
 import { GridSkeleton } from '../../components/ui/Skeletons/index.js';
 
 export function TrendingPage() {
   const { user } = useAuthSession();
   const adminMode = Number(user?.adminMode ?? (user?.showAdult ? 1 : 0));
+  const [kind, setKind] = useState('all');
 
   const fetchTrending = async ({ pageParam = 1 }) => {
-    return apiFetch(`/api/trending?limit=36&page=${pageParam}`);
+    return apiFetch(`/api/trending?limit=36&page=${pageParam}&kind=${kind}`);
   };
 
   const {
@@ -23,7 +25,7 @@ export function TrendingPage() {
     status,
     refetch
   } = useInfiniteQuery({
-    queryKey: ['trending', adminMode],
+    queryKey: ['trending', adminMode, kind],
     queryFn: fetchTrending,
     initialPageParam: 1,
     getNextPageParam: (lastPage, allPages, lastPageParam) => {
@@ -131,7 +133,7 @@ export function TrendingPage() {
 
   return (
     <section className="content-section">
-      <SectionHeader title="Trending Now" />
+      <SectionHeader title="Trending Now" aside={<MediaKindToggle value={kind} onChange={setKind} />} />
       {status === 'error' ? (
         <div className="app-error">
           <p>{error?.message || 'Unable to load trending titles.'}</p>

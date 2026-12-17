@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -111,12 +112,25 @@ func importYesterdayCollections(ctx context.Context, db *mongo.Database, logger 
 	if err == nil && state.LastDate == stamp {
 		return nil
 	}
-	if err != nil && err != mongo.ErrNoDocuments {
+	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
 		return err
 	}
 
 	body, err := downloadCollectionExport(ctx, stamp)
+	if err != nil && strings.Contains(err.Error(), "404") {
+		older := exportDateStamp(now.AddDate(0, 0, -2))
+		if state.LastDate == older {
+			return nil
+		}
+		stamp = older
+		body, err = downloadCollectionExport(ctx, stamp)
+	}
 	if err != nil {
+		_, _ = stateCol.UpdateOne(ctx,
+			bson.M{"_id": tmdbExportStateID},
+			bson.M{"$set": bson.M{"lastError": err.Error(), "lastTriedAt": time.Now().UTC()}},
+			options.UpdateOne().SetUpsert(true),
+		)
 		return err
 	}
 	defer body.Close()
@@ -127,7 +141,7 @@ func importYesterdayCollections(ctx context.Context, db *mongo.Database, logger 
 	}
 	_, err = stateCol.UpdateOne(ctx,
 		bson.M{"_id": tmdbExportStateID},
-		bson.M{"$set": bson.M{"lastDate": stamp, "fetchedAt": time.Now().UTC(), "added": added}},
+		bson.M{"$set": bson.M{"lastDate": stamp, "fetchedAt": time.Now().UTC(), "added": added, "lastError": ""}},
 		options.UpdateOne().SetUpsert(true),
 	)
 	if err != nil {
@@ -152,6 +166,7 @@ func downloadCollectionExport(ctx context.Context, stamp string) (io.ReadCloser,
 			last = err
 			continue
 		}
+		req.Header.Set("User-Agent", "Soulstash/1.0")
 		resp, err := exportHTTP.Do(req)
 		if err != nil {
 			last = err
@@ -450,6 +465,7 @@ func (h *AdminHandler) GetTMDBCollectionStatus(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusServiceUnavailable, "Database is not connected")
 		return
 	}
+	KickTMDBCollectionImport()
 	ctx := r.Context()
 	col := h.db.Collection(mongodb.CollectionTMDBExport)
 	total, _ := col.CountDocuments(ctx, bson.M{})
@@ -460,12 +476,18 @@ func (h *AdminHandler) GetTMDBCollectionStatus(w http.ResponseWriter, r *http.Re
 		LastDate  string    `bson:"lastDate"`
 		FetchedAt time.Time `bson:"fetchedAt"`
 		Added     int       `bson:"added"`
+		LastError string    `bson:"lastError"`
 	}
 	_ = h.db.Collection(mongodb.CollectionTMDBExportLog).FindOne(ctx, bson.M{"_id": tmdbExportStateID}).Decode(&state)
+	exportMu.Lock()
+	importing := exportRunning
+	exportMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"exportDate": state.LastDate,
 		"fetchedAt":  state.FetchedAt,
 		"added":      state.Added,
+		"lastError":  state.LastError,
+		"importing":  importing,
 		"total":      total,
 		"marked":     marked,
 		"unmarked":   total - marked,

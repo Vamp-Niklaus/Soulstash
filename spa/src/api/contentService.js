@@ -12,6 +12,7 @@
 
 import { tmdbGet, tmdbTryGet } from './tmdb.js';
 import { isItemVisible } from '../utils/adultFilter.js';
+import { mixByRatio } from '../utils/mixMedia.js';
 
 const INDIAN_LANGUAGES = new Set(['hi', 'ta', 'te', 'ml', 'kn', 'bn', 'mr', 'gu', 'pa', 'ur']);
 const ANIME_COUNTRIES = new Set(['JP', 'CN', 'KR']);
@@ -44,6 +45,12 @@ export function positiveInt(raw, fallback) {
   if (!/^\d+$/.test(text)) return fallback;
   const value = Number(text);
   return value >= 1 ? value : fallback;
+}
+
+function requestedKind(query) {
+  const kind = String(query?.get('kind') || '').trim().toLowerCase();
+  if (kind === 'movie' || kind === 'series' || kind === 'all') return kind;
+  return '';
 }
 
 export function contentError(message, status) {
@@ -113,6 +120,18 @@ function isAnimeDiscoverItem(item) {
 
 function withoutAnimeItems(items) {
   return items.filter((item) => !isAnimeDiscoverItem(item));
+}
+
+function uniqueItems(items) {
+  const seen = new Set();
+  const unique = [];
+  for (const item of items) {
+    const key = `${item.media_type}:${item.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+  }
+  return unique;
 }
 
 function uniquePopularItems(items) {
@@ -202,8 +221,11 @@ export async function discoverTitles(query, { adminMode, signal }) {
   if (sortBy !== 'release_date' && sortBy !== 'vote_average') sortBy = 'popularity';
   const sortOrder = (query.get('sortOrder') || '').toLowerCase() === 'asc' ? 'asc' : 'desc';
 
+  const kind = requestedKind(query);
   const movie = { endpoint: '/3/discover/movie', params: { language: 'en-US', include_adult: String(adminMode !== 0) } };
   const tv = { endpoint: '/3/discover/tv', params: { ...movie.params } };
+  if (kind === 'movie') tv.skip = true;
+  if (kind === 'series') movie.skip = true;
 
   if (search) {
     movie.endpoint = '/3/search/movie';
@@ -230,7 +252,13 @@ export async function discoverTitles(query, { adminMode, signal }) {
   }
 
   const keepAnime = genreVal === '16';
-  const tidy = (list) => (keepAnime ? uniquePopularItems(list) : withoutAnimeItems(uniquePopularItems(list)));
+  const tidy = (list) => {
+    const unique = uniqueItems(keepAnime ? list : withoutAnimeItems(list));
+    if (kind === 'movie' || kind === 'series') {
+      return unique.sort((a, b) => num(b.popularity) - num(a.popularity));
+    }
+    return mixByRatio(unique);
+  };
 
   let items = [];
   let tmdbMaxPages = 1;
@@ -302,6 +330,7 @@ export async function discoverTitles(query, { adminMode, signal }) {
 }
 
 async function discoverBollywood(query, { adminMode, signal }) {
+  const kind = requestedKind(query);
   const page = positiveInt(query.get('page'), 1);
   const clientTmdbPage = positiveInt(query.get('tmdb_page'), 0);
   const limit = Math.min(positiveInt(query.get('limit'), 20), 100);
@@ -315,8 +344,8 @@ async function discoverBollywood(query, { adminMode, signal }) {
       with_original_language: 'hi|ta|te|ml|kn|bn|mr|pa',
       sort_by: 'popularity.desc'
     };
-    const movie = { endpoint: '/3/discover/movie', params: { ...common } };
-    const tv = { endpoint: '/3/discover/tv', params: { ...common } };
+    const movie = { endpoint: '/3/discover/movie', params: { ...common }, skip: kind === 'series' };
+    const tv = { endpoint: '/3/discover/tv', params: { ...common }, skip: kind === 'movie' };
     if (useDateWindow) {
       const [start, end] = fourMonthWindow(window);
       movie.params['primary_release_date.gte'] = start;
@@ -326,7 +355,10 @@ async function discoverBollywood(query, { adminMode, signal }) {
     }
     return fetchMovieTvPages(pages, movie, tv, signal);
   };
-  const tidy = (list) => withoutAnimeItems(uniqueBollywoodItems(list));
+  const tidy = (list) => {
+    const unique = withoutAnimeItems(uniqueBollywoodItems(list));
+    return kind === 'all' ? mixByRatio(unique) : unique;
+  };
 
   let items = [];
   let lastTmdbPage = 0;
@@ -393,7 +425,8 @@ async function discoverBollywood(query, { adminMode, signal }) {
 // ---------------------------------------------------------------------------
 
 export async function getTrending(query, { adminMode, signal }) {
-  if (adminMode === 2) {
+  const kind = requestedKind(query);
+  if (adminMode === 2 && !kind) {
     const adultQuery = new URLSearchParams(query);
     if (!adultQuery.get('sort_by')) adultQuery.set('sort_by', 'popularity.desc');
     return discoverTitles(adultQuery, { adminMode, signal });
@@ -401,25 +434,39 @@ export async function getTrending(query, { adminMode, signal }) {
 
   const page = positiveInt(query.get('page'), 1);
   const timeWindow = query.get('time_window') || 'day';
-  const params = passthroughParams(query, ['limit', 'page', 'time_window']);
+  const params = passthroughParams(query, ['limit', 'page', 'time_window', 'kind']);
   const pageNumbers = [2 * page - 1, 2 * page];
+  const types = kind === 'movie' ? ['movie'] : kind === 'series' ? ['tv'] : kind === 'all' ? ['movie', 'tv'] : ['all'];
 
   const responses = await Promise.all(
-    pageNumbers.map((p) => tmdbTryGet(`/3/trending/all/${timeWindow}`, { ...params, page: p }, { signal }))
+    types.flatMap((type) => pageNumbers.map((p) =>
+      tmdbTryGet(`/3/trending/${type}/${timeWindow}`, { ...params, page: p }, { signal })
+        .then((data) => ({ type, data }))
+    ))
   );
 
   let maxPages = 500;
   let totalResults = 1000;
-  let combined = [];
-  for (const data of responses) {
+  const movies = [];
+  const series = [];
+  for (const entry of responses) {
+    const data = entry?.data;
     if (!data) continue;
     const totalPages = Math.trunc(num(data.total_pages));
     if (totalPages > 0 && (totalPages < maxPages || maxPages === 500)) maxPages = totalPages;
     const total = Math.trunc(num(data.total_results));
     if (total > 0) totalResults = total;
-    if (Array.isArray(data.results)) combined.push(...data.results);
+    const mediaType = entry.type === 'tv' ? 'Series' : entry.type === 'movie' ? 'Movie' : '';
+    for (const item of Array.isArray(data.results) ? data.results : []) {
+      if (!isObject(item)) continue;
+      if (mediaType) item.media_type = mediaType;
+      else if (item.media_type === 'tv') item.media_type = 'Series';
+      else if (item.media_type === 'movie') item.media_type = 'Movie';
+      (String(item.media_type).toLowerCase() === 'series' ? series : movies).push(item);
+    }
   }
 
+  let combined = kind === 'all' ? mixByRatio([...movies, ...series]) : [...movies, ...series];
   if (!combined.length && timeWindow === 'day' && pageNumbers[0] > 10) {
     const weekData = await tmdbTryGet('/3/trending/all/week', { page: Math.max(1, page - 10) }, { signal });
     if (Array.isArray(weekData?.results)) combined = weekData.results;
@@ -427,6 +474,7 @@ export async function getTrending(query, { adminMode, signal }) {
 
   const payload = { results: combined };
   filterResults(payload, adminMode);
+  if (kind === 'all') payload.results = mixByRatio(payload.results);
   return {
     page,
     results: payload.results,
@@ -437,7 +485,8 @@ export async function getTrending(query, { adminMode, signal }) {
 }
 
 export async function getPopular(query, { adminMode, signal }) {
-  const mediaType = (query.get('type') || '').trim().toLowerCase();
+  const kind = requestedKind(query);
+  const mediaType = kind === 'series' ? 'tv' : kind === 'movie' ? 'movie' : (query.get('type') || '').trim().toLowerCase();
   if (mediaType === 'tv' || mediaType === 'series') {
     let data;
     try {
@@ -459,11 +508,11 @@ export async function getPopular(query, { adminMode, signal }) {
 
   const responses = await Promise.all(
     targetPages.flatMap((p) => [
-      tmdbTryGet('/3/discover/movie', { ...common, 'primary_release_date.lte': today, page: p }, { signal })
+      kind === 'series' ? null : tmdbTryGet('/3/discover/movie', { ...common, 'primary_release_date.lte': today, page: p }, { signal })
         .then((data) => ({ page: p, type: 'movie', data })),
-      tmdbTryGet('/3/discover/tv', { ...common, 'first_air_date.lte': today, page: p }, { signal })
+      kind === 'movie' ? null : tmdbTryGet('/3/discover/tv', { ...common, 'first_air_date.lte': today, page: p }, { signal })
         .then((data) => ({ page: p, type: 'tv', data }))
-    ])
+    ].filter(Boolean))
   );
 
   const moviePageData = new Map();
@@ -493,7 +542,10 @@ export async function getPopular(query, { adminMode, signal }) {
     const pageItems = [];
     if (moviePageData.has(p)) pageItems.push(...discoverItems(moviePageData.get(p), 'Movie', adminMode));
     if (seriesPageData.has(p)) pageItems.push(...discoverItems(seriesPageData.get(p), 'Series', adminMode));
-    items = uniquePopularItems([...items, ...withoutAnimeItems(pageItems)]);
+    const pageItemsUnique = withoutAnimeItems(pageItems);
+    items = kind === 'all' || !kind
+      ? mixByRatio(uniqueItems([...items, ...pageItemsUnique]))
+      : uniquePopularItems([...items, ...pageItemsUnique]);
   }
   items = items.slice(0, targetCount);
 
@@ -529,14 +581,19 @@ export async function getUpcoming(query, { adminMode, signal }) {
   const page = positiveInt(query.get('page'), 1);
   const today = todayUtc();
   const targetCount = 20;
+  let currentTmdbPage = positiveInt(query.get('tmdb_page'), (page - 1) * 3 + 1);
 
   const items = [];
   const seen = new Set();
-
-  let currentTmdbPage = page;
   let totalPages = 1;
   let totalResults = 0;
-  for (let attempts = 0; items.length < targetCount && attempts < 4; attempts++) {
+  let hasMore = true;
+
+  for (let attempts = 0; items.length < targetCount && attempts < 3; attempts++) {
+    if (currentTmdbPage > totalPages && attempts > 0) {
+      hasMore = false;
+      break;
+    }
     const data = await tmdbTryGet('/3/discover/movie', {
       language: 'en-US',
       page: currentTmdbPage,
@@ -544,8 +601,13 @@ export async function getUpcoming(query, { adminMode, signal }) {
       sort_by: 'popularity.desc',
       'primary_release_date.gte': today
     }, { signal });
-    if (!data) break;
-    totalPages = Math.max(totalPages, Math.trunc(num(data.total_pages)));
+    currentTmdbPage += 1;
+    if (!data) {
+      hasMore = false;
+      break;
+    }
+    const reported = Math.trunc(num(data.total_pages));
+    if (reported > 0) totalPages = reported;
     totalResults = Math.max(totalResults, Math.trunc(num(data.total_results)));
     for (const item of discoverUpcomingItems(data, adminMode)) {
       const id = String(item.id);
@@ -554,9 +616,8 @@ export async function getUpcoming(query, { adminMode, signal }) {
       items.push(item);
       if (items.length >= targetCount) break;
     }
-    currentTmdbPage++;
+    if (currentTmdbPage > totalPages) hasMore = false;
   }
-  if (totalPages < 1) totalPages = 500;
 
   return {
     movies: items,
@@ -564,7 +625,14 @@ export async function getUpcoming(query, { adminMode, signal }) {
     page,
     total_pages: totalPages,
     total_results: totalResults,
-    pagination: { page, limit: items.length, total: totalResults, pages: totalPages }
+    pagination: {
+      page,
+      limit: items.length,
+      total: totalResults,
+      pages: totalPages,
+      next_tmdb_page: currentTmdbPage,
+      has_more: hasMore && currentTmdbPage <= totalPages
+    }
   };
 }
 

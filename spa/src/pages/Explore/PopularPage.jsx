@@ -1,17 +1,19 @@
-import React, { useRef, useEffect, useMemo } from 'react';
+import React, { useRef, useEffect, useMemo, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { apiFetch } from '../../api/client.js';
 import { useAuthSession } from '../../hooks/index.js';
 import { SectionHeader } from '../../components/ui/SectionHeader.jsx';
+import { MediaKindToggle } from '../../components/ui/MediaKindToggle.jsx';
 import { ContentCard } from '../../components/ui/Cards/ContentCard.jsx';
 import { GridSkeleton } from '../../components/ui/Skeletons/index.js';
 
 export function PopularPage() {
   const { user } = useAuthSession();
   const adminMode = Number(user?.adminMode ?? (user?.showAdult ? 1 : 0));
+  const [kind, setKind] = useState('all');
 
   const fetchPopular = async ({ pageParam = 1 }) => {
-    return apiFetch(`/api/popular?limit=36&page=${pageParam}`);
+    return apiFetch(`/api/popular?limit=36&page=${pageParam}&kind=${kind}`);
   };
 
   const {
@@ -23,7 +25,7 @@ export function PopularPage() {
     status,
     refetch
   } = useInfiniteQuery({
-    queryKey: ['popular', adminMode],
+    queryKey: ['popular', adminMode, kind],
     queryFn: fetchPopular,
     initialPageParam: 1,
     getNextPageParam: (lastPage, allPages, lastPageParam) => {
@@ -106,7 +108,7 @@ export function PopularPage() {
 
   return (
     <section className="content-section">
-      <SectionHeader title="Popular" large />
+      <SectionHeader title="Popular" large aside={<MediaKindToggle value={kind} onChange={setKind} />} />
       {status === 'error' ? (
         <div className="app-error">
           <p>{error?.message || 'Unable to load popular titles.'}</p>

@@ -3,6 +3,10 @@ package app.soul.soulstash;
 import android.os.Build;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.content.pm.ActivityInfo;
+import android.provider.Settings;
+import android.view.OrientationEventListener;
+import android.view.Surface;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -28,6 +32,7 @@ public class MainActivity extends BridgeActivity {
     private WebChromeClient.CustomViewCallback customViewCallback;
     private float currentScale = 1.0f;
     private boolean playerImmersive = false;
+    private OrientationEventListener orientationListener;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -53,6 +58,7 @@ public class MainActivity extends BridgeActivity {
             window.setDecorFitsSystemWindows(false);
         }
         applySystemBars();
+        watchDeviceRotation();
 
         // Back button - navigate web history instead of closing app
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -145,11 +151,49 @@ public class MainActivity extends BridgeActivity {
         controller.setAppearanceLightNavigationBars(false);
         if (playerImmersive) {
             controller.hide(WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.navigationBars());
+            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         } else {
-            controller.show(WindowInsetsCompat.Type.statusBars());
-            controller.hide(WindowInsetsCompat.Type.navigationBars());
+            // Leave the system bars available. Android draws its own rotate chip there when the
+            // phone is turned while rotation lock is on. Hiding the navigation bar suppresses it.
+            controller.show(WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.navigationBars());
+            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_BARS_BY_TOUCH);
         }
-        controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+    }
+
+    // Tell Android the device was turned. The system shows its own rotate button; this app does not.
+    private void watchDeviceRotation() {
+        orientationListener = new OrientationEventListener(this) {
+            @Override
+            public void onOrientationChanged(int orientation) {
+                if (playerImmersive || customView != null || orientation == ORIENTATION_UNKNOWN) return;
+                int autoRotate = 0;
+                try {
+                    autoRotate = Settings.System.getInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION);
+                } catch (Settings.SettingNotFoundException ignored) {
+                    return;
+                }
+                if (autoRotate != 0) return;
+                int display = getWindowManager().getDefaultDisplay().getRotation();
+                boolean deviceLandscape = (orientation > 45 && orientation < 135) || (orientation > 225 && orientation < 315);
+                boolean screenLandscape = display == Surface.ROTATION_90 || display == Surface.ROTATION_270;
+                if (deviceLandscape != screenLandscape) {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+                }
+            }
+        };
+        if (orientationListener.canDetectOrientation()) orientationListener.enable();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (orientationListener != null && orientationListener.canDetectOrientation()) orientationListener.enable();
+    }
+
+    @Override
+    public void onPause() {
+        if (orientationListener != null) orientationListener.disable();
+        super.onPause();
     }
 
     @Override
