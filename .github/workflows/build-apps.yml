@@ -194,7 +194,23 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon assembleRelease
+          attempt=1
+          while [ "$attempt" -le 4 ]; do
+            set +e
+            ./gradlew --no-daemon assembleRelease > "$RUNNER_TEMP/gradle.log" 2>&1
+            code=$?
+            set -e
+            cat "$RUNNER_TEMP/gradle.log"
+            if [ "$code" -eq 0 ]; then
+              exit 0
+            fi
+            if ! grep -q "status code 429" "$RUNNER_TEMP/gradle.log" || [ "$attempt" -ge 4 ]; then
+              exit "$code"
+            fi
+            echo "Maven Central returned 429. Retry ${attempt} of 3."
+            attempt=$((attempt + 1))
+            sleep $((attempt * 25))
+          done
 
       - name: Rename and Stage APK
         run: |

@@ -3,6 +3,8 @@
 buildscript {
     repositories {
         google()
+        // GitHub runners get HTTP 429 from repo.maven.apache.org. Google's copy is the same Central content.
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
     }
     dependencies {
@@ -16,6 +18,7 @@ apply from: "variables.gradle"
 allprojects {
     repositories {
         google()
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
     }
 }
