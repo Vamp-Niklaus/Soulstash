@@ -253,6 +253,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	startKartoonsMaintenance()
+	handler.KickTMDBCollectionImport()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -279,6 +280,7 @@ func (s *Server) handleCronHealth(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	startKartoonsMaintenance()
+	handler.KickTMDBCollectionImport()
 	uptime := time.Since(s.startTime)
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)

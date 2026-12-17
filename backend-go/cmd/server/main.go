@@ -110,6 +110,7 @@ func main() {
 	contentHandler := handler.NewContentHandler(tmdbClient, ratingsSvc, adultEngine, userRepo, cfg.JWTSecret, cfg.WatchmodeAPIKey)
 	if mongoClient != nil {
 		contentHandler.SetDatabase(mongoClient.Database())
+		handler.ConfigureTMDBExport(mongoClient.Database(), logger)
 	}
 	pagesHandler := handler.NewPagesHandler(cfg.IsProduction)
 

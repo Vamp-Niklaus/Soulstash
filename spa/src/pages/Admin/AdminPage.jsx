@@ -10,6 +10,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { TrafficPanel } from '../../components/admin/TrafficPanel.jsx';
 import { AdultFilterTreePanel } from '../../components/admin/AdultFilterTreePanel.jsx';
 import { KartoonsTokensPanel } from '../../components/admin/KartoonsTokensPanel.jsx';
+import { TmdbListsPanel } from '../../components/admin/TmdbListsPanel.jsx';
 
 // Quick inline component if it was missing before, or just keep it as is if it was working
 function DetailStat({ label, value }) {
@@ -163,6 +164,14 @@ export function AdminPage() {
               >
                 Kartoons Tokens
               </button>
+              <button
+                className={`pb-3 text-2xl md:text-3xl font-semibold transition-colors ${
+                  activeTab === 'tmdbLists' ? 'text-white border-b-2 border-[#8f44f0]' : 'text-[#a6a6a6] hover:text-white'
+                }`}
+                onClick={() => setActiveTab('tmdbLists')}
+              >
+                TMDB Lists
+              </button>
             </div>
             <p className="text-[#b7b7b7] mt-4 max-w-2xl">
               {activeTab === 'users'
@@ -171,6 +180,8 @@ export function AdminPage() {
                 ? 'Real-time API traffic and usage analytics.'
                 : activeTab === 'kartoons'
                 ? 'Kartoons account tokens used by the backend proxy. Tokens are masked after saving.'
+                : activeTab === 'tmdbLists'
+                ? 'Daily TMDB collection file. Marking decides adult and the average vote before a list is shown.'
                 : 'Customizable decision tree rule engine for classifying adult and low-vote spam content.'}
             </p>
           </div>
@@ -333,6 +344,10 @@ export function AdminPage() {
 
       {activeTab === 'kartoons' && (
         <KartoonsTokensPanel />
+      )}
+
+      {activeTab === 'tmdbLists' && (
+        <TmdbListsPanel />
       )}
     </div>
   );

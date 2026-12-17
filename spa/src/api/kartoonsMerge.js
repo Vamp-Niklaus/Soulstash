@@ -144,12 +144,13 @@ function catalogCardMatches(card, names, year, poster) {
   return titleHit || posterHit;
 }
 
-async function searchScraped(query, type) {
+async function searchScraped(query, type, year = 0) {
   const value = kString(query).trim();
   if (value.length < 2) return [];
+  const yearParam = year ? `&year=${encodeURIComponent(String(year))}` : '';
   try {
     const json = await klFetchJson(
-      `/api/kartoons/search?q=${encodeURIComponent(value)}&type=${type}&limit=20`,
+      `/api/kartoons/search?q=${encodeURIComponent(value)}&type=${type}&limit=20${yearParam}`,
       { timeoutMs: 8000 }
     );
     return Array.isArray(json?.data) ? json.data : [];
@@ -184,7 +185,7 @@ export async function findScrapedKartoon(detail, kind) {
   const queries = [...new Set(names.flatMap((name) => getKartoonsSearchQueries(cleanTitle(name))))];
   const seen = new Set();
   for (const query of queries) {
-    const cards = await searchScraped(query, type);
+    const cards = await searchScraped(query, type, year);
     for (const card of cards) {
       const slug = kString(card.slug);
       if (!slug || seen.has(slug)) continue;

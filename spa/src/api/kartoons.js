@@ -310,7 +310,7 @@ export async function searchKartoonsAll(query, { signal } = {}) {
   const value = String(query || '').trim();
   if (value.length < 2) return { data: [], source: 'kl' };
   try {
-    const json = await klFetchJson(`/api/kartoons/search?q=${encodeURIComponent(value)}&type=all&limit=20`, { signal });
+    const json = await klFetchJson(`/api/kartoons/search?q=${encodeURIComponent(value)}&type=all&limit=20`, { signal, timeoutMs: 8000 });
     return { data: Array.isArray(json?.data) ? json.data : [], source: 'kl' };
   } catch {
     return { data: [], source: 'kl-error' };

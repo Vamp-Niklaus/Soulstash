@@ -333,6 +333,13 @@ func (h *ContentHandler) SearchTMDBCollections(w http.ResponseWriter, r *http.Re
 		}
 	}
 
+	// 3. Once the daily export has been marked, lists come only from that store.
+	if h.catalogReady(ctx) {
+		tmdbResults := h.searchStoredCollections(ctx, query, adminMode)
+		writeJSON(w, http.StatusOK, map[string]any{"query": query, "results": append(letterboxdMatches, tmdbResults...)})
+		return
+	}
+
 	// 3. Search TMDB collections
 	data, err := h.tmdbClient.Get(ctx, "/3/search/collection", map[string]string{
 		"query":         query,
@@ -478,6 +485,10 @@ func (h *ContentHandler) resolveCollectionByName(ctx context.Context, name strin
 func (h *ContentHandler) GetFeaturedTMDBCollections(w http.ResponseWriter, r *http.Request) {
 	adminMode := h.searchAdminMode(r)
 	pageStr := strings.TrimSpace(r.URL.Query().Get("page"))
+	if entries, ok := h.featuredFromCatalog(r.Context(), adminMode, featuredPage(r), featuredLimit(r)); ok {
+		writeJSON(w, http.StatusOK, entries)
+		return
+	}
 	limitStr := strings.TrimSpace(r.URL.Query().Get("limit"))
 
 	// Non-paginated request: backward compatibility (loads initial pool of featured franchises)

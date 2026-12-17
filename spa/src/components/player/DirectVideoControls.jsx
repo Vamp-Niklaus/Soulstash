@@ -350,13 +350,13 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   };
 
   // Click or tap on the empty video area (not on a control).
-  // Mouse: one click plays or pauses; a double-click also toggles fullscreen (see onDoubleClick).
-  // Touch: one tap plays or pauses after a short wait, a double-tap on the left or right side
-  // seeks 10 seconds (further taps keep seeking), and a double-tap in the middle toggles fullscreen.
+  // Play and pause happen only from the play button. A double-tap on the left or right
+  // side seeks 10 seconds (further taps keep seeking), and a double-tap in the middle
+  // toggles fullscreen.
   const onBackgroundClick = (e) => {
     if (e.target !== e.currentTarget) return;
     if (menu) { setMenu(null); return; }
-    if (pointerTypeRef.current !== 'touch') { togglePlay(); return; }
+    if (pointerTypeRef.current !== 'touch') return;
 
     const rect = e.currentTarget.getBoundingClientRect();
     const x = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
@@ -385,7 +385,6 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       return;
     }
     tap.streak = false;
-    tap.playTimer = window.setTimeout(togglePlay, DOUBLE_TAP_MS);
   };
 
   const onOverlayKey = (e) => {
@@ -514,7 +513,6 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       onKeyDown={onOverlayKey}
       onClick={onBackgroundClick}
       onDoubleClick={(e) => {
-        // The two clicks have already paused and resumed, so playback is unchanged.
         if (e.target === e.currentTarget && pointerTypeRef.current !== 'touch' && !menu) onToggleFullscreen?.();
       }}
     >

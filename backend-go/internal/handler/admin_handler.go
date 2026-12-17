@@ -81,6 +81,9 @@ func (h *AdminHandler) RegisterRoutes(r chi.Router) {
 		admin.Get("/kartoons-tokens", h.GetKartoonsTokens)
 		admin.Put("/kartoons-tokens", h.PutKartoonsTokens)
 		admin.Post("/kartoons-tokens/refresh", h.RefreshKartoonsTokens)
+
+		admin.Get("/tmdb-collections/status", h.GetTMDBCollectionStatus)
+		admin.Post("/tmdb-collections/mark", h.MarkTMDBCollections)
 	})
 }
 

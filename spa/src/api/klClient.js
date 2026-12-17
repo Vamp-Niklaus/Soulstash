@@ -47,7 +47,10 @@ export async function klFetchJson(path, { signal, timeoutMs = 3000, method = 'GE
     klDownUntil = 0;
     return json;
   } catch (error) {
-    if (tripBreaker && (error?.name === 'AbortError' || error?.name === 'TypeError')) {
+    // A new keystroke aborts the previous search. That is not an outage, so it must
+    // not silence the next catalog request. Only a timeout or a network failure does.
+    const callerAborted = Boolean(signal?.aborted);
+    if (tripBreaker && !callerAborted && (error?.name === 'AbortError' || error?.name === 'TypeError')) {
       klDownUntil = Date.now() + 30_000;
     }
     throw error;

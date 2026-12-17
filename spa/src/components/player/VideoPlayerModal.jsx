@@ -2492,9 +2492,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                     handleNextEpisodeClick();
                     setMenuOpen(false);
                   }}
-                  className="shrink-0 rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-black sm:text-sm"
+                  className="ml-4 shrink-0 inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/5 px-4 py-1.5 text-xs font-medium text-white/90 transition-colors hover:bg-white/15 sm:ml-6 sm:text-sm"
                   aria-label="Next"
                 >
+                  <i className="fas fa-forward text-[10px]" />
                   Next
                 </button>
               )}

@@ -23,6 +23,8 @@ const (
 	CollectionAdminSettings = "admin_setting_monolith"
 	CollectionPasswordReset = "password_resets"
 	CollectionLetterboxd    = "letterboxd_collections"
+	CollectionTMDBExport    = "tmdb_export_collections"
+	CollectionTMDBExportLog = "tmdb_export_state"
 
 	DocIDRatingsMetrics = "ratings_api_counters"
 	DocIDMultimovies    = "multimovies"
