@@ -173,7 +173,8 @@ export function mergeKartoonsSearchResults(soulstashResults = [], kartoonPayload
   const merged = soulItems.map((item, index) => {
     const kartIndex = soulToKart.get(index);
     if (kartIndex === undefined) return item;
-    return { ...item, kartoons: toKartoonsMetadata(kartItems[kartIndex]) };
+    const kartoons = toKartoonsMetadata(kartItems[kartIndex]);
+    return { ...item, kartoons, kartoons_slug: kartoons.slug || '' };
   });
 
   const extras = kartItems

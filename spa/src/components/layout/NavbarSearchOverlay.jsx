@@ -134,7 +134,8 @@ export function NavbarSearchOverlay({
       navigate(`/kartoons/${encodeURIComponent(item.kartoons.slug)}${movieQuery}`);
       return;
     }
-    navigate(mediaRoute(item));
+    const kartoonsSlug = item.kartoons?.slug || item.kartoons_slug || '';
+    navigate(mediaRoute(item), kartoonsSlug ? { state: { kartoonsSlug } } : undefined);
   }, [navigate, onClose]);
 
   const { focusedIndex, setFocusedIndex, resultButtonsRef, tabButtonsRef, TAB_VALUES } =
@@ -253,11 +254,15 @@ export function NavbarSearchOverlay({
                         className={`w-full flex items-center gap-3 rounded-lg p-3 text-left border outline-none bg-[#171717] border-transparent hover:bg-[#1d1d1d] tv-focus-card ${focusedIndex === index ? 'is-focused' : ''}`}>
                         <div className="h-20 w-14 shrink-0 overflow-hidden rounded-md bg-[#252833]">
                           {image ? (
-                            <img src={item.media_type === 'User' ? image : imageUrl(image, 'w300_and_h450_face')} alt={title}
+                            <img src={item.media_type === 'User' ? image : imageUrl(image, 'w300_and_h450_face')} alt=""
                               className="h-full w-full object-cover"
-                              onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = fallbackImage; }} />
-                          ) : (
-                            <img src={fallbackImage} alt={title} className="h-full w-full object-cover" />
+                              onError={(event) => {
+                                event.currentTarget.onerror = null;
+                                if (item.media_type === 'Collection') event.currentTarget.remove();
+                                else event.currentTarget.src = fallbackImage;
+                              }} />
+                          ) : item.media_type === 'Collection' ? null : (
+                            <img src={fallbackImage} alt="" className="h-full w-full object-cover" />
                           )}
                         </div>
                         <div className="min-w-0 flex-1 overflow-hidden">

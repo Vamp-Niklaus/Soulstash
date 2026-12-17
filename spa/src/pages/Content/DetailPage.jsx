@@ -454,7 +454,7 @@ export function DetailPage({ type }) {
   );
 
   return (
-    <div className="space-y-10">
+    <div className="min-h-[100dvh] space-y-10">
 
       {/* 1. Hero — backdrop, poster, metadata, action buttons */}
       <DetailHero

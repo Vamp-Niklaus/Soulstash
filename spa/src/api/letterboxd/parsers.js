@@ -91,16 +91,19 @@ export function parseSearchHtml(html) {
     const countText = (card.textContent || '').replace(/,/g, '');
     const count = countText.match(/(\d+)\s*films?/i);
     const posterTasks = [];
-    card.querySelectorAll('[data-item-slug], [data-film-slug]').forEach((film) => {
-      if (posterTasks.length >= 3) return;
+    const builtPosters = [];
+    card.querySelectorAll('[data-item-slug], [data-film-slug], .film-poster').forEach((film) => {
+      if (builtPosters.length >= 4 && posterTasks.length >= 3) return;
       const slug = filmSlugFrom(film);
+      const built = posterUrlForItem(film, film, slug);
+      if (built && builtPosters.length < 4) builtPosters.push(built);
       let key = '';
       try {
         key = JSON.parse(film.getAttribute('data-resolvable-poster-path') || '{}').cacheBustingKey || '';
       } catch {
         key = '';
       }
-      if (slug && key) posterTasks.push({ slug, key });
+      if (slug && key && posterTasks.length < 3) posterTasks.push({ slug, key });
     });
     results.push({
       slug: `${owner}--${listSlug}`,
@@ -110,7 +113,10 @@ export function parseSearchHtml(html) {
       url,
       expectedCount: count ? Number(count[1]) : 0,
       description: (card.querySelector('.body-text, .list-description')?.textContent || '').trim(),
-      previewImages: [...card.querySelectorAll('img')].map((img) => pickPosterSrc(img, img.parentElement)).filter(Boolean).slice(0, 5),
+      previewImages: [...new Set([
+        ...builtPosters,
+        ...[...card.querySelectorAll('img')].map((img) => pickPosterSrc(img, img.parentElement)).filter(Boolean)
+      ])].slice(0, 5),
       posterTasks,
       source: 'letterboxd-live'
     });

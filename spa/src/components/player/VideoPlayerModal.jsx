@@ -15,8 +15,7 @@ import {
   fetchKartoonsStremioStreams,
   resolveKartoonsEpisodeId,
   resolveKartoonsMovieId,
-  searchKartoonsShows,
-  searchKartoonsMovies
+  searchKartoonsAll
 } from '../../api/kartoons.js';
 import { findKartoonsMatch } from '../../utils/kartoonsSearch.js';
 import { useAppLayoutMode } from '../../hooks/useAppLayoutMode.js';
@@ -1060,18 +1059,17 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             .trim();
 
           if (cleanTitle.length >= 2) {
-            if (isMovie) {
-              const res = await searchKartoonsMovies(cleanTitle).catch(() => ({ data: [] }));
-              const match = findKartoonsMatch(request, res?.data || []);
-              if (match?.slug) {
-                streamId = await resolveKartoonsMovieId(match.slug).catch(() => null);
-              }
-            } else {
-              const res = await searchKartoonsShows(cleanTitle).catch(() => ({ data: [] }));
-              const match = findKartoonsMatch(request, res?.data || []);
-              if (match?.slug) {
-                streamId = await resolveKartoonsEpisodeId(match.slug, season, episode).catch(() => null);
-              }
+            const kartoonQuery = cleanTitle.replace(/([a-z])(\d)/gi, '$1 $2').replace(/(\d)([a-z])/gi, '$1 $2').replace(/\s+/g, ' ').trim();
+            const res = await searchKartoonsAll(kartoonQuery).catch(() => ({ data: [] }));
+            const rows = (res?.data || []).filter((item) => (isMovie ? item.type === 'movie' : item.type !== 'movie'));
+            const match = findKartoonsMatch(
+              { ...request, media_type: isMovie ? 'movie' : 'tv', title: cleanTitle, name: cleanTitle },
+              rows
+            );
+            if (match?.slug) {
+              streamId = isMovie
+                ? await resolveKartoonsMovieId(match.slug).catch(() => null)
+                : await resolveKartoonsEpisodeId(match.slug, season, episode).catch(() => null);
             }
           }
         }
@@ -2459,40 +2457,32 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           <div className="min-h-16 flex-1" />
 
           {/* Bottom Bar */}
-          <div className="grid gap-3 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 pb-5 pt-12 sm:px-6">
-            {quickSources.length > 0 && (
-              <div className="grid gap-1.5 min-w-0">
-                <div className="text-[11px] font-semibold uppercase tracking-widest text-white/50">
-                  Quick sources
-                </div>
-                <div className="flex w-full min-w-0 flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain pb-1">
-                  {quickSources.map((source) => {
-                    const isActive = Boolean(activeUrl && source.url && activeUrl === source.url);
-                    return (
-                      <button
-                        key={source.id}
-                        type="button"
-                        data-player-source="true"
-                        data-active-source={isActive}
-                        onClick={() => {
-                          handleSelectSource(source);
-                          setMenuOpen(false);
-                        }}
-                        className={`shrink-0 rounded-full border px-4 py-1.5 text-xs sm:text-sm font-medium transition-colors ${
-                          isActive
-                            ? 'border-red-600 bg-red-600 text-white'
-                            : 'border-white/20 bg-white/5 text-white/90 hover:bg-white/15'
-                        }`}
-                      >
-                        {source.label}
-                      </button>
-                    );
-                  })}
-                </div>
+          <div className="bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 pb-5 pt-12 sm:px-6">
+            <div className="flex items-center gap-2">
+              <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain">
+                {quickSources.map((source) => {
+                  const isActive = Boolean(activeUrl && source.url && activeUrl === source.url);
+                  return (
+                    <button
+                      key={source.id}
+                      type="button"
+                      data-player-source="true"
+                      data-active-source={isActive}
+                      onClick={() => {
+                        handleSelectSource(source);
+                        setMenuOpen(false);
+                      }}
+                      className={`shrink-0 rounded-full border px-4 py-1.5 text-xs sm:text-sm font-medium transition-colors ${
+                        isActive
+                          ? 'border-red-600 bg-red-600 text-white'
+                          : 'border-white/20 bg-white/5 text-white/90 hover:bg-white/15'
+                      }`}
+                    >
+                      {source.label}
+                    </button>
+                  );
+                })}
               </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2">
               {canShowNextEpisode && (
                 <button
                   type="button"
@@ -2502,11 +2492,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                     handleNextEpisodeClick();
                     setMenuOpen(false);
                   }}
-                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
-                  aria-label="Next episode"
-                  title="Next episode"
+                  className="shrink-0 rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-black sm:text-sm"
+                  aria-label="Next"
                 >
-                  <i className="fas fa-step-forward text-xs" />
+                  Next
                 </button>
               )}
               {(inlineCapableRef.current || !Capacitor.isNativePlatform()) && (
@@ -2521,15 +2510,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   }}
                   aria-label={inlineOpen ? 'Full screen' : 'Exit full screen'}
                   title={inlineOpen ? 'Full screen' : 'Exit full screen'}
-                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
                 >
                   <i className={`fas ${inlineOpen ? 'fa-expand' : 'fa-compress'} text-sm`} />
                 </button>
               )}
             </div>
-            <p className="hidden text-center text-xs text-white/45 sm:block">
-              Use the source&apos;s own controls to play, pause and pick subtitles. Press Back or Esc to toggle this menu.
-            </p>
           </div>
         </div>
       )}

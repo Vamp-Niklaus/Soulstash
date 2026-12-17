@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { apiFetch, streamApiFetch } from '../api/client.js';
 import { mergeSearchResults } from '../utils/formatters.js';
-import { getKartoonsSearchQueries, KARTOONS_LIVE_SEARCH_ALWAYS, searchKartoonsAll, searchKartoonsLive } from '../api/kartoons.js';
+import { getKartoonsSearchQueries, searchKartoonsAll } from '../api/kartoons.js';
 import { LETTERBOXD_LIVE } from '../api/letterboxd/env.js';
 import { searchListsLive } from '../api/letterboxd/service.js';
 import { mergeKartoonsSearchResults } from '../utils/kartoonsSearch.js';
@@ -215,14 +215,13 @@ export function useSearchAutocomplete(searchQuery, searchTab, searchOpen, user) 
           ? getKartoonsSearchQueries(searchQuery.trim())
           : [searchQuery.trim()];
         const primaryQuery = queryVariants[0] || searchQuery.trim();
-        const wantLive = searchTab === 'content' && KARTOONS_LIVE_SEARCH_ALWAYS && primaryQuery.length >= 3;
-        const livePromise = wantLive ? searchKartoonsLive(primaryQuery, { signal: controller.signal }) : null;
+        const kartoonQuery = primaryQuery.replace(/([a-z])(\d)/gi, '$1 $2').replace(/(\d)([a-z])/gi, '$1 $2').replace(/\s+/g, ' ').trim();
         const [soulSettled, klSearch] = await Promise.all([
           Promise.allSettled(queryVariants.map((q) => apiFetch(
             `/api/search?q=${encodeURIComponent(q)}&limit=20${endpointType}&page=1`,
             { signal: controller.signal }
           ))),
-          searchTab === 'content' ? searchKartoonsAll(primaryQuery, { signal: controller.signal }) : Promise.resolve({ data: [], source: 'kl' })
+          searchTab === 'content' ? searchKartoonsAll(kartoonQuery, { signal: controller.signal }) : Promise.resolve({ data: [], source: 'kl' })
         ]);
 
         if (!ignore) {
@@ -256,27 +255,6 @@ export function useSearchAutocomplete(searchQuery, searchTab, searchOpen, user) 
             hasMore,
             timestamp: Date.now()
           });
-          setSearchLoading(false);
-          if (livePromise) {
-            const liveSearch = await livePromise;
-            if (!ignore) {
-              const bySlug = new Map(klRows.filter((item) => item?.slug).map((item) => [item.slug, item]));
-              (liveSearch?.data || []).forEach((item) => {
-                if (item?.slug && !bySlug.has(item.slug)) bySlug.set(item.slug, item);
-              });
-              const mergedPayload = { data: [...bySlug.values()] };
-              const mergedResults = mergeKartoonsSearchResults(soulMerged, mergedPayload);
-              allResultsRef.current = mergedResults;
-              kartoonResultsRef.current = mergedPayload;
-              setSearchResults(mergedResults);
-              searchCacheRef.current.set(cacheKey, {
-                results: mergedResults,
-                kartoons: mergedPayload,
-                hasMore,
-                timestamp: Date.now()
-              });
-            }
-          }
         }
       } catch (error) {
         if (error?.name === 'AbortError') return;

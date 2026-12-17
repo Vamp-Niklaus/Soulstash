@@ -208,9 +208,17 @@ export async function resolveKartoonsMovieId(slug) {
   if (!slug) return null;
   if (/^[0-9a-f]{24}$/i.test(slug)) return slug;
 
+  try {
+    const json = await klFetchJson(`/api/kartoons/movies/${encodeURIComponent(slug)}`, { timeoutMs: 8000 });
+    const id = json?.data?._id || json?.data?.kartoonsId;
+    if (id) return id;
+  } catch {
+    // Scraped detail missed this slug. The live lookup below is the backup.
+  }
+
   // 1. Fast direct movie detail lookup (returns exact _id and preserves related metadata)
   try {
-    const res = await kartoonsFetchResponse(`movies/${encodeURIComponent(slug)}`, { cache: 'no-store' });
+    const res = await kartoonsFetchResponse(`movies/${encodeURIComponent(slug)}`, { cache: 'no-store', skipKl: true });
     if (res.ok) {
       const json = await res.json();
       if (json?.data?._id) return json.data._id;
@@ -239,7 +247,17 @@ export async function resolveKartoonsMovieId(slug) {
 export async function resolveKartoonsEpisodeId(slug, season, episode) {
   const key = `${slug}|${season}|${episode}`;
   if (_episodeIdCache[key]) return _episodeIdCache[key];
-  let eps = await fetchKartoonsEpisodes(slug, season);
+  let eps = [];
+  try {
+    const json = await klFetchJson(
+      `/api/kartoons/shows/${encodeURIComponent(slug)}/season/season-${Number(season) || 1}/all-episodes`,
+      { timeoutMs: 8000 }
+    );
+    eps = Array.isArray(json?.data) ? json.data : [];
+  } catch {
+    eps = [];
+  }
+  if (!eps.length) eps = await fetchKartoonsEpisodes(slug, season);
   let ep = eps.find((e) => String(e.episodeNumber) === String(episode));
   if (!ep) {
     // Never substitute a different episode (that made every missing episode play episode 1).

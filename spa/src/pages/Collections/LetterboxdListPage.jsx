@@ -15,6 +15,19 @@ function isLetterboxdImage(url) {
   return /letterboxd\.com|ltrbxd\.com/i.test(String(url || ''));
 }
 
+function loadPoster(url) {
+  return new Promise((resolve) => {
+    if (!url) {
+      resolve('');
+      return;
+    }
+    const probe = new Image();
+    probe.onload = () => resolve(probe.naturalWidth >= 40 ? url : '');
+    probe.onerror = () => resolve('');
+    probe.src = url;
+  });
+}
+
 function LbFilmCard({ film, match, onOpen }) {
   const rawPoster = film.posterUrl || '';
   const letterboxdPoster = isLetterboxdImage(rawPoster) ? rawPoster : '';
@@ -22,31 +35,24 @@ function LbFilmCard({ film, match, onOpen }) {
   const tmdbPoster = (match?.posterPath && !isLetterboxdImage(match.posterPath)
     ? imageUrl(match.posterPath, 'w342')
     : '') || directPoster;
-  const [src, setSrc] = useState(tmdbPoster || letterboxdPoster);
-  const confirmedLetterboxd = useRef('');
+  const [src, setSrc] = useState('');
 
   useEffect(() => {
-    if (confirmedLetterboxd.current && confirmedLetterboxd.current === letterboxdPoster) {
-      setSrc(letterboxdPoster);
-      return;
-    }
-    setSrc(tmdbPoster || letterboxdPoster);
-  }, [letterboxdPoster, tmdbPoster]);
-
-  useEffect(() => {
-    if (!letterboxdPoster) return undefined;
     let cancelled = false;
-    const probe = new Image();
-    probe.onload = () => {
-      if (cancelled || probe.naturalWidth < 40) return;
-      confirmedLetterboxd.current = letterboxdPoster;
-      setSrc(letterboxdPoster);
-    };
-    probe.src = letterboxdPoster;
+    setSrc('');
+    (async () => {
+      const tmdb = await loadPoster(tmdbPoster);
+      if (cancelled) return;
+      if (tmdb) setSrc(tmdb);
+      const letterboxd = await loadPoster(letterboxdPoster);
+      if (cancelled) return;
+      if (letterboxd) setSrc(letterboxd);
+      else if (!tmdb) setSrc('');
+    })();
     return () => {
       cancelled = true;
     };
-  }, [letterboxdPoster]);
+  }, [letterboxdPoster, tmdbPoster]);
 
   const year = film.releaseYear || '';
   return (
@@ -56,11 +62,8 @@ function LbFilmCard({ film, match, onOpen }) {
           <img
             src={src}
             alt=""
-            loading="eager"
             className="h-full w-full object-cover"
-            onError={() => {
-              if (tmdbPoster && src !== tmdbPoster) setSrc(tmdbPoster);
-            }}
+            onError={() => setSrc('')}
           />
         ) : null}
       </div>
