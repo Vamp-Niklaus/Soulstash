@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log/slog"
+	"math/rand"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -326,6 +328,7 @@ func (h *ContentHandler) featuredFromCatalog(ctx context.Context, adminMode, pag
 	if !h.catalogReady(ctx) {
 		return nil, false
 	}
+	h.ensureCatalogIndexes(ctx)
 	if page < 1 {
 		page = 1
 	}
@@ -355,7 +358,62 @@ func (h *ContentHandler) featuredFromCatalog(ctx context.Context, adminMode, pag
 			entries = append(entries, entry)
 		}
 	}
+	// Page one is ordered by score, then shuffled for the UTC day so the same
+	// collection is not pinned to the top on every visit. Later pages stay in score order.
+	if page == 1 && len(entries) > 1 {
+		shuffleForDay(entries)
+	}
 	return entries, true
+}
+
+var catalogIndexes sync.Once
+
+func (h *ContentHandler) ensureCatalogIndexes(ctx context.Context) {
+	if h == nil || h.db == nil {
+		return
+	}
+	catalogIndexes.Do(func() {
+		col := h.db.Collection(mongodb.CollectionTMDBExport)
+		models := []mongo.IndexModel{
+			{Keys: bson.D{{Key: "tmdbId", Value: 1}}, Options: options.Index().SetUnique(true).SetName("tmdb_export_id_unique")},
+			{Keys: bson.D{{Key: "score", Value: -1}}, Options: options.Index().SetName("tmdb_export_score")},
+			{Keys: bson.D{{Key: "name", Value: 1}}, Options: options.Index().SetName("tmdb_export_name")},
+		}
+		failed := false
+		for _, model := range models {
+			_, err := col.Indexes().CreateOne(ctx, model)
+			if err != nil && !strings.Contains(strings.ToLower(err.Error()), "already exists") && !strings.Contains(err.Error(), "IndexOptionsConflict") {
+				failed = true
+			}
+		}
+		if failed {
+			catalogIndexes = sync.Once{}
+		}
+	})
+}
+
+func shuffleForDay(entries []map[string]any) {
+	shuffleWithSeed(entries, time.Now().UTC().Format("2006-01-02"))
+}
+
+func shuffleWithSeed(entries []map[string]any, seed string) {
+	hash := fnv.New64a()
+	_, _ = hash.Write([]byte(seed))
+	rng := rand.New(rand.NewSource(int64(hash.Sum64())))
+	rng.Shuffle(len(entries), func(i, j int) {
+		entries[i], entries[j] = entries[j], entries[i]
+	})
+}
+
+// GetStoredTMDBCollections serves the saved TMDB catalog. Public visitors only
+// receive collections marked adult=false. Page 1 is the highest scores, shuffled
+// for the UTC day. Later pages stay in score order.
+func (h *ContentHandler) GetStoredTMDBCollections(w http.ResponseWriter, r *http.Request) {
+	entries, ok := h.featuredFromCatalog(r.Context(), h.searchAdminMode(r), featuredPage(r), featuredLimit(r))
+	if !ok || entries == nil {
+		entries = []map[string]any{}
+	}
+	writeJSON(w, http.StatusOK, entries)
 }
 
 func (h *ContentHandler) searchStoredCollections(ctx context.Context, query string, adminMode int) []map[string]any {
@@ -406,15 +464,33 @@ func storedCollectionEntry(doc bson.M) map[string]any {
 	overview, _ := doc["overview"].(string)
 	poster, _ := doc["posterPath"].(string)
 	backdrop, _ := doc["backdropPath"].(string)
-	banner := ""
-	if backdrop != "" {
-		if strings.HasPrefix(backdrop, "http") {
-			banner = backdrop
-		} else {
-			banner = "https://image.tmdb.org/t/p/w1280" + backdrop
+	movies := storedMovies(doc["movies"])
+	banner := tmdbBannerURL(backdrop)
+	if banner == "" {
+		if posterURL := tmdbBannerURL(poster); posterURL != "" {
+			banner = posterURL
 		}
 	}
-	movies := storedMovies(doc["movies"])
+	if banner == "" {
+		for _, item := range movies {
+			movie, _ := item.(map[string]any)
+			if movie == nil {
+				continue
+			}
+			if url := tmdbBannerURL(stringField(movie["backdrop_path"])); url != "" {
+				banner = url
+				break
+			}
+			if url := tmdbBannerURL(stringField(movie["poster_path"])); url != "" {
+				banner = url
+				break
+			}
+		}
+	}
+	count := len(movies)
+	if stored := int(getFloat(doc["movieCount"])); stored > count {
+		count = stored
+	}
 	return map[string]any{
 		"username": "tmdb",
 		"source":   "tmdb",
@@ -425,31 +501,82 @@ func storedCollectionEntry(doc bson.M) map[string]any {
 			"banner":        banner,
 			"poster_path":   poster,
 			"backdrop_path": backdrop,
-			"movieCount":    len(movies),
+			"movieCount":    count,
 			"movies":        movies,
 		},
 	}
 }
 
-func storedMovies(value any) []any {
-	raw, ok := value.(bson.A)
-	if !ok {
-		if list, isList := value.([]any); isList {
-			raw = list
-		}
+func tmdbBannerURL(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
 	}
+	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+		return path
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return "https://image.tmdb.org/t/p/w1280" + path
+}
+
+func stringField(value any) string {
+	text, _ := value.(string)
+	return text
+}
+
+func asDocument(value any) map[string]any {
+	switch doc := value.(type) {
+	case bson.M:
+		return map[string]any(doc)
+	case map[string]any:
+		return doc
+	case bson.D:
+		out := make(map[string]any, len(doc))
+		for _, elem := range doc {
+			out[elem.Key] = elem.Value
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func asList(value any) []any {
+	switch list := value.(type) {
+	case bson.A:
+		return []any(list)
+	case []any:
+		return list
+	case []bson.M:
+		out := make([]any, len(list))
+		for i, item := range list {
+			out[i] = item
+		}
+		return out
+	case []bson.D:
+		out := make([]any, len(list))
+		for i, item := range list {
+			out[i] = item
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func storedMovies(value any) []any {
+	raw := asList(value)
 	movies := make([]any, 0, len(raw))
 	for _, entry := range raw {
-		part, ok := entry.(bson.M)
-		if !ok {
-			part, ok = entry.(map[string]any)
-			if !ok {
-				continue
-			}
+		part := asDocument(entry)
+		if part == nil || getFloat(part["id"]) <= 0 {
+			continue
 		}
 		movies = append(movies, map[string]any{
-			"id":            part["id"],
-			"title":         part["title"],
+			"id":            int(getFloat(part["id"])),
+			"title":         stringField(part["title"]),
 			"media_type":    "movie",
 			"poster_path":   part["poster_path"],
 			"backdrop_path": part["backdrop_path"],

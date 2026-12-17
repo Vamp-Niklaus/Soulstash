@@ -28,6 +28,7 @@ import { FALLBACK_AVATAR, FALLBACK_POSTER } from '../../utils/constants.js';
 import { imageUrl } from '../../utils/formatters.js';
 import { ProgressiveImg } from '../../components/ui/ProgressiveImg.jsx';
 import { ActionButton } from '../../components/ui/ActionButton.jsx';
+import { ShareButton } from '../../components/ui/ShareButton.jsx';
 import { DetailStat } from '../../components/ui/Cards/DetailStat.jsx';
 import { useArtworkAtmosphere } from '../../hooks/useArtworkAtmosphere.js';
 import { usePlainBackground } from '../../hooks/usePlainBackground.js';
@@ -407,6 +408,11 @@ function MobileLayout({
           </div>
         </div>
         <SaveButton status={status} pendingAction={pendingAction} onClick={onOpenSaveModal} />
+        <ShareButton
+          title={title}
+          label="Share"
+          className="flex h-[40px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-full bg-white/10 px-6 font-medium text-white transition-colors hover:bg-white/20"
+        />
       </div>
     </div>
   );
@@ -480,6 +486,11 @@ function DesktopLayout({
             </div>
           </div>
           <SaveButton status={status} pendingAction={pendingAction} onClick={onOpenSaveModal} />
+          <ShareButton
+            title={title}
+            label="Share"
+            className="flex h-[40px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-full bg-white/10 px-6 font-medium text-white transition-colors hover:bg-white/20"
+          />
         </div>
       </div>
     </div>

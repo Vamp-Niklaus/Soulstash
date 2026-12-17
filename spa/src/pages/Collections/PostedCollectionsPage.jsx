@@ -15,6 +15,7 @@ import {
   TMDB_PUBLISHER_LABEL,
   LETTERBOXD_PUBLISHER_LABEL
 } from '../../utils/collectionSource.js';
+import { ShareButton } from '../../components/ui/ShareButton.jsx';
 
 export function PostedCollectionsPage() {
   const navigate = useNavigate();
@@ -41,6 +42,8 @@ export function PostedCollectionsPage() {
   });
   const sentinelRef = useRef(null);
   const restoredRef = useRef(false);
+  const loadingTmdbRef = useRef(false);
+  const noMoreTmdbRef = useRef(false);
 
   useEffect(() => {
     document.title = 'Lists | Soulstash';
@@ -55,8 +58,8 @@ export function PostedCollectionsPage() {
 
   // 2. Initial page of TMDB franchises
   const { data: tmdbInitialData, isPending: tmdbPending } = useQuery({
-    queryKey: ['tmdbFeaturedCollections', 1],
-    queryFn: () => apiFetch('/api/tmdb-collections/featured?page=1&limit=12'),
+    queryKey: ['tmdbCatalogCollections', 1],
+    queryFn: () => apiFetch('/api/tmdb-collections?page=1&limit=12'),
     staleTime: 6 * 60 * 60 * 1000,
     retry: false,
   });
@@ -65,37 +68,44 @@ export function PostedCollectionsPage() {
     if (Array.isArray(tmdbInitialData) && tmdbInitialData.length > 0) {
       setAccumulatedTmdb((prev) => {
         const existing = Array.isArray(prev) ? prev : [];
-        const existingIds = new Set(existing.map((c) => c?.tmdbId));
-        const newItems = tmdbInitialData.filter((c) => !existingIds.has(c?.tmdbId));
-        return existing.length === 0 ? tmdbInitialData : [...existing, ...newItems];
+        const freshIds = new Set(tmdbInitialData.map((item) => item?.tmdbId));
+        const kept = existing.filter((item) => {
+          const movies = item?.collection?.movies || item?.movies || [];
+          return item?.tmdbId && !freshIds.has(item.tmdbId) && Array.isArray(movies) && movies.length > 3;
+        });
+        return [...tmdbInitialData, ...kept];
       });
     }
   }, [tmdbInitialData, setAccumulatedTmdb]);
 
   // Infinite loader for TMDB franchises with safety timeout
   const loadNextTmdbBatch = useCallback(async () => {
-    if (isFetchingMoreTmdb) return;
+    if (loadingTmdbRef.current || noMoreTmdbRef.current) return;
+    loadingTmdbRef.current = true;
     setIsFetchingMoreTmdb(true);
     const nextPage = (tmdbPage || 1) + 1;
     try {
       const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 8000));
-      const fetchPromise = apiFetch(`/api/tmdb-collections/featured?page=${nextPage}&limit=12`);
+      const fetchPromise = apiFetch(`/api/tmdb-collections?page=${nextPage}&limit=12`);
       const data = await Promise.race([fetchPromise, timeoutPromise]);
-      setTmdbPage(nextPage);
       if (Array.isArray(data) && data.length > 0) {
+        setTmdbPage(nextPage);
         setAccumulatedTmdb((prev) => {
           const existing = Array.isArray(prev) ? prev : [];
           const existingIds = new Set(existing.map((c) => c?.tmdbId));
           const fresh = data.filter((c) => !existingIds.has(c?.tmdbId));
           return [...existing, ...fresh];
         });
+      } else {
+        noMoreTmdbRef.current = true;
       }
     } catch (err) {
       console.warn('Failed to fetch more TMDB collections:', err);
     } finally {
+      loadingTmdbRef.current = false;
       setIsFetchingMoreTmdb(false);
     }
-  }, [tmdbPage, isFetchingMoreTmdb, setTmdbPage, setAccumulatedTmdb]);
+  }, [tmdbPage, setTmdbPage, setAccumulatedTmdb]);
 
   const toEntry = useCallback((entry) => {
     const col = entry?.collection || entry || {};
@@ -294,31 +304,44 @@ export function PostedCollectionsPage() {
                         <div className="mt-0.5 text-xs text-white/45">{Number(titleCount).toLocaleString()} titles</div>
                       ) : null}
                     </button>
-                    {profilePath ? (
-                      <button
-                        type="button"
-                        className="shrink-0 pt-0.5 text-sm font-semibold text-white hover:underline"
-                        onClick={() => {
-                          sessionStorage.setItem('posted_collections:scrollY', String(window.scrollY));
-                          navigate(profilePath);
-                        }}
-                      >
-                        {sourceLabel}
-                      </button>
-                    ) : (
-                      <span className="shrink-0 pt-0.5 text-sm text-white/45">{sourceLabel}</span>
-                    )}
+                    <div className="flex shrink-0 items-center gap-2">
+                      <ShareButton
+                        title={colTitle}
+                        path={collectionDetailPath(col)}
+                        className="flex h-8 w-8 items-center justify-center rounded-full text-white/70 hover:bg-white/10 hover:text-white"
+                      />
+                      {profilePath ? (
+                        <button
+                          type="button"
+                          className="pt-0.5 text-sm font-semibold text-white hover:underline"
+                          onClick={() => {
+                            sessionStorage.setItem('posted_collections:scrollY', String(window.scrollY));
+                            navigate(profilePath);
+                          }}
+                        >
+                          {sourceLabel}
+                        </button>
+                      ) : (
+                        <span className="pt-0.5 text-sm text-white/45">{sourceLabel}</span>
+                      )}
+                    </div>
                   </div>
                   <button type="button" onClick={openList} className="block w-full text-left">
                     <div className="flex aspect-[8/3] overflow-hidden rounded-lg bg-white/[0.04]">
-                      {posters.map((src, index) => (
+                      {posters.length > 0 ? posters.map((src, index) => (
                         <img
                           key={`${col._id}-poster-${index}`}
                           src={imageUrl(src, 'w342')}
                           alt=""
                           className="h-full min-w-0 flex-1 object-cover"
                         />
-                      ))}
+                      )) : col.banner ? (
+                        <img
+                          src={imageUrl(col.banner, 'w1280')}
+                          alt=""
+                          className="h-full w-full object-cover"
+                        />
+                      ) : null}
                     </div>
                   </button>
                 </article>

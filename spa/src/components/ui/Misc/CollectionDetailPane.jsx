@@ -5,8 +5,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from '../../../utils/toast.js';
 import { FALLBACK_AVATAR, PUBLISH_MIN_COLLECTION_TITLES } from '../../../utils/constants.js';
 import { broadcastCollections, collectionItemCount, normalizeCollections, getCachedUserCollections } from '../../../utils/collectionsCache.js';
-import { filteredCollectionMovies } from '../../../utils/formatters.js';
-import { hasActiveCollectionContentFilters } from '../../../utils/formatters.js';
+import { filteredCollectionMovies, hasActiveCollectionContentFilters, imageUrl } from '../../../utils/formatters.js';
+import { ShareButton } from '../ShareButton.jsx';
 import { apiFetch } from '../../../api/client.js';
 import { CollectionVisibilityBadge } from './CollectionVisibilityBadge.jsx';
 import { CollectionFilterControls } from './CollectionFilterControls.jsx';
@@ -65,6 +65,14 @@ export function CollectionDetailPane({
   const isLongCollectionName = (collection?.name || '').length > 20;
   const [posterEditOpen, setPosterEditOpen] = useState(false);
   const hasMovies = (collection?.movies || []).length > 0;
+  const bannerImage = useMemo(() => {
+    if (collection?.banner) return collection.banner;
+    const saved = Array.isArray(collection?.movies) ? collection.movies : [];
+    const art = saved.find((movie) => movie?.backdrop_path) || saved.find((movie) => movie?.poster_path);
+    const path = art?.backdrop_path || art?.poster_path || '';
+    return path ? imageUrl(path, 'w1280') : '';
+  }, [collection]);
+  const shareClass = 'inline-flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-black/60 text-white/90 transition-colors hover:bg-black/80 hover:text-white focus:outline-none focus:ring-2 focus:ring-white';
 
   const detailGridRef = useRef(null);
   function buildMobileFilterMenuPosition(trigger) {
@@ -181,6 +189,7 @@ export function CollectionDetailPane({
                   </span>
                 </div>
                 <div className="flex items-center gap-2 justify-end min-w-0">
+                  <ShareButton title={collection.name} className={shareClass} />
                   {showFilteredResultsCount ? (
                     <span className="flex-shrink-0 text-[11px] font-medium uppercase tracking-[0.14em] text-[#8f8f8f]">
                       {movies.length} results
@@ -238,31 +247,34 @@ export function CollectionDetailPane({
                     </div>, document.body
                   ) : null}
                 </div>
-                {isOwner ? (
-                  <div className="flex items-center gap-2">
-                    {canShowPublishControls ? (
+                <div className="flex items-center gap-2">
+                  <ShareButton title={collection.name} className={shareClass} />
+                  {isOwner ? (
+                    <>
+                      {canShowPublishControls ? (
+                        <button type="button"
+                          className="flex h-10 items-center justify-center gap-2 rounded-[14px] px-3 text-sm font-medium transition-colors bg-[#2a2a2a] text-white hover:bg-[#343434] focus:outline-none focus:ring-2 focus:ring-white"
+                          onClick={togglePublish}>
+                          <i className={`fas ${isPublished ? 'fa-star' : 'fa-bullhorn'}`}></i>
+                          <span>{isPublished ? 'Unpublish' : 'Publish'}</span>
+                        </button>
+                      ) : null}
                       <button type="button"
-                        className="flex h-10 items-center justify-center gap-2 rounded-[14px] px-3 text-sm font-medium transition-colors bg-[#2a2a2a] text-white hover:bg-[#343434] focus:outline-none focus:ring-2 focus:ring-white"
-                        onClick={togglePublish}>
-                        <i className={`fas ${isPublished ? 'fa-star' : 'fa-bullhorn'}`}></i>
-                        <span>{isPublished ? 'Unpublish' : 'Publish'}</span>
+                        className={`flex h-10 flex-shrink-0 items-center justify-center gap-2 rounded-[14px] bg-white/[0.1] text-sm font-medium text-white transition-colors hover:bg-white/[0.16] focus:outline-none focus:ring-2 focus:ring-white ${isLongCollectionName ? 'w-10' : 'px-3'}`}
+                        onClick={onOpenDrawer} aria-label="Add content to collection">
+                        <i className="fas fa-plus"></i>
+                        {isLongCollectionName ? null : <span>Add</span>}
                       </button>
-                    ) : null}
+                    </>
+                  ) : hasProfile ? (
                     <button type="button"
-                      className={`flex h-10 flex-shrink-0 items-center justify-center gap-2 rounded-[14px] bg-white/[0.1] text-sm font-medium text-white transition-colors hover:bg-white/[0.16] focus:outline-none focus:ring-2 focus:ring-white ${isLongCollectionName ? 'w-10' : 'px-3'}`}
-                      onClick={onOpenDrawer} aria-label="Add content to collection">
-                      <i className="fas fa-plus"></i>
-                      {isLongCollectionName ? null : <span>Add</span>}
+                      className="flex h-10 flex-shrink-0 items-center justify-center gap-2 rounded-[14px] bg-white/[0.1] px-3 text-sm font-medium text-white transition-colors hover:bg-white/[0.16] focus:outline-none focus:ring-2 focus:ring-white"
+                      onClick={openProfile}
+                      aria-label={profileLabel}>
+                      <i className="fas fa-user"></i><span>{publisherLabel}</span>
                     </button>
-                  </div>
-                ) : hasProfile ? (
-                  <button type="button"
-                    className="flex h-10 flex-shrink-0 items-center justify-center gap-2 rounded-[14px] bg-white/[0.1] px-3 text-sm font-medium text-white transition-colors hover:bg-white/[0.16] focus:outline-none focus:ring-2 focus:ring-white"
-                    onClick={openProfile}
-                    aria-label={profileLabel}>
-                    <i className="fas fa-user"></i><span>{publisherLabel}</span>
-                  </button>
-                ) : null}
+                  ) : null}
+                </div>
               </div>
             </div>
           </div>
@@ -274,14 +286,14 @@ export function CollectionDetailPane({
             <div className="absolute inset-0 h-full w-full bg-black" />
           ) : (
           <img
-            key={collection.banner || collection.name}
+            key={bannerImage || collection.name}
             alt="collection banner"
             className="absolute inset-0 h-full w-full object-cover"
             src={
-              collection.banner
-                ? (collection.banner.includes('image.tmdb.org/t/p/')
-                    ? collection.banner.replace(/\/t\/p\/(w780|w1280|w500)/, '/t/p/original')
-                    : collection.banner)
+              bannerImage
+                ? (bannerImage.includes('image.tmdb.org/t/p/')
+                    ? bannerImage.replace(/\/t\/p\/(w780|w1280|w500)/, '/t/p/original')
+                    : bannerImage)
                 : FALLBACK_AVATAR
             }
             onError={(event) => {
@@ -306,16 +318,19 @@ export function CollectionDetailPane({
             <i className="fas fa-arrow-left text-white"></i>
           </button>
 
-          {isOwner && hasMovies && (
-            <button type="button"
-              className="hidden md:flex absolute top-4 right-4 bg-black/60 p-2 rounded-full text-white/80 hover:text-white hover:bg-black/80 transition-all z-10 focus:outline-none focus:ring-2 focus:ring-white"
-              onClick={() => setPosterEditOpen(true)}
-              title="Change banner">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-              </svg>
-            </button>
-          )}
+          <div className="absolute top-4 right-4 z-10 hidden items-center gap-2 md:flex">
+            <ShareButton title={collection.name} className={shareClass} />
+            {isOwner && hasMovies ? (
+              <button type="button"
+                className="flex bg-black/60 p-2 rounded-full text-white/80 hover:text-white hover:bg-black/80 transition-all focus:outline-none focus:ring-2 focus:ring-white"
+                onClick={() => setPosterEditOpen(true)}
+                title="Change banner">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                </svg>
+              </button>
+            ) : null}
+          </div>
 
           <div className="absolute bottom-4 left-4 z-10 md:hidden pr-[140px]">
             <div className="flex flex-wrap items-center gap-2">
@@ -327,6 +342,7 @@ export function CollectionDetailPane({
           <div className="absolute top-4 right-4 z-20 md:hidden">
             {isOwner ? (
               <div className="flex items-center gap-2">
+                <ShareButton title={collection.name} className={shareClass} />
                 {hasMovies && (
                   <button type="button"
                     className="flex items-center justify-center w-9 h-9 rounded-full bg-[#2a2a2a] hover:bg-[#343434] text-white transition-colors focus:outline-none focus:ring-2 focus:ring-white"
@@ -353,12 +369,17 @@ export function CollectionDetailPane({
                 </button>
               </div>
             ) : (
-              <button type="button"
-                className="flex items-center gap-1.5 bg-white/[0.12] hover:bg-white/[0.18] text-white transition-colors text-xs h-9 px-3 rounded-2xl focus:outline-none focus:ring-2 focus:ring-white"
-                onClick={openProfile}
-                aria-label={profileLabel}>
-                <i className="fas fa-user"></i><span>{publisherLabel}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <ShareButton title={collection.name} className={shareClass} />
+                {hasProfile ? (
+                  <button type="button"
+                    className="flex items-center gap-1.5 bg-white/[0.12] hover:bg-white/[0.18] text-white transition-colors text-xs h-9 px-3 rounded-2xl focus:outline-none focus:ring-2 focus:ring-white"
+                    onClick={openProfile}
+                    aria-label={profileLabel}>
+                    <i className="fas fa-user"></i><span>{publisherLabel}</span>
+                  </button>
+                ) : null}
+              </div>
             )}
           </div>
 
@@ -385,14 +406,14 @@ export function CollectionDetailPane({
                   <i className="fas fa-plus"></i><span>Add Content</span>
                 </button>
               </div>
-            ) : (
+            ) : hasProfile ? (
               <button type="button"
                 className="flex-shrink-0 flex h-9 items-center justify-center gap-2 rounded-[16px] bg-white/[0.14] hover:bg-white/[0.22] px-4 text-[13px] font-medium text-white transition-colors focus:outline-none focus:ring-2 focus:ring-white"
                 onClick={openProfile}
                 aria-label={profileLabel}>
                 <i className="fas fa-user"></i><span>{publisherLabel}</span>
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       )}

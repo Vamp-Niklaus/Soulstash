@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { useNavigate, NavLink } from 'react-router-dom';
 import { FALLBACK_AVATAR } from '../../../utils/constants.js';
+import { ShareButton } from '../ShareButton.jsx';
 import {
   formatRuntime, yearFrom, getLanguageName, getPrimaryCountry,
   getDirectorLabel, getDirectorPeople, getValidImdbRating,
@@ -13,11 +14,12 @@ export function CastCard({ person }) {
   const navigate = useNavigate();
 
   return (
-    <button
-      type="button"
-      className="w-[130px] shrink-0 text-left rounded-2xl overflow-hidden border border-white/10 bg-white/[0.03] hover:bg-white/[0.06] transition-colors relative group cursor-pointer"
-      onClick={() => navigate(`/person/${person.id}`)}
-    >
+    <div className="relative w-[130px] shrink-0 rounded-2xl overflow-hidden border border-white/10 bg-white/[0.03] hover:bg-white/[0.06] transition-colors group">
+      <button
+        type="button"
+        className="w-full text-left cursor-pointer"
+        onClick={() => navigate(`/person/${person.id}`)}
+      >
       <div className="aspect-[2/3] overflow-hidden relative">
         <img
           src={imageUrl(person.profile_path, 'w300_and_h450_face')}
@@ -46,6 +48,12 @@ export function CastCard({ person }) {
           {person.character || person.job || 'Cast'}
         </p>
       </div>
-    </button>
+      </button>
+      <ShareButton
+        title={person.name}
+        path={`/person/${person.id}`}
+        className="absolute top-1.5 right-1.5 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-[11px] text-white hover:bg-black/90"
+      />
+    </div>
   );
 }

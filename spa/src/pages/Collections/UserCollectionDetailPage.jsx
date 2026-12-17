@@ -176,7 +176,7 @@ export function UserCollectionDetailPage() {
         }
       }
       // 2. From React Query cache or sessionStorage (only if movies array is populated!)
-      let featured = queryClient.getQueryData(['tmdbFeaturedCollections', 1]) || queryClient.getQueryData(['tmdbFeaturedCollections']);
+      let featured = queryClient.getQueryData(['tmdbCatalogCollections', 1]) || queryClient.getQueryData(['tmdbFeaturedCollections', 1]) || queryClient.getQueryData(['tmdbFeaturedCollections']);
       if (!Array.isArray(featured) || featured.length === 0) {
         try {
           const raw = sessionStorage.getItem('posted_collections:accumulatedTmdb');

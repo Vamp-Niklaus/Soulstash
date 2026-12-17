@@ -88,6 +88,7 @@ func (h *ContentHandler) RegisterRoutes(r chi.Router) {
 		cr.Get("/search", h.Search)
 		cr.Get("/search/users", h.SearchUsers)
 		cr.Get("/search/collections", h.SearchTMDBCollections)
+		cr.Get("/tmdb-collections", h.GetStoredTMDBCollections)
 		cr.Get("/tmdb-collections/featured", h.GetFeaturedTMDBCollections)
 		cr.Get("/collections/letterboxd", h.GetLetterboxdCollections)
 		cr.Get("/letterboxd-collections", h.GetLetterboxdCollections)

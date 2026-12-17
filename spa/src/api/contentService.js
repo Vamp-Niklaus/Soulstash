@@ -720,22 +720,12 @@ export async function getHome({ adminMode, signal }) {
 // Detail pages
 // ---------------------------------------------------------------------------
 
-async function hasSuppressedCollectionPart(detail, adminMode, signal) {
-  const collection = detail?.belongs_to_collection;
-  if (adminMode === 1 || !isObject(collection) || num(collection.id) <= 0) return false;
-  const data = await tmdbTryGet(`/3/collection/${collection.id}`, { language: 'en-US' }, { signal });
-  const parts = Array.isArray(data?.parts) ? data.parts : [];
-  return parts.some((part) => isObject(part) && !isItemVisible(part, adminMode));
-}
-
 function emptiedRelatedResults(related) {
   return { ...related, results: [], total_pages: 0, total_results: 0 };
 }
 
-async function filterDetailRelatedContent(detail, isMovie, { adminMode, signal }) {
-  const parentSuppressed = !isItemVisible(detail, adminMode);
-  const collectionSuppressed = isMovie && !parentSuppressed && await hasSuppressedCollectionPart(detail, adminMode, signal);
-  if (parentSuppressed || collectionSuppressed) {
+function filterDetailRelatedContent(detail, isMovie, { adminMode }) {
+  if (!isItemVisible(detail, adminMode)) {
     if (isMovie && 'belongs_to_collection' in detail) detail.belongs_to_collection = null;
     for (const key of ['similar', 'recommendations']) {
       if (isObject(detail[key])) detail[key] = emptiedRelatedResults(detail[key]);
@@ -897,7 +887,7 @@ export async function getSimilar(id, mediaType, query, { adminMode, signal }) {
     ...targetPages.map((p) => tmdbTryGet(`${base}/similar`, { page: p, language: 'en-US' }, { signal }))
   ]);
 
-  if (parent && (!isItemVisible(parent, adminMode) || await hasSuppressedCollectionPart(parent, adminMode, signal))) {
+  if (parent && !isItemVisible(parent, adminMode)) {
     return empty;
   }
 
@@ -939,6 +929,10 @@ export async function getTmdbCollection(id, query, { adminMode, signal }) {
   }
   if (Array.isArray(data.parts)) {
     data.parts = data.parts.filter((part) => isObject(part) && isItemVisible(part, adminMode));
+  }
+  if (!data.backdrop_path && Array.isArray(data.parts)) {
+    const withArt = data.parts.find((part) => part.backdrop_path) || data.parts.find((part) => part.poster_path);
+    if (withArt) data.backdrop_path = withArt.backdrop_path || withArt.poster_path;
   }
   return data;
 }
