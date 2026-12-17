@@ -272,6 +272,37 @@ export function imageUrl(path, size = 'w500') {
 }
 
 /**
+ * Resolves the best display banner URL for a collection, falling back to saved title artwork
+ * when no custom banner is set or when an old placeholder banner is invalid.
+ */
+export function resolveCollectionBanner(collection, size = 'w1280') {
+  if (!collection) return '';
+  const rawBanner = typeof collection.banner === 'string' ? collection.banner.trim() : '';
+  const isInvalidBanner = !rawBanner
+    || rawBanner.includes('b23d0bfcaa8b')
+    || rawBanner.includes('avatar.png')
+    || rawBanner.includes('default-avatar');
+
+  if (!isInvalidBanner) {
+    if (rawBanner.includes('image.tmdb.org/t/p/')) {
+      return rawBanner.replace(/\/t\/p\/(w92|w185|w342|w500|w780|w1280|original)/, `/t/p/${size}`);
+    }
+    if (/^https?:\/\//i.test(rawBanner) || rawBanner.startsWith('data:')) {
+      return rawBanner;
+    }
+    if (rawBanner.startsWith('/images/')) {
+      return `${import.meta.env.BASE_URL}${rawBanner.slice(1)}`;
+    }
+    return imageUrl(rawBanner, size);
+  }
+
+  const saved = Array.isArray(collection.movies) ? collection.movies : [];
+  const art = saved.find((movie) => movie?.backdrop_path) || saved.find((movie) => movie?.poster_path || movie?.image || movie?.coverImage);
+  const path = collection.backdrop_path || collection.poster_path || art?.backdrop_path || art?.poster_path || art?.image || art?.coverImage || '';
+  return path ? imageUrl(path, size) : '';
+}
+
+/**
  * Determines the correct application route path (e.g. /movie/123) for an item.
  */
 export function mediaRoute(item) {

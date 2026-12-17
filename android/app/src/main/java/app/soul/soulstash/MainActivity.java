@@ -102,6 +102,8 @@ public class MainActivity extends BridgeActivity {
                                 }
                                 if (bridge.getWebView().canGoBack()) {
                                     bridge.getWebView().goBack();
+                                } else {
+                                    getOnBackPressedDispatcher().onBackPressed();
                                 }
                             }
                         );

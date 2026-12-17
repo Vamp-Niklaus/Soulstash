@@ -335,7 +335,13 @@ html.user-theme body,
 html.user-theme .app-shell {
   background-color: var(--cinema-bg) !important;
 }
-html.user-theme body.detail-artwork-theme::before {
+html.user-theme body.detail-artwork-theme .app-shell,
+html.user-theme body.collection-artwork-theme .app-shell,
+body.collection-artwork-theme .app-shell {
+  background-color: transparent !important;
+}
+html.user-theme body.detail-artwork-theme::before,
+html.user-theme body.collection-artwork-theme::before {
   opacity: 0.28;
 }
 

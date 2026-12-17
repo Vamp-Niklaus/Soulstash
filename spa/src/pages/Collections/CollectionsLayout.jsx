@@ -2,7 +2,7 @@ import React, { useEffect, useMemo } from 'react';
 import { useNavigate, Outlet, useParams, useLocation, Navigate } from 'react-router-dom';
 import { useAuthSession } from '../../hooks/useAuthSession.js';
 import { useUserCollectionsPage } from '../../hooks/useUserCollectionsPage.js';
-import { createEmptyCollectionDraft, imageUrl } from '../../utils/formatters.js';
+import { createEmptyCollectionDraft, imageUrl, resolveCollectionBanner } from '../../utils/formatters.js';
 
 import { CollectionsSidebar } from './CollectionsSidebar.jsx';
 import { CollectionDetailPane } from '../../components/ui/Misc/CollectionDetailPane.jsx';
@@ -17,7 +17,7 @@ function OwnerCollectionsLayout() {
 
   const showDetailPane = !page.isCompactCollectionsView || !page.mobileSidebarVisible;
 
-  // Derive a poster path from the selected collection (banner or first movie poster)
+  // Derive a poster path from the selected collection (banner or first movie artwork)
   const bgPosterPath = useMemo(() => {
     if (!showDetailPane) return null;
     const coll = page.selectedCollection;
@@ -25,14 +25,7 @@ function OwnerCollectionsLayout() {
     if (page.selectedCollectionName && coll.name !== page.selectedCollectionName && coll._id !== page.selectedCollectionName) {
       return null;
     }
-    if (coll.banner && typeof coll.banner === 'string' && coll.banner.trim() && !coll.banner.includes('b23d0bfcaa8b')) {
-      return coll.banner;
-    }
-    const movies = coll.movies;
-    if (!movies || movies.length === 0) return null;
-    const firstWithPoster = movies.find(m => m.poster_path);
-    const item = firstWithPoster || movies[0];
-    return item?.poster_path || null;
+    return resolveCollectionBanner(coll, 'original') || null;
   }, [showDetailPane, page.selectedCollection, page.selectedCollectionName]);
 
   // Apply body class + CSS vars — only when collection detail pane is actually active.

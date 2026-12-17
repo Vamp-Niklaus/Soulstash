@@ -1,5 +1,5 @@
 import { Capacitor } from '@capacitor/core';
-import { imageUrl } from '../../utils/formatters.js';
+import { imageUrl, resolveCollectionBanner } from '../../utils/formatters.js';
 import { LETTERBOXD_LIVE } from '../../api/letterboxd/env.js';
 import { useAuthSession, useLiveCollections } from '../../hooks/index.js';
 import { getToken, clearAuthSession, apiFetch, emitAuthChange } from '../../api/client.js';
@@ -373,7 +373,7 @@ export function UserProfilePage() {
               >
                 <div className="aspect-[2.15/1] bg-[#121212]">
                   <img
-                    src={collection.banner || FALLBACK_AVATAR}
+                    src={resolveCollectionBanner(collection, 'w780') || FALLBACK_AVATAR}
                     alt={collection.name}
                     className="h-full w-full object-cover"
                     onError={(event) => {

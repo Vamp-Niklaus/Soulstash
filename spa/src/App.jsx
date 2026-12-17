@@ -51,10 +51,14 @@ import { KartoonDetailPage } from './pages/Content/KartoonDetailPage.jsx';
 
 
 
+let lastHandledLaunchUrl = '';
+
 export function AppShell() {
   useThemeColor();
   const location = useLocation();
   const navigate = useNavigate();
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
   
   const isCollectionRoute = 
     matchPath('/user/:username/collections/*', location.pathname) || 
@@ -88,34 +92,50 @@ export function AppShell() {
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('focus', handleFocus);
 
+    let cancelled = false;
     let appStateHandle = null;
     let urlOpenHandle = null;
     if (Capacitor.isNativePlatform()) {
       CapApp.addListener('appStateChange', ({ isActive }) => {
         if (isActive) triggerSync(false);
       })
-        .then((h) => { appStateHandle = h; })
+        .then((h) => {
+          if (cancelled) h?.remove?.();
+          else appStateHandle = h;
+        })
         .catch(() => {});
 
-      const handleDeepLink = (rawUrl) => {
-        if (!rawUrl) return;
+      const handleDeepLink = (rawUrl, { isInitialLaunch = false } = {}) => {
+        if (!rawUrl || cancelled) return;
+        if (isInitialLaunch) {
+          if (lastHandledLaunchUrl === rawUrl) return;
+          lastHandledLaunchUrl = rawUrl;
+        }
         try {
           const parsed = new URL(rawUrl);
           const target = `${parsed.pathname || '/'}${parsed.search || ''}${parsed.hash || ''}`;
-          if (target) navigate(target);
+          const current = `${window.location.pathname || '/'}${window.location.search || ''}${window.location.hash || ''}`;
+          if (target && target !== current) {
+            const isMobileCollectionDetail = /^\/user\/[^/]+\/collections\/[^/]+/i.test(parsed.pathname || '');
+            navigateRef.current(target, isMobileCollectionDetail ? { state: { mobileDetail: true } } : undefined);
+          }
         } catch (_) {}
       };
 
       CapApp.getLaunchUrl()
-        .then((res) => { if (res?.url) handleDeepLink(res.url); })
+        .then((res) => { if (res?.url) handleDeepLink(res.url, { isInitialLaunch: true }); })
         .catch(() => {});
 
       CapApp.addListener('appUrlOpen', ({ url }) => handleDeepLink(url))
-        .then((h) => { urlOpenHandle = h; })
+        .then((h) => {
+          if (cancelled) h?.remove?.();
+          else urlOpenHandle = h;
+        })
         .catch(() => {});
     }
 
     return () => {
+      cancelled = true;
       window.removeEventListener('soulstash:auth-changed', handleAuthChanged);
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleFocus);
@@ -126,7 +146,7 @@ export function AppShell() {
         urlOpenHandle.remove();
       }
     };
-  }, [navigate]);
+  }, []);
 
   // Automatically reset scroll position on route change (except when returning to pages with preserved scroll)
   useEffect(() => {
@@ -149,10 +169,11 @@ export function AppShell() {
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
 
+    let cancelled = false;
     let subHandle = null;
 
     const setupBackListener = async () => {
-      subHandle = await CapApp.addListener('backButton', ({ canGoBack }) => {
+      const handle = await CapApp.addListener('backButton', ({ canGoBack }) => {
         // 1. If player modal is open, let player modal handle or dispatch player-back
         const playerModal = document.querySelector('[data-player-modal]');
         if (playerModal) {
@@ -177,21 +198,27 @@ export function AppShell() {
 
         // 4. Otherwise navigate back in history
         if (canGoBack) {
-          navigate(-1);
+          navigateRef.current(-1);
         } else {
-          navigate('/', { replace: true });
+          navigateRef.current('/', { replace: true });
         }
       });
+      if (cancelled) {
+        handle?.remove?.();
+      } else {
+        subHandle = handle;
+      }
     };
 
     setupBackListener();
 
     return () => {
+      cancelled = true;
       if (subHandle && typeof subHandle.remove === 'function') {
         subHandle.remove();
       }
     };
-  }, [navigate]);
+  }, []);
 
 
 

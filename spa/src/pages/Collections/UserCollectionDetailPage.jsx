@@ -13,7 +13,8 @@ import {
   filteredCollectionMovies,
   contentIdFromItem,
   mediaTypeFromItem,
-  mergeImdbRatings
+  mergeImdbRatings,
+  resolveCollectionBanner
 } from '../../utils/formatters.js';
 import { useLiveCollections, useAuthSession, useSessionState } from '../../hooks/index.js';
 import { toast } from '../../utils/toast.js';
@@ -339,15 +340,7 @@ export function UserCollectionDetailPage() {
   // Derive background artwork for single collection page
   const singleCollectionBg = useMemo(() => {
     if (!collection) return null;
-    if (collection.banner && typeof collection.banner === 'string' && collection.banner.trim() && !collection.banner.includes('b23d0bfcaa8b')) {
-      return collection.banner;
-    }
-    const movieItems = collection.movies;
-    if (!movieItems || movieItems.length === 0) return null;
-    const firstWithBackdrop = movieItems.find(m => m.backdrop_path);
-    const firstWithPoster = movieItems.find(m => m.poster_path);
-    const item = firstWithBackdrop || firstWithPoster || movieItems[0];
-    return item?.backdrop_path || item?.poster_path || null;
+    return resolveCollectionBanner(collection, 'original') || null;
   }, [collection]);
 
   useEffect(() => {

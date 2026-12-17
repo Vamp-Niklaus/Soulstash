@@ -7,6 +7,7 @@
 import React, { useRef, useEffect, startTransition } from 'react';
 import { useParams } from 'react-router-dom';
 import { FALLBACK_AVATAR } from '../../utils/constants.js';
+import { resolveCollectionBanner } from '../../utils/formatters.js';
 import { CollectionVisibilityBadge } from '../../components/ui/Misc/CollectionVisibilityBadge.jsx';
 import { MarqueeText } from '../../components/ui/Misc/Typography.jsx';
 
@@ -183,7 +184,7 @@ export function CollectionsSidebar({
                     )}
                     <div className="w-[48px] h-[48px] rounded-[16px] overflow-hidden flex-shrink-0">
                       <img
-                        src={collection.banner || FALLBACK_AVATAR}
+                        src={resolveCollectionBanner(collection, 'w342') || FALLBACK_AVATAR}
                         alt={collection.name}
                         className="w-full h-full object-cover"
                         onError={(event) => {

@@ -5,7 +5,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from '../../../utils/toast.js';
 import { FALLBACK_AVATAR, PUBLISH_MIN_COLLECTION_TITLES } from '../../../utils/constants.js';
 import { broadcastCollections, collectionItemCount, normalizeCollections, getCachedUserCollections } from '../../../utils/collectionsCache.js';
-import { filteredCollectionMovies, hasActiveCollectionContentFilters, imageUrl } from '../../../utils/formatters.js';
+import { filteredCollectionMovies, hasActiveCollectionContentFilters, resolveCollectionBanner } from '../../../utils/formatters.js';
 import { ShareButton } from '../ShareButton.jsx';
 import { apiFetch } from '../../../api/client.js';
 import { CollectionVisibilityBadge } from './CollectionVisibilityBadge.jsx';
@@ -14,7 +14,6 @@ import { ContentCard } from '../Cards/ContentCard.jsx';
 import { ConfirmModal } from '../Modals/ConfirmModal.jsx';
 import { EditCollectionPosterModal } from '../Modals/EditCollectionPosterModal.jsx';
 import { isTmdbSource, TMDB_PUBLISHER_LABEL, isLetterboxdSource, LETTERBOXD_PUBLISHER_LABEL } from '../../../utils/collectionSource.js';
-import { usePlainBackground } from '../../../hooks/usePlainBackground.js';
 import { applyLiveRating, requestRatings, useRatingsRevision } from '../../../utils/liveRatings.js';
 
 export function CollectionDetailPane({
@@ -33,7 +32,6 @@ export function CollectionDetailPane({
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [plainBackground] = usePlainBackground();
   // TMDB & Letterboxd collections look identical to user collections, but their publisher has no profile to open.
   const isTmdb = isTmdbSource({ username, source: collection?.source });
   const isLetterboxd = isLetterboxdSource({ username, source: collection?.source });
@@ -65,13 +63,7 @@ export function CollectionDetailPane({
   const isLongCollectionName = (collection?.name || '').length > 20;
   const [posterEditOpen, setPosterEditOpen] = useState(false);
   const hasMovies = (collection?.movies || []).length > 0;
-  const bannerImage = useMemo(() => {
-    if (collection?.banner) return collection.banner;
-    const saved = Array.isArray(collection?.movies) ? collection.movies : [];
-    const art = saved.find((movie) => movie?.backdrop_path) || saved.find((movie) => movie?.poster_path);
-    const path = art?.backdrop_path || art?.poster_path || '';
-    return path ? imageUrl(path, 'w1280') : '';
-  }, [collection]);
+  const bannerImage = useMemo(() => resolveCollectionBanner(collection, 'original'), [collection]);
 
   const detailGridRef = useRef(null);
   function buildMobileFilterMenuPosition(trigger) {
@@ -281,20 +273,11 @@ export function CollectionDetailPane({
         </>
       ) : (
         <div className="w-full aspect-[21/9] min-h-[200px] md:min-h-[156px] rounded-[26px] mb-0 relative overflow-hidden shadow-[0_18px_40px_rgba(0,0,0,0.24)]">
-          {plainBackground ? (
-            <div className="absolute inset-0 h-full w-full bg-black" />
-          ) : (
           <img
             key={bannerImage || collection.name}
             alt="collection banner"
             className="absolute inset-0 h-full w-full object-cover"
-            src={
-              bannerImage
-                ? (bannerImage.includes('image.tmdb.org/t/p/')
-                    ? bannerImage.replace(/\/t\/p\/(w780|w1280|w500)/, '/t/p/original')
-                    : bannerImage)
-                : FALLBACK_AVATAR
-            }
+            src={bannerImage || FALLBACK_AVATAR}
             onError={(event) => {
               const src = event.currentTarget.src;
               if (src.includes('/original/')) {
@@ -306,7 +289,6 @@ export function CollectionDetailPane({
                 event.currentTarget.src = FALLBACK_AVATAR;
               }
             }} />
-          )}
           <div className="absolute inset-0" aria-hidden="true" style={{ background: 'linear-gradient(180deg, rgba(8,8,8,0.02) 0%, rgba(8,8,8,0.12) 30%, rgba(8,8,8,0.42) 62%, rgba(8,8,8,0.78) 84%, rgba(8,8,8,0.96) 100%)' }}></div>
           <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(255,255,255,0.08),transparent_28%),radial-gradient(circle_at_left_center,rgba(150,123,255,0.08),transparent_30%)]"></div>
 
