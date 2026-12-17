@@ -24,6 +24,8 @@ import { RegisterPage } from './pages/Auth/RegisterPage.jsx';
 import { ForgotPasswordPage } from './pages/Auth/ForgotPasswordPage.jsx';
 import { LoginPage } from './pages/Auth/LoginPage.jsx';
 import { UserProfilePage } from './pages/Profile/UserProfilePage.jsx';
+import { SettingsPage } from './pages/Profile/SettingsPage.jsx';
+import { useThemeColor } from './hooks/useThemeColor.js';
 import { EditProfilePage } from './pages/Profile/EditProfilePage.jsx';
 import { FollowListPage } from './pages/Explore/FollowListPage.jsx';
 import { AdminPage } from './pages/Admin/AdminPage.jsx';
@@ -49,6 +51,7 @@ import { KartoonDetailPage } from './pages/Content/KartoonDetailPage.jsx';
 
 
 export function AppShell() {
+  useThemeColor();
   const location = useLocation();
   const navigate = useNavigate();
   
@@ -206,6 +209,7 @@ export function AppShell() {
       <Route path="/user/:username" element={<UserProfilePage />} />
       <Route path="/admin/user/:username" element={<UserProfilePage />} />
       <Route path="/edit" element={<EditProfilePage />} />
+      <Route path="/settings" element={<SettingsPage />} />
 
       {/* Follow List */}
       <Route path="/user/:username/followers" element={<FollowListPage listType="followers" />} />

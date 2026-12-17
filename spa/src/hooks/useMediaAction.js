@@ -73,7 +73,7 @@ export function useMediaAction(id, type, content) {
   const toggleCollection = useCallback(
     async (targetCollection) => {
       if (!getToken()) {
-        toast('Please login first', 'success');
+        toast('Please login first', 'error');
         return;
       }
 

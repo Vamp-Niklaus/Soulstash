@@ -14,7 +14,6 @@ import {
   TMDB_PUBLISHER_LABEL,
   LETTERBOXD_PUBLISHER_LABEL
 } from '../../utils/collectionSource.js';
-import { FavoriteListButton } from '../../components/ui/Misc/FavoriteListButton.jsx';
 
 export function PostedCollectionsPage() {
   const navigate = useNavigate();
@@ -154,6 +153,7 @@ export function PostedCollectionsPage() {
         listSlug: card.listSlug,
         description: card.description || '',
         directoryUser: card.directoryUser || '',
+        expectedCount: card.expectedCount || card.movieCount || 0,
         banner: card.banner || posters[0] || '',
         movies: posters.slice(0, 14).map((src, index) => ({
           id: `lb-preview-${card.slug || index}-${index}`,
@@ -268,6 +268,9 @@ export function PostedCollectionsPage() {
               const isLb = isLetterboxdSource(col);
               const sourceLabel = isTm ? TMDB_PUBLISHER_LABEL : isLb ? LETTERBOXD_PUBLISHER_LABEL : (col.username || '');
               const profilePath = !isTm && !isLb ? publisherProfilePath(col) : '';
+              const titleCount = isLb
+                ? (col.expectedCount || col.movieCount || 0)
+                : (col.movies?.length || 0);
               const posters = (col.movies || [])
                 .map((item) => item?.poster_path || item?.image || item?.coverImage)
                 .filter((src) => src && src !== 'null' && src !== 'undefined')
@@ -284,8 +287,10 @@ export function PostedCollectionsPage() {
                       <h2 className="line-clamp-2 text-[1.05rem] font-bold leading-snug text-white sm:text-lg">
                         {colTitle}
                       </h2>
+                      {titleCount ? (
+                        <div className="mt-0.5 text-xs text-white/45">{Number(titleCount).toLocaleString()} titles</div>
+                      ) : null}
                     </button>
-                    <FavoriteListButton entry={col} />
                     {profilePath ? (
                       <button
                         type="button"

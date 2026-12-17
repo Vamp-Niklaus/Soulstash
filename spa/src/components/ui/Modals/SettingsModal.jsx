@@ -8,6 +8,7 @@ import { AppLauncher } from '@capacitor/app-launcher';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { toast } from '../../../utils/toast.js';
 import { usePlainBackground } from '../../../hooks/usePlainBackground.js';
+import { useThemeColor } from '../../../hooks/useThemeColor.js';
 import { useAuthSession } from '../../../hooks/useAuthSession.js';
 import { clearAuthSession } from '../../../api/client.js';
 
@@ -39,6 +40,7 @@ async function fetchLatestPublishedRelease(repository, assetExtension = '') {
 
 export function SettingsModal({
   open,
+  asPage = false,
   onClose,
   verticalPreference = 'auto',
   landscapePreference = 'auto',
@@ -50,6 +52,7 @@ export function SettingsModal({
   const navigate = useNavigate();
   const auth = useAuthSession();
   const [plainBackground, setPlainBackground] = usePlainBackground();
+  const [theme, setTheme] = useThemeColor();
   const bundledVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'v4.2.20';
   const [apkDownloadInfo, setApkDownloadInfo] = useState(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -93,7 +96,7 @@ export function SettingsModal({
   onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || asPage) return;
 
     if (!isPushedRef.current) {
       window.history.pushState({ settingsModalOpen: true }, '');
@@ -124,7 +127,7 @@ export function SettingsModal({
         }
       }
     };
-  }, [open]);
+  }, [open, asPage]);
 
   useEffect(() => {
     let cancelled = false;
@@ -294,19 +297,20 @@ export function SettingsModal({
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
-  if (!open) return null;
+  if (!open && !asPage) return null;
+  const leave = () => { if (!asPage) onClose?.(); };
 
   const content = (
     <div
-      data-open-modal="true"
-      className="fixed inset-0 z-[99999] flex items-center justify-center p-4 select-none bg-black/75 backdrop-blur-md"
-      onClick={onClose}
+      data-open-modal={asPage ? undefined : 'true'}
+      className={asPage ? 'mx-auto w-full max-w-[440px] select-none' : 'fixed inset-0 z-[99999] flex items-center justify-center p-4 select-none bg-black/75 backdrop-blur-md'}
+      onClick={asPage ? undefined : onClose}
     >
       <div
         role="dialog"
-        aria-modal="true"
+        aria-modal={asPage ? undefined : 'true'}
         aria-label="Settings"
-        className="relative w-full max-w-[400px] rounded-[22px] border border-white/[0.08] bg-[#101114] p-5 text-white shadow-[0_24px_64px_rgba(0,0,0,0.65)] flex flex-col gap-5 max-h-[88vh] overflow-y-auto filter-scrollbar"
+        className="relative w-full max-w-[440px] rounded-[22px] border border-white/[0.08] bg-[#101114] p-5 text-white shadow-[0_24px_64px_rgba(0,0,0,0.65)] flex flex-col gap-5 max-h-[88vh] overflow-y-auto filter-scrollbar"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -422,6 +426,40 @@ export function SettingsModal({
             >
               {plainBackground ? 'Off' : 'On'}
             </button>
+          </div>
+
+          <div className="flex flex-col gap-2 rounded-xl border border-white/[0.06] bg-white/[0.03] px-3.5 py-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-white/80">Background color</div>
+                <div className="text-[10px] text-white/45">Pick a color and how strong it is</div>
+              </div>
+              <input
+                type="color"
+                aria-label="Background color"
+                value={theme?.color || '#1c2430'}
+                onChange={(event) => setTheme({ color: event.target.value, intensity: theme?.intensity ?? 55 })}
+                className="h-8 w-10 cursor-pointer rounded border-0 bg-transparent"
+              />
+            </div>
+            <label className="flex items-center gap-3 text-[10px] text-white/55">
+              <span>Soft</span>
+              <input
+                type="range"
+                min="10"
+                max="100"
+                value={theme?.intensity ?? 55}
+                aria-label="Background intensity"
+                onChange={(event) => setTheme({ color: theme?.color || '#1c2430', intensity: Number(event.target.value) })}
+                className="min-w-0 flex-1"
+              />
+              <span>Strong</span>
+            </label>
+            {theme?.color ? (
+              <button type="button" className="self-start text-[10px] text-white/45 hover:text-white" onClick={() => setTheme(null)}>
+                Use the default background
+              </button>
+            ) : null}
           </div>
         </section>
 
@@ -550,7 +588,7 @@ export function SettingsModal({
               <button
                 type="button"
                 onClick={() => {
-                  onClose();
+                  leave();
                   navigate(`/user/${auth.username}`);
                 }}
                 className="flex items-center justify-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.09] py-2 text-xs font-medium text-white transition-colors"
@@ -562,7 +600,7 @@ export function SettingsModal({
                 type="button"
                 onClick={() => {
                   clearAuthSession();
-                  onClose();
+                  leave();
                   toast('Signed out');
                   navigate('/login');
                 }}
@@ -577,7 +615,7 @@ export function SettingsModal({
               <button
                 type="button"
                 onClick={() => {
-                  onClose();
+                  leave();
                   navigate('/login');
                 }}
                 className="flex items-center justify-center rounded-xl bg-white py-2 text-xs font-semibold text-black hover:bg-white/90 transition-colors"
@@ -587,7 +625,7 @@ export function SettingsModal({
               <button
                 type="button"
                 onClick={() => {
-                  onClose();
+                  leave();
                   navigate('/register');
                 }}
                 className="flex items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.09] py-2 text-xs font-medium text-white transition-colors"
@@ -601,6 +639,7 @@ export function SettingsModal({
     </div>
   );
 
+  if (asPage) return content;
   return typeof document !== 'undefined'
     ? createPortal(content, document.body)
     : null;

@@ -9,7 +9,6 @@ import { applyFocus } from '../../utils/spatialCore.js';
 import { NavbarSearchOverlay } from './NavbarSearchOverlay.jsx';
 import { useSearchAutocomplete } from '../../hooks/useSearchAutocomplete.js';
 import { useAppLayoutMode } from '../../hooks/useAppLayoutMode.js';
-import { SettingsModal } from '../ui/Modals/SettingsModal.jsx';
 import { ListsIcon, UpcomingIcon, CollectionIcon, HomeIcon, ProfileIcon, SearchIcon, CloseIcon } from './NavIcons.jsx';
 
 export function ReactNavbar() {
@@ -23,22 +22,13 @@ export function ReactNavbar() {
   const [searchTab, setSearchTab] = useState('content');
   const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
   const [tvProfileOpen, setTvProfileOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const profileMenuRef = useRef(null);
   const profileTriggerRef = useRef(null);
   const tvProfileRef = useRef(null);
   const navRef = useRef(null);
 
   const {
-    verticalPreference,
-    landscapePreference,
-    setVerticalPreference,
-    setLandscapePreference,
-    isTvLayout,
-    isMobileLayout,
-    isDesktopLayout,
-    isVertical,
-    isLandscape
+    isTvLayout
   } = useAppLayoutMode();
 
   const {
@@ -131,7 +121,7 @@ export function ReactNavbar() {
         label: 'Collection',
         active: isCollections,
         onClick: () => {
-          if (!isLoggedIn || !username) { toast('Please login first', 'info'); return; }
+          if (!isLoggedIn || !username) { toast('Please login first', 'error'); return; }
           navigate(`/user/${username}/collections`);
         },
         icon: <CollectionIcon />
@@ -151,10 +141,10 @@ export function ReactNavbar() {
       },
       ...navItems,
       {
-        label: isLoggedIn && username ? 'Profile' : 'Login',
-        active: isLoggedIn ? isProfile : currentPath === '/login',
+        label: isLoggedIn && username ? 'Profile' : 'Settings',
+        active: isLoggedIn ? isProfile : currentPath === '/settings',
         onClick: () => {
-          if (!isLoggedIn || !username) return navigate('/login');
+          if (!isLoggedIn || !username) return navigate('/settings');
           navigate(`/user/${username}`);
         },
         icon: isLoggedIn ? (
@@ -163,7 +153,7 @@ export function ReactNavbar() {
               <img alt="Profile" className="object-cover object-top rounded-full absolute inset-0 h-full w-full" src={auth?.user?.avatar || FALLBACK_AVATAR} />
             </div>
           </div>
-        ) : <ProfileIcon />
+        ) : <i className="fas fa-cog text-[15px]" />
       }
     ];
   }, [currentPath, navItems, isLoggedIn, username, navigate, auth?.user?.avatar]);
@@ -276,7 +266,7 @@ export function ReactNavbar() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => { setTvProfileOpen(false); setSettingsOpen(true); }}
+                      onClick={() => { setTvProfileOpen(false); navigate('/settings'); }}
                       className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-white/80 hover:bg-white/10 hover:text-white transition-colors text-left"
                     >
                       <i className="fas fa-cog text-xs w-4"></i>
@@ -352,7 +342,7 @@ export function ReactNavbar() {
           <div className="flex flex-col items-center">
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => navigate('/settings')}
               className="flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-full bg-white/10 text-white/80 hover:bg-white/20 hover:text-white transition-all"
               title="Settings & Layout"
               aria-label="Settings"
@@ -407,14 +397,6 @@ export function ReactNavbar() {
                 onClick={() => setSearchOpen((current) => !current)}
               >
                 {searchOpen ? <CloseIcon /> : <SearchIcon />}
-              </button>
-              <button
-                className="mobile-btn tv-focus-icon"
-                aria-label="Settings"
-                type="button"
-                onClick={() => setSettingsOpen(true)}
-              >
-                <i className="fas fa-cog text-sm" />
               </button>
             </div>
 
@@ -475,7 +457,7 @@ export function ReactNavbar() {
                         type="button"
                         role="menuitem"
                         data-profile-menu-item
-                        onClick={() => { setProfileDropdownOpen(false); setSettingsOpen(true); }}
+                        onClick={() => { setProfileDropdownOpen(false); navigate('/settings'); }}
                         className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-white/80 hover:bg-white/10 hover:text-white transition-colors text-left"
                       >
                         <i className="fas fa-cog text-xs w-4"></i>
@@ -527,7 +509,7 @@ export function ReactNavbar() {
                         type="button"
                         role="menuitem"
                         data-profile-menu-item
-                        onClick={() => { setProfileDropdownOpen(false); setSettingsOpen(true); }}
+                        onClick={() => { setProfileDropdownOpen(false); navigate('/settings'); }}
                         className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-white/80 hover:bg-white/10 hover:text-white transition-colors text-left"
                       >
                         <i className="fas fa-cog text-xs w-4"></i>
@@ -599,17 +581,6 @@ export function ReactNavbar() {
         isTvLayout={isTvLayout}
       />
 
-      {/* Settings Modal */}
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        verticalPreference={verticalPreference}
-        landscapePreference={landscapePreference}
-        setVerticalPreference={setVerticalPreference}
-        setLandscapePreference={setLandscapePreference}
-        isVertical={isVertical}
-        isLandscape={isLandscape}
-      />
     </>
   );
 }

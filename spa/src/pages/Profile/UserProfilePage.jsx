@@ -261,6 +261,14 @@ export function UserProfilePage() {
                 <>
                   <button
                     type="button"
+                    onClick={() => navigate('/settings')}
+                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-white/[0.06] px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-white/[0.12] lg:flex-none"
+                  >
+                    <i className="fas fa-cog opacity-70"></i>
+                    <span>Settings</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => navigate('/edit')}
                     className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-white/[0.06] px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-white/[0.12] lg:flex-none"
                   >

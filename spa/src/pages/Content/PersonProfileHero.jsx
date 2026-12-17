@@ -10,7 +10,7 @@ export function PersonProfileHero({ person, bioExpanded, onToggleBiography, isFa
 
   function toggleFavorite() {
     if (!getToken()) {
-      toast('Please login first', 'success');
+      toast('Please login first', 'error');
       return;
     }
     isFavorite ? onRemoveFavorite(person.id) : onAddFavorite({

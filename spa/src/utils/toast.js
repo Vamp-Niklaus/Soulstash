@@ -1,4 +1,8 @@
 export function toast(message, type = 'success') {
+  const text = String(message || '');
+  document.querySelectorAll('[data-toast-message]').forEach((node) => {
+    if (node.getAttribute('data-toast-message') === text) node.remove();
+  });
   const container = document.getElementById('toast-container');
   if (container) {
     const topOffset = window.innerWidth < 1024 ? 56 : 62;
@@ -30,6 +34,7 @@ export function toast(message, type = 'success') {
   }
 
   const toastNode = document.createElement('div');
+  toastNode.setAttribute('data-toast-message', text);
   const accent = type === 'error' ? '#EF4444' : type === 'info' ? '#3B82F6' : '#10B981';
   toastNode.style.cssText =
     `pointer-events:auto;max-width:min(500px,100%);background:#1F1F1F;color:#E2E2E2;border:1px solid #252833;border-radius:12px;padding:17px 20px;box-shadow:0 16px 40px rgba(0,0,0,0.35);font-size:17px;line-height:1.55;display:flex;align-items:center;gap:14px;`;

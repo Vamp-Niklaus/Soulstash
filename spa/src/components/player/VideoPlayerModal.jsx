@@ -20,14 +20,10 @@ import {
 } from '../../api/kartoons.js';
 import { findKartoonsMatch } from '../../utils/kartoonsSearch.js';
 import { useAppLayoutMode } from '../../hooks/useAppLayoutMode.js';
-import { isAndroidPhone, isTvDevice, restoreAppOrientation } from '../../utils/rotation.js';
+import { restoreAppOrientation } from '../../utils/rotation.js';
 
 function computeInlineCapable() {
-  if (isTvDevice()) return false;
-  if (typeof document !== 'undefined' && document.documentElement.classList.contains('layout-tv-mode')) return false;
-  if (isAndroidPhone()) return true;
-  if (Capacitor.isNativePlatform()) return false;
-  return window.matchMedia('(max-width: 767px) and (orientation: portrait)').matches;
+  return false;
 }
 
 // Native tap plugin for Android TV cross-origin iframe focus

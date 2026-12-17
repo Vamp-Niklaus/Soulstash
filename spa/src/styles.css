@@ -325,13 +325,13 @@ html.inline-player-open .detail-hero-backdrop > :not([data-player-modal='true'])
 }
 html.inline-player-open .detail-hero-portrait { display: none; }
 html.inline-player-open .detail-hero-mobile-meta { margin-top: 0.75rem; }
-@media (max-width: 768px) {
-  .detail-hero-bleed {
-    width: 100vw;
-    max-width: none;
-    margin-left: calc(50% - 50vw);
-    margin-right: calc(50% - 50vw);
-  }
+html.user-theme,
+html.user-theme body,
+html.user-theme .app-shell {
+  background-color: var(--cinema-bg) !important;
+}
+html.user-theme body.detail-artwork-theme::before {
+  opacity: 0.28;
 }
 
 .modern-navbar-react {
@@ -686,7 +686,11 @@ body.player-fullscreen-active aside[aria-label="TV Sidebar Navigation"] {
   }
 
   .app-container {
-    width: min(1880px, calc(100vw - 12px));
+    width: 100%;
+    max-width: 100%;
+    padding-left: 12px;
+    padding-right: 12px;
+    box-sizing: border-box;
   }
 
   .app-smart-footer {

@@ -20,10 +20,25 @@ function filmSlugFrom(node) {
   return href.match(/\/film\/([^/]+)/)?.[1] || '';
 }
 
+function enlargeLetterboxdPoster(url) {
+  return String(url || '').replace(/-0-\d+-0-\d+-crop/i, '-0-600-0-900-crop');
+}
+
 function pickPosterSrc(img, wrap) {
-  const srcset = (img?.getAttribute('srcset') || '').split(',')[0]?.trim().split(/\s+/)[0] || '';
-  const candidates = [srcset, img?.getAttribute('data-src'), img?.getAttribute('src'), wrap?.getAttribute('data-poster-url')];
-  return candidates.map((value) => String(value || '').trim()).find((value) => value && !value.includes('empty-poster')) || '';
+  let best = '';
+  let bestWidth = -1;
+  String(img?.getAttribute('srcset') || '').split(',').forEach((part) => {
+    const bits = part.trim().split(/\s+/);
+    const url = bits[0] || '';
+    const width = Number(String(bits[1] || '').replace(/[^\d]/g, '')) || 0;
+    if (url && !url.includes('empty-poster') && width >= bestWidth) {
+      best = url;
+      bestWidth = width;
+    }
+  });
+  const candidates = [best, img?.getAttribute('data-src'), img?.getAttribute('src'), wrap?.getAttribute('data-poster-url')];
+  const chosen = candidates.map((value) => String(value || '').trim()).find((value) => value && !value.includes('empty-poster') && !value.startsWith('data:')) || '';
+  return enlargeLetterboxdPoster(chosen);
 }
 
 export function parseSearchHtml(html) {
@@ -116,7 +131,14 @@ export function parseListPageHtml(html, pageUrl = '') {
     const value = Number((node.textContent || '').trim());
     if (value > totalPages) totalPages = value;
   });
-  return { title, description, owner, items, totalPages };
+  const countSource = [
+    doc.querySelector('.js-list-film-count, .value')?.textContent,
+    doc.querySelector('meta[property="og:description"]')?.getAttribute('content'),
+    doc.querySelector('h1')?.parentElement?.textContent
+  ].filter(Boolean).join(' ');
+  const countMatch = countSource.replace(/,/g, '').match(/(\d+)\s*films?/i);
+  const filmCount = countMatch ? Number(countMatch[1]) : items.length;
+  return { title, description, owner, items, totalPages, filmCount };
 }
 
 export function parseFilmPageHtml(html, filmSlug = '') {
