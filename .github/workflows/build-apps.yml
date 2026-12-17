@@ -194,6 +194,7 @@ jobs:
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/soulstash-release.keystore"
 
       - name: Build signed release APK
+        timeout-minutes: 12
         working-directory: android
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/soulstash-release.keystore
@@ -202,13 +203,13 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
+          set -o pipefail
           attempt=1
           while [ "$attempt" -le 4 ]; do
             set +e
-            ./gradlew --no-daemon assembleRelease > "$RUNNER_TEMP/gradle.log" 2>&1
+            ./gradlew --no-daemon --console=plain assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"
             code=$?
             set -e
-            cat "$RUNNER_TEMP/gradle.log"
             if [ "$code" -eq 0 ]; then
               exit 0
             fi
