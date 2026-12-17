@@ -177,9 +177,9 @@ export function DetailHero({
     : FALLBACK_AVATAR;
 
   return (
-    <section className="detail-hero-bleed relative w-full overflow-hidden bg-transparent sm:max-w-full sm:rounded-[28px] sm:border sm:border-white/10">
+    <section className="detail-hero-bleed relative w-full overflow-hidden rounded-2xl bg-transparent sm:max-w-full sm:rounded-[28px] sm:border sm:border-white/10">
       {/* ── Backdrop image + play button. Inline playback fills this card. ── */}
-      <div id="detail-hero-player-host" className="detail-hero-backdrop detail-backdrop-artwork relative aspect-[1.6/1] sm:aspect-[2.1/1] lg:aspect-[2.68/1] w-full overflow-hidden bg-black">
+      <div id="detail-hero-player-host" className="detail-hero-backdrop detail-backdrop-artwork relative aspect-[1.6/1] sm:aspect-[2.1/1] lg:aspect-[2.68/1] w-full overflow-hidden rounded-2xl bg-black sm:rounded-[28px]">
         {hasBackdrops ? (
           backdrops.map((backdrop, index) => {
             const isCurrent = index === currentBackdropIndex;

@@ -853,15 +853,10 @@ export async function getSimilar(id, mediaType, query, { adminMode, signal }) {
   }
   if (!fetched) return empty;
 
-  let totalPages = Math.floor((tmdbTotalPages + 2) / 3);
-  let hasMore = filtered.length > 0 && page < totalPages;
-  if (!filtered.length) {
-    totalPages = Math.max(0, page - 1);
-    tmdbTotalResults = 0;
-    hasMore = false;
-  } else if (!hasMore) {
-    totalPages = page;
-  }
+  let totalPages = Math.max(1, Math.floor((tmdbTotalPages + 2) / 3));
+  const lastFetchedTmdbPage = targetPages[targetPages.length - 1];
+  let hasMore = tmdbTotalPages > lastFetchedTmdbPage;
+  if (!hasMore) totalPages = page;
 
   return { page, results: filtered, total_pages: totalPages, total_results: tmdbTotalResults, has_more: hasMore, hasMore };
 }

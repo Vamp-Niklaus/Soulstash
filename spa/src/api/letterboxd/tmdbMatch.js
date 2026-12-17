@@ -95,15 +95,37 @@ async function searchTmdb(title, releaseYear) {
   return { tmdbId: null, mediaType: 'Movie', posterPath: '', confidence: 'none' };
 }
 
+async function withPoster(match) {
+  if (!match?.tmdbId || match.posterPath) return match;
+  const kind = match.mediaType === 'Series' ? 'tv' : 'movie';
+  const data = await tmdbTryGet(`/3/${kind}/${match.tmdbId}`, { language: 'en-US' }).catch(() => null);
+  return data?.poster_path ? { ...match, posterPath: data.poster_path } : match;
+}
+
+function publishMatch(slug, match, onMatch) {
+  if (match?.posterPath) {
+    onMatch(slug, match);
+    return;
+  }
+  onMatch(slug, match);
+  if (!match?.tmdbId) return;
+  withPoster(match).then((filled) => {
+    if (!filled?.posterPath || filled.posterPath === match.posterPath) return;
+    writeCache(slug, filled);
+    onMatch(slug, filled);
+  });
+}
+
 export async function matchLetterboxdFilms(films, onMatch, signal) {
   const pending = [];
   const snapshot = new Map();
   for (const film of films) {
     const cached = readCache(film.slug);
-    if (cached) {
+    if (cached?.tmdbId && cached.posterPath) {
       onMatch(film.slug, cached);
       continue;
     }
+    if (cached?.tmdbId) publishMatch(film.slug, cached, onMatch);
     pending.push(film);
   }
   if (pending.length) {
@@ -124,10 +146,10 @@ export async function matchLetterboxdFilms(films, onMatch, signal) {
       };
       writeCache(film.slug, match);
       snapshot.set(film.slug, match);
-      onMatch(film.slug, match);
+      publishMatch(film.slug, match, onMatch);
     }
   }
-  const unmatched = pending.filter((film) => !snapshot.has(film.slug) && !readCache(film.slug));
+  const unmatched = pending.filter((film) => !snapshot.has(film.slug) && !(readCache(film.slug)?.posterPath));
   const ordered = [...unmatched.filter((film) => film.position <= 30), ...unmatched.filter((film) => film.position > 30)];
   let cursor = 0;
   async function worker() {
@@ -136,7 +158,7 @@ export async function matchLetterboxdFilms(films, onMatch, signal) {
       const film = ordered[cursor++];
       const match = await searchTmdb(film.title, film.releaseYear);
       writeCache(film.slug, match);
-      onMatch(film.slug, match);
+      publishMatch(film.slug, match, onMatch);
       if (match.confidence === 'high' || match.confidence === 'medium') {
         queueWrite({
           slug: film.slug,

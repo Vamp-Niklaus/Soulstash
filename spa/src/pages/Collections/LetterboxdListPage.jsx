@@ -11,24 +11,42 @@ import { getScrapedFilms, openListLive } from '../../api/letterboxd/service.js';
 import { readLetterboxdListCache, writeLetterboxdListCache } from '../../api/letterboxd/listCache.js';
 import { matchLetterboxdFilms, resolveExactAndSave } from '../../api/letterboxd/tmdbMatch.js';
 
+function isLetterboxdImage(url) {
+  return /letterboxd\.com|ltrbxd\.com/i.test(String(url || ''));
+}
+
 function LbFilmCard({ film, match, onOpen }) {
-  const letterboxdPoster = film.posterUrl || film.poster_path || '';
-  const tmdbPoster = match?.posterPath ? imageUrl(match.posterPath, 'w342') : '';
-  const [src, setSrc] = useState(letterboxdPoster || tmdbPoster);
-  const imgRef = useRef(null);
+  const rawPoster = film.posterUrl || '';
+  const letterboxdPoster = isLetterboxdImage(rawPoster) ? rawPoster : '';
+  const directPoster = !letterboxdPoster && rawPoster ? imageUrl(rawPoster, 'w342') : '';
+  const tmdbPoster = (match?.posterPath && !isLetterboxdImage(match.posterPath)
+    ? imageUrl(match.posterPath, 'w342')
+    : '') || directPoster;
+  const [src, setSrc] = useState(tmdbPoster || letterboxdPoster);
+  const confirmedLetterboxd = useRef('');
 
   useEffect(() => {
-    setSrc(letterboxdPoster || tmdbPoster);
+    if (confirmedLetterboxd.current && confirmedLetterboxd.current === letterboxdPoster) {
+      setSrc(letterboxdPoster);
+      return;
+    }
+    setSrc(tmdbPoster || letterboxdPoster);
   }, [letterboxdPoster, tmdbPoster]);
 
   useEffect(() => {
-    const node = imgRef.current;
-    if (!node || !tmdbPoster || src !== letterboxdPoster) return undefined;
-    const timer = window.setTimeout(() => {
-      if (!node.complete || node.naturalWidth === 0) setSrc(tmdbPoster);
-    }, 1200);
-    return () => window.clearTimeout(timer);
-  }, [src, letterboxdPoster, tmdbPoster]);
+    if (!letterboxdPoster) return undefined;
+    let cancelled = false;
+    const probe = new Image();
+    probe.onload = () => {
+      if (cancelled || probe.naturalWidth < 40) return;
+      confirmedLetterboxd.current = letterboxdPoster;
+      setSrc(letterboxdPoster);
+    };
+    probe.src = letterboxdPoster;
+    return () => {
+      cancelled = true;
+    };
+  }, [letterboxdPoster]);
 
   const year = film.releaseYear || '';
   return (
@@ -36,7 +54,6 @@ function LbFilmCard({ film, match, onOpen }) {
       <div className="cardImageWrap relative aspect-[2/3] overflow-hidden rounded-xl bg-white/5">
         {src ? (
           <img
-            ref={imgRef}
             src={src}
             alt=""
             loading="eager"
@@ -77,7 +94,7 @@ export function LetterboxdListPage() {
   const [liveFilms, setLiveFilms] = useState(() => cachedList?.films || []);
   const [livePage, setLivePage] = useState(() => cachedList?.page || 1);
   const [liveTotalPages, setLiveTotalPages] = useState(() => cachedList?.totalPages || 1);
-  const [filmCount, setFilmCount] = useState(() => cachedList?.filmCount || seed?.expectedCount || 0);
+  const [filmCount, setFilmCount] = useState(0);
   const [liveLoading, setLiveLoading] = useState(false);
   const [matches, setMatches] = useState(() => cachedList?.matches || {});
   const [liveSettled, setLiveSettled] = useState(() => Boolean(cachedList?.films?.length));
@@ -100,7 +117,6 @@ export function LetterboxdListPage() {
 
   useEffect(() => {
     if (!LETTERBOXD_LIVE || !owner || !listSlug) return undefined;
-    const controller = new AbortController();
     let cancelled = false;
     openListLive(owner, listSlug, { page: 1 })
       .then((parsed) => {
@@ -108,13 +124,7 @@ export function LetterboxdListPage() {
         const films = (parsed.items || []).map((item) => ({ ...item, slug: item.filmSlug, posterUrl: item.posterUrl || '' }));
         if (parsed.filmCount) setFilmCount(parsed.filmCount);
         setLiveTotalPages(parsed.totalPages > 1 ? parsed.totalPages : (films.length >= 12 ? Math.max(2, livePage + 1) : 1));
-        setLiveFilms((current) => (current.length > films.length ? current : films));
-        const started = performance.now();
-        matchLetterboxdFilms(films, (slug, match) => {
-          if (!cancelled) setMatches((prev) => ({ ...prev, [slug]: match }));
-        }, controller.signal).then(() => {
-          console.info('[LB] matched', films.length, Math.round(performance.now() - started));
-        });
+        setLiveFilms(films);
       })
       .catch((error) => {
         if (!cancelled) {
@@ -126,7 +136,6 @@ export function LetterboxdListPage() {
       });
     return () => {
       cancelled = true;
-      controller.abort();
     };
   }, [owner, listSlug]);
 
@@ -150,9 +159,6 @@ export function LetterboxdListPage() {
           if (!fresh.length) setLiveTotalPages(livePage);
           return fresh.length ? [...prev, ...fresh] : prev;
         });
-        matchLetterboxdFilms(films, (slug, match) => {
-          if (!cancelled) setMatches((prev) => ({ ...prev, [slug]: match }));
-        });
       })
       .catch(() => {})
       .finally(() => {
@@ -164,8 +170,43 @@ export function LetterboxdListPage() {
   }, [livePage, owner, listSlug]);
 
   const films = (LETTERBOXD_LIVE && liveFilms.length >= savedFilms.length) ? liveFilms : savedFilms;
+  const requestedSlugs = useRef(new Set());
+  const matchEpoch = useRef(0);
+
+  useEffect(() => {
+    requestedSlugs.current = new Set();
+    const epoch = matchEpoch.current + 1;
+    matchEpoch.current = epoch;
+    return () => {
+      if (matchEpoch.current === epoch) matchEpoch.current += 1;
+    };
+  }, [owner, listSlug]);
+
+  useEffect(() => {
+    const epoch = matchEpoch.current;
+    const pending = [];
+    for (const film of films) {
+      const slug = film.slug || film.letterboxdSlug;
+      if (!slug || requestedSlugs.current.has(slug)) continue;
+      requestedSlugs.current.add(slug);
+      pending.push({ ...film, slug, title: film.title, releaseYear: film.releaseYear });
+    }
+    if (!pending.length) return undefined;
+    matchLetterboxdFilms(pending, (slug, match) => {
+      if (matchEpoch.current !== epoch || !match) return;
+      setMatches((prev) => {
+        const current = prev[slug];
+        if (current?.posterPath && !match.posterPath) return prev;
+        return { ...prev, [slug]: match };
+      });
+    });
+    return undefined;
+  }, [films, owner, listSlug]);
   const showGridSkeleton = !films.length && (scraped.isPending || (LETTERBOXD_LIVE && !liveSettled));
-  const shownCount = filmCount || header?.expectedCount || header?.movieCount || films.length;
+  const listFinished = LETTERBOXD_LIVE
+    ? liveSettled && !liveLoading && livePage >= liveTotalPages
+    : !scraped.isPending && !scraped.isFetching && !scraped.hasNextPage;
+  const shownCount = (filmCount > films.length ? filmCount : 0) || (listFinished ? films.length : 0);
 
   useEffect(() => {
     if (!owner || !listSlug || !liveFilms.length) return undefined;
@@ -252,14 +293,17 @@ export function LetterboxdListPage() {
       <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6">
         {films.map((film) => {
           const slug = film.slug || film.letterboxdSlug;
-          const poster = film.poster_path || film.posterUrl || '';
-          const match = matches[slug] || (film.tmdbId ? { tmdbId: film.tmdbId, mediaType: film.mediaType || 'Movie', posterPath: poster, confidence: 'high' } : null);
-          const card = match ? filmCard(film, match) : null;
+          const rawPoster = film.posterUrl || film.poster_path || film.image || '';
+          const letterboxdPoster = isLetterboxdImage(rawPoster) ? rawPoster : '';
+          const storedTmdbPoster = rawPoster && !letterboxdPoster ? rawPoster : '';
+          const known = matches[slug] || (film.tmdbId ? { tmdbId: film.tmdbId, mediaType: film.mediaType || 'Movie', posterPath: storedTmdbPoster, confidence: 'high' } : null);
+          const posterPath = known?.posterPath && !isLetterboxdImage(known.posterPath) ? known.posterPath : storedTmdbPoster;
+          const match = known ? { ...known, posterPath } : null;
           return (
             <LbFilmCard
               key={`lb-${slug || film.title}`}
-              film={{ ...film, posterUrl: poster }}
-              match={card ? { ...match, posterPath: match.posterPath || card.poster_path } : match}
+              film={{ ...film, posterUrl: letterboxdPoster || storedTmdbPoster }}
+              match={match}
               onOpen={() => openFilm(film)}
             />
           );

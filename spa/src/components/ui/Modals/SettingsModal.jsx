@@ -303,17 +303,18 @@ export function SettingsModal({
   const content = (
     <div
       data-open-modal={asPage ? undefined : 'true'}
-      className={asPage ? 'mx-auto w-full max-w-[440px] select-none' : 'fixed inset-0 z-[99999] flex items-center justify-center p-4 select-none bg-black/75 backdrop-blur-md'}
+      className={asPage ? 'w-full select-none' : 'fixed inset-0 z-[99999] flex items-center justify-center p-4 select-none bg-black/75 backdrop-blur-md'}
       onClick={asPage ? undefined : onClose}
     >
       <div
         role="dialog"
         aria-modal={asPage ? undefined : 'true'}
         aria-label="Settings"
-        className="relative w-full max-w-[440px] rounded-[22px] border border-white/[0.08] bg-[#101114] p-5 text-white shadow-[0_24px_64px_rgba(0,0,0,0.65)] flex flex-col gap-5 max-h-[88vh] overflow-y-auto filter-scrollbar"
+        className={asPage
+          ? 'flex w-full flex-col gap-6 py-1 text-white'
+          : 'relative w-full max-w-[440px] rounded-[22px] border border-white/[0.08] bg-[#101114] p-5 text-white shadow-[0_24px_64px_rgba(0,0,0,0.65)] flex flex-col gap-5 max-h-[88vh] overflow-y-auto filter-scrollbar'}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <h2 className="text-[17px] font-semibold tracking-tight text-white">Settings</h2>
@@ -321,14 +322,16 @@ export function SettingsModal({
               {currentVersion}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close settings"
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-white/[0.06] text-white/70 hover:bg-white/[0.12] hover:text-white transition-colors"
-          >
-            <i className="fas fa-times text-xs"></i>
-          </button>
+          {asPage ? null : (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close settings"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/[0.06] text-white/70 hover:bg-white/[0.12] hover:text-white transition-colors"
+            >
+              <i className="fas fa-times text-xs"></i>
+            </button>
+          )}
         </div>
 
         {/* Layout */}

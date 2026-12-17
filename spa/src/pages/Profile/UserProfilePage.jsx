@@ -252,9 +252,9 @@ export function UserProfilePage() {
           </div>
 
           <div className="flex w-full flex-col items-stretch gap-4 lg:w-auto lg:min-w-[340px] lg:items-end">
-            <div className="flex w-full items-center justify-end gap-3 lg:w-auto">
+            <div className="grid w-full grid-cols-3 gap-2 lg:w-auto lg:min-w-[420px]">
               {isAdminView ? (
-                <span className="inline-flex items-center gap-2 rounded-2xl bg-[#8f44f0]/20 px-4 py-2 text-sm font-medium text-[#8f44f0]">
+                <span className="col-span-3 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#8f44f0]/20 px-4 py-3 text-sm font-medium text-[#8f44f0]">
                   <i className="fas fa-shield-alt"></i> Admin View
                 </span>
               ) : isOwner ? (
@@ -262,7 +262,7 @@ export function UserProfilePage() {
                   <button
                     type="button"
                     onClick={() => navigate('/settings')}
-                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-white/[0.06] px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-white/[0.12] lg:flex-none"
+                    className="inline-flex h-12 items-center justify-center gap-1.5 rounded-2xl bg-white/[0.06] px-2 text-[13px] font-medium text-white transition-colors hover:bg-white/[0.12]"
                   >
                     <i className="fas fa-cog opacity-70"></i>
                     <span>Settings</span>
@@ -270,14 +270,14 @@ export function UserProfilePage() {
                   <button
                     type="button"
                     onClick={() => navigate('/edit')}
-                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-white/[0.06] px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-white/[0.12] lg:flex-none"
+                    className="inline-flex h-12 items-center justify-center gap-1.5 rounded-2xl bg-white/[0.06] px-2 text-[13px] font-medium text-white transition-colors hover:bg-white/[0.12]"
                   >
                     <i className="fas fa-edit opacity-70"></i>
                     <span>Edit Profile</span>
                   </button>
                   <button
                     type="button"
-                    className="rounded-full bg-white/[0.08] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-white/[0.14]"
+                    className="inline-flex h-12 items-center justify-center gap-1.5 rounded-2xl bg-white/[0.06] px-2 text-[13px] font-medium text-white transition-colors hover:bg-white/[0.12]"
                     onClick={() => {
                       clearAuthSession();
                       toast('Logged out', 'success');
@@ -300,7 +300,7 @@ export function UserProfilePage() {
                     else followMutation.mutate();
                   }}
                   disabled={followMutation.isPending || unfollowMutation.isPending}
-                  className={`inline-flex flex-1 items-center justify-center gap-2 rounded-2xl px-6 py-3 text-sm font-medium transition-colors lg:flex-none ${
+                  className={`col-span-3 inline-flex items-center justify-center gap-2 rounded-2xl px-6 py-3 text-sm font-medium transition-colors ${
                     isFollowing
                       ? 'bg-white/[0.06] text-white hover:bg-white/[0.12]'
                       : 'bg-[#8f44f0] text-white hover:bg-[#7a39d1]'

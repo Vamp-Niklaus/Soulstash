@@ -24,6 +24,30 @@ function enlargeLetterboxdPoster(url) {
   return String(url || '').replace(/-0-\d+-0-\d+-crop/i, '-0-600-0-900-crop');
 }
 
+function posterFromFilmId(filmId, slug, cacheKey) {
+  const id = String(filmId || '').replace(/\D/g, '');
+  if (!id || !slug) return '';
+  const split = id.split('').join('/');
+  const version = cacheKey ? `?v=${encodeURIComponent(cacheKey)}` : '';
+  return `https://a.ltrbxd.com/resized/film-poster/${split}/${id}-${slug}-0-600-0-900-crop.jpg${version}`;
+}
+
+function posterUrlForItem(li, poster, filmSlug) {
+  const direct = pickPosterSrc(li?.querySelector?.('img'), poster);
+  if (direct) return direct;
+  let filmId = '';
+  let cacheKey = '';
+  const raw = poster?.getAttribute?.('data-resolvable-poster-path') || poster?.getAttribute?.('data-postered-identifier') || '';
+  try {
+    const data = JSON.parse(raw || '{}');
+    filmId = data?.postered?.uid || data?.uid || '';
+    cacheKey = data?.cacheBustingKey || '';
+  } catch {
+    filmId = '';
+  }
+  return posterFromFilmId(filmId, filmSlug, cacheKey);
+}
+
 function pickPosterSrc(img, wrap) {
   let best = '';
   let bestWidth = -1;
@@ -123,21 +147,26 @@ export function parseListPageHtml(html, pageUrl = '') {
       title: yearMatch ? rawName.replace(/\s*\(\d{4}\)\s*$/, '').trim() : rawName.trim(),
       releaseYear,
       position: index + 1,
-      posterUrl: pickPosterSrc(li.querySelector('img'), poster)
+      posterUrl: posterUrlForItem(li, poster, filmSlug)
     });
   });
-  let totalPages = 1;
-  doc.querySelectorAll('.paginate-pages a, .paginate-pages span').forEach((node) => {
+  const currentPage = Number(String(pageUrl).match(/\/page\/(\d+)/)?.[1]) || 1;
+  let totalPages = currentPage;
+  doc.querySelectorAll('.paginate-pages a, .paginate-pages span, .pagination a').forEach((node) => {
     const value = Number((node.textContent || '').trim());
     if (value > totalPages) totalPages = value;
+    const hrefPage = Number((node.getAttribute('href') || '').match(/\/page\/(\d+)/)?.[1]);
+    if (hrefPage > totalPages) totalPages = hrefPage;
   });
-  const countSource = [
-    doc.querySelector('.js-list-film-count, .value')?.textContent,
-    doc.querySelector('meta[property="og:description"]')?.getAttribute('content'),
-    doc.querySelector('h1')?.parentElement?.textContent
-  ].filter(Boolean).join(' ');
-  const countMatch = countSource.replace(/,/g, '').match(/(\d+)\s*films?/i);
-  const filmCount = countMatch ? Number(countMatch[1]) : items.length;
+  if (doc.querySelector('a.next, a[rel="next"]') && totalPages <= currentPage) totalPages = currentPage + 1;
+  const countNode = doc.querySelector('.js-list-film-count, .list-number-of-films');
+  const described = doc.querySelector('meta[name="description"]')?.getAttribute('content') || '';
+  const describedCount = Number((described.replace(/,/g, '').match(/a list of (\d+) films/i) || [])[1]) || 0;
+  const nodeCount = Number(String(countNode?.textContent || '').replace(/[^\d]/g, '')) || 0;
+  const parsedCount = describedCount || nodeCount;
+  const filmCount = totalPages <= 1
+    ? items.length
+    : (parsedCount > items.length ? parsedCount : 0);
   return { title, description, owner, items, totalPages, filmCount };
 }
 
