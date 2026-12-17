@@ -115,6 +115,10 @@ export function NavbarSearchOverlay({
       return;
     }
     if (item.media_type === 'Collection' && item.source === 'letterboxd') {
+      if (item.collectionPath) {
+        navigate(item.collectionPath, { state: { card: item.card || item } });
+        return;
+      }
       const rawName = item.name || item.title || 'Collection';
       const cleanName = rawName.replace(/\s+collection$/i, '').trim() || rawName;
       navigate(`/user/letterboxd/collection/${encodeURIComponent(cleanName)}`, {

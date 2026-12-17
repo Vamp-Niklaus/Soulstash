@@ -31,6 +31,8 @@ import { AdminPage } from './pages/Admin/AdminPage.jsx';
 import { UserCollectionDetailPage } from './pages/Collections/UserCollectionDetailPage.jsx';
 import { PostedCollectionsPage } from './pages/Collections/PostedCollectionsPage.jsx';
 import { PostedLetterboxdPage } from './pages/Collections/PostedLetterboxdPage.jsx';
+import { LetterboxdListPage } from './pages/Collections/LetterboxdListPage.jsx';
+import { warmKlBackend } from './api/klClient.js';
 import { CollectionsLayout } from './pages/Collections/CollectionsLayout.jsx';
 
 import { HomePage } from './pages/Explore/HomePage.jsx';
@@ -62,6 +64,7 @@ export function AppShell() {
 
   // Sync Continue Watching & Watched Episodes across devices when logged in
   useEffect(() => {
+    warmKlBackend();
     const triggerSync = (force = false) => {
       if (getToken()) {
         syncAccountWatchProgress(force).catch(() => {});
@@ -227,6 +230,7 @@ export function AppShell() {
       <Route path="/upcoming" element={<UpcomingPage />} />
       <Route path="/continue-watching" element={<ContinueWatchingPage />} />
       <Route path="/posted-collections" element={<PostedCollectionsPage />} />
+      <Route path="/letterboxd/:owner/:listSlug" element={<LetterboxdListPage />} />
       <Route path="/posted-letterbox" element={<PostedLetterboxdPage />} />
       <Route path="/posted-letterboxd" element={<PostedLetterboxdPage />} />
       <Route path="/genre/" element={<Navigate to="/" replace />} />

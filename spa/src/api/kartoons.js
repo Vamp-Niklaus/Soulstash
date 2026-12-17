@@ -1,4 +1,7 @@
 import { apiFetch, getApiBaseUrl } from './client.js';
+import { klFetchJson } from './klClient.js';
+
+export const KARTOONS_LIVE_SEARCH_ALWAYS = true;
 
 /**
  * Cloudflare Kartoons proxy when VITE_KARTOONS_PROXY_URL is set. Tokens stay on the worker.
@@ -41,11 +44,20 @@ function kartoonsResponse(status, body, contentType) {
   });
 }
 
-async function loadKartoons(relative, options) {
+async function loadKartoons(relative, options = {}) {
+  const { skipKl, ...fetchOptions } = options;
+  if (!skipKl && !String(relative).startsWith('stremio/')) {
+    try {
+      const json = await klFetchJson(`/api/kartoons/${relative}`, { signal: fetchOptions.signal, timeoutMs: 3000 });
+      return { status: 200, body: JSON.stringify(json), contentType: 'application/json' };
+    } catch {
+      // kl-fastapi asleep or missing this item: use the worker, then the Go proxy.
+    }
+  }
   const configured = String(import.meta.env.VITE_KARTOONS_PROXY_URL || '').trim().replace(/\/+$/, '');
   if (configured) {
     try {
-      const response = await fetch(`${configured}/${relative}`, { ...options, mode: 'cors', credentials: 'omit' });
+      const response = await fetch(`${configured}/${relative}`, { ...fetchOptions, mode: 'cors', credentials: 'omit' });
       if (response.ok || (response.status !== 401 && response.status !== 403 && response.status < 500)) {
         return {
           status: response.status,
@@ -60,7 +72,7 @@ async function loadKartoons(relative, options) {
   // One backend only. A rejected Kartoons token is not a reason to fail over.
   try {
     const response = await fetch(`${getApiBaseUrl()}/api/kartoons/proxy/${relative}`, {
-      ...options,
+      ...fetchOptions,
       mode: 'cors'
     });
     const body = await response.text().catch(() => '');
@@ -80,15 +92,16 @@ async function loadKartoons(relative, options) {
 
 export async function kartoonsFetchResponse(path, options = {}) {
   const relative = String(path || '').replace(/^\/+/, '');
+  const flightKey = relative + (options.skipKl ? '#live' : '');
   const cached = cachedKartoonsFailure(relative);
   if (cached) return cached;
 
-  let flight = kartoonsInflight.get(relative);
+  let flight = kartoonsInflight.get(flightKey);
   if (!flight) {
     flight = loadKartoons(relative, options).finally(() => {
-      if (kartoonsInflight.get(relative) === flight) kartoonsInflight.delete(relative);
+      if (kartoonsInflight.get(flightKey) === flight) kartoonsInflight.delete(flightKey);
     });
-    kartoonsInflight.set(relative, flight);
+    kartoonsInflight.set(flightKey, flight);
   }
   const result = await flight;
   return kartoonsResponse(result.status, result.body, result.contentType);
@@ -237,6 +250,35 @@ export async function searchKartoonsShows(query, { signal } = {}) {
     data: Array.isArray(payload) ? payload : [],
     pagination: payload?.pagination || null
   };
+}
+
+export async function searchKartoonsAll(query, { signal } = {}) {
+  const value = String(query || '').trim();
+  if (value.length < 2) return { data: [], source: 'kl' };
+  try {
+    const json = await klFetchJson(`/api/kartoons/search?q=${encodeURIComponent(value)}&type=all&limit=20`, { signal });
+    return { data: Array.isArray(json?.data) ? json.data : [], source: 'kl' };
+  } catch {
+    return { data: [], source: 'kl-error' };
+  }
+}
+
+export async function searchKartoonsLive(query, { signal } = {}) {
+  const value = String(query || '').trim();
+  if (value.length < 2) return { data: [] };
+  const params = new URLSearchParams({ page: '1', search: value });
+  const [showsRes, moviesRes] = await Promise.all([
+    kartoonsFetchResponse(`shows?${params}`, { skipKl: true, signal, headers: { Accept: 'application/json' } }).catch(() => null),
+    kartoonsFetchResponse(`movies?${params}`, { skipKl: true, signal, headers: { Accept: 'application/json' } }).catch(() => null)
+  ]);
+  const read = async (response, type) => {
+    if (!response?.ok) return [];
+    const payload = await response.json().catch(() => ({}));
+    const rows = Array.isArray(payload?.data) ? payload.data : [];
+    return rows.map((item) => ({ ...item, type }));
+  };
+  const [shows, movies] = await Promise.all([read(showsRes, 'show'), read(moviesRes, 'movie')]);
+  return { data: [...shows, ...movies] };
 }
 
 export async function searchKartoonsMovies(query, { signal } = {}) {

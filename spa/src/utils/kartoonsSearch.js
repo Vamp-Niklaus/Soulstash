@@ -179,13 +179,16 @@ export function mergeKartoonsSearchResults(soulstashResults = [], kartoonPayload
   const extras = kartItems
     .filter((_, index) => !usedKart.has(index))
     .filter((item) => item?.slug && item?.title && (item?.image || item?.coverImage))
-    .map((item) => ({
+    .map((item) => {
+      const isMovie = item.type === 'movie';
+      const year = Number(item.releaseYear || item.startYear) || null;
+      return {
       id: `kartoons:${item.slug}`,
       title: item.title?.trim() || item.title,
-      media_type: 'Series',
-      type: 'tv',
-      release_year: Number(item.startYear) || null,
-      release_date: item.startYear ? `${item.startYear}-01-01` : null,
+      media_type: isMovie ? 'Movie' : 'Series',
+      type: isMovie ? 'movie' : 'tv',
+      release_year: year,
+      release_date: year ? `${year}-01-01` : null,
       voteAverage: Number(item.rating) || 0,
       poster_path: item.image || item.coverImage || null,
       posterUrl: item.image || item.coverImage || '',
@@ -194,7 +197,8 @@ export function mergeKartoonsSearchResults(soulstashResults = [], kartoonPayload
       source: 'kartoons',
       score: 0,
       kartoons: toKartoonsMetadata(item)
-    }));
+    };
+    });
 
   return [...merged, ...extras];
 }

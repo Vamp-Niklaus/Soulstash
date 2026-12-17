@@ -35,3 +35,7 @@ export async function applyRotationMode(mode) {
     // Orientation control can be unavailable on some devices; ignore.
   }
 }
+
+export async function restoreAppOrientation() {
+  await applyRotationMode(getRotationMode());
+}

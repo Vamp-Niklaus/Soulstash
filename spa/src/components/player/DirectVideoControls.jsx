@@ -105,7 +105,7 @@ function bufferedEndAt(el) {
   return 0;
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode }) {
+export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive }) {
   const [snap, setSnap] = useState({ paused: true, time: 0, duration: 0, buffered: 0, seeking: false, waiting: false, volume: 1, muted: false, rate: 1, loop: false });
   const [scrub, setScrub] = useState(null);
   const [hoverSeek, setHoverSeek] = useState(null);
@@ -118,6 +118,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   const [aspectIndex, setAspectIndex] = useState(0);
   const [autoNext, setAutoNext] = useState(readAutoNext);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const fullscreenNow = fullscreenActive === undefined ? isFullscreen : fullscreenActive;
   const [inPip, setInPip] = useState(false);
   // { side: 'back' | 'forward', total: seconds, id } while the double-tap seek badge is shown.
   const [seekFlash, setSeekFlash] = useState(null);
@@ -801,8 +802,8 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
               </button>
             )}
             {onToggleFullscreen && (
-              <button type="button" className={TRANSPORT_BTN} onClick={onToggleFullscreen} aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'} title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}>
-                <img src={isFullscreen ? KARTOONS_ICONS.compress : KARTOONS_ICONS.expand} alt="fullscreen" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
+              <button type="button" className={TRANSPORT_BTN} onClick={onToggleFullscreen} aria-label={fullscreenNow ? 'Exit Fullscreen' : 'Enter Fullscreen'} title={fullscreenNow ? 'Exit Fullscreen' : 'Enter Fullscreen'}>
+                <img src={fullscreenNow ? KARTOONS_ICONS.compress : KARTOONS_ICONS.expand} alt="fullscreen" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
               </button>
             )}
           </div>

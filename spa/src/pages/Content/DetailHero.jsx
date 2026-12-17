@@ -179,8 +179,9 @@ export function DetailHero({
 
   return (
     <section className="relative -mx-4 overflow-hidden bg-transparent sm:mx-0 sm:rounded-[28px] sm:border sm:border-white/10">
+      <div className="inline-player-spacer" aria-hidden="true" />
       {/* ── Backdrop image + play button ── */}
-      <div className="detail-backdrop-artwork relative aspect-[1.6/1] sm:aspect-[2.1/1] lg:aspect-[2.68/1] w-full overflow-hidden bg-black">
+      <div className="detail-hero-backdrop detail-backdrop-artwork relative aspect-[1.6/1] sm:aspect-[2.1/1] lg:aspect-[2.68/1] w-full overflow-hidden bg-black">
         {hasBackdrops ? (
           backdrops.map((backdrop, index) => {
             const isCurrent = index === currentBackdropIndex;
@@ -343,7 +344,7 @@ function MobileLayout({
   onToggleWatched, onToggleWatchlist, onOpenSaveModal, onPosterClick, isPlayerOpen,
 }) {
   return (
-    <div className="-mt-16 sm:-mt-20 lg:-mt-24 xl:hidden">
+    <div className="detail-hero-mobile-meta -mt-16 sm:-mt-20 lg:-mt-24 xl:hidden">
       <div className="flex items-start gap-3.5 sm:gap-4">
         {/* Poster */}
         <div className="w-[110px] sm:w-[140px] flex-shrink-0 space-y-2">

@@ -35,6 +35,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ZoomPlugin.class);
         registerPlugin(NativeTapPlugin.class);
         registerPlugin(ApkUpdaterPlugin.class);
+        registerPlugin(LbChallengePlugin.class);
 
         super.onCreate(savedInstanceState);
 

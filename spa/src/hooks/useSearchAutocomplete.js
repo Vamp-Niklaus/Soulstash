@@ -1,8 +1,30 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { apiFetch, streamApiFetch } from '../api/client.js';
 import { mergeSearchResults } from '../utils/formatters.js';
-import { getKartoonsSearchQueries, searchKartoonsShows } from '../api/kartoons.js';
+import { getKartoonsSearchQueries, KARTOONS_LIVE_SEARCH_ALWAYS, searchKartoonsAll, searchKartoonsLive } from '../api/kartoons.js';
+import { LETTERBOXD_LIVE } from '../api/letterboxd/env.js';
+import { getCuratedCards, searchListsLive } from '../api/letterboxd/service.js';
 import { mergeKartoonsSearchResults } from '../utils/kartoonsSearch.js';
+
+function toLetterboxdSearchCard(card) {
+  const owner = card.owner || 'letterboxd';
+  const listSlug = card.listSlug || '';
+  return {
+    id: `letterboxd-${card.slug || `${owner}--${listSlug}`}`,
+    media_type: 'Collection',
+    source: 'letterboxd',
+    title: card.name,
+    name: card.name,
+    publisher: 'Letterboxd',
+    owner,
+    listSlug,
+    itemCount: card.expectedCount || card.movieCount || 0,
+    overview: card.description || '',
+    poster_path: card.previewImages?.[0] || card.banner || '',
+    collectionPath: listSlug ? `/letterboxd/${encodeURIComponent(owner)}/${encodeURIComponent(listSlug)}` : '',
+    card
+  };
+}
 
 export function useSearchAutocomplete(searchQuery, searchTab, searchOpen, user) {
   const [searchResults, setSearchResults] = useState([]);
@@ -121,24 +143,38 @@ export function useSearchAutocomplete(searchQuery, searchTab, searchOpen, user) 
               ? tmdbRes.value.results
               : [];
             // TMDB franchises & Letterboxd curated collections
-            const tmdbResults = tmdbList.map((c) => {
-              const isLb = c.source === 'letterboxd' || c.publisher === 'Letterboxd';
+            const tmdbResults = tmdbList
+              .filter((c) => c.source !== 'letterboxd' && c.publisher !== 'Letterboxd')
+              .map((c) => {
               const name = c.name || c.title || 'Collection';
               return {
-                id: isLb ? (c.id || `letterboxd-${c.slug || name}`) : `tmdb-collection-${c.id}`,
-                tmdbId: c.tmdbId || (isLb ? null : c.id),
+                id: `tmdb-collection-${c.id}`,
+                tmdbId: c.tmdbId || c.id,
                 media_type: 'Collection',
-                source: isLb ? 'letterboxd' : 'tmdb',
+                source: 'tmdb',
                 title: name,
                 name: name,
-                publisher: isLb ? 'Letterboxd' : 'TMDB',
+                publisher: 'TMDB',
                 itemCount: typeof c.item_count === 'number' ? c.item_count : 0,
                 overview: c.overview || c.description || '',
                 poster_path: c.poster_path || c.backdrop_path || '',
-                collectionPath: isLb ? `/user/letterboxd/collection/${encodeURIComponent(name)}` : undefined
+                collectionPath: undefined
               };
             });
-            const safeResults = [...publishedResults, ...tmdbResults];
+            const queryText = searchQuery.trim();
+            let letterboxdResults = [];
+            try {
+              if (LETTERBOXD_LIVE && queryText.length >= 3) {
+                const live = await searchListsLive(queryText, { page: 1 });
+                letterboxdResults = (live?.lists || []).map(toLetterboxdSearchCard);
+              } else if (!LETTERBOXD_LIVE && queryText.length >= 2) {
+                const scraped = await getCuratedCards({ page: 1, limit: 10, q: queryText });
+                letterboxdResults = (scraped?.cards || []).map(toLetterboxdSearchCard);
+              }
+            } catch {
+              letterboxdResults = [];
+            }
+            const safeResults = [...publishedResults, ...tmdbResults, ...letterboxdResults];
             allResultsRef.current = safeResults;
             searchCacheRef.current.set(cacheKey, { results: safeResults, hasMore: false, timestamp: Date.now() });
             setSearchResults(safeResults);
@@ -178,23 +214,23 @@ export function useSearchAutocomplete(searchQuery, searchTab, searchOpen, user) 
         const queryVariants = searchTab === 'content'
           ? getKartoonsSearchQueries(searchQuery.trim())
           : [searchQuery.trim()];
-        const [soulSettled, kartoonSettled] = await Promise.all([
+        const primaryQuery = queryVariants[0] || searchQuery.trim();
+        const wantLive = searchTab === 'content' && KARTOONS_LIVE_SEARCH_ALWAYS && primaryQuery.length >= 3;
+        const livePromise = wantLive ? searchKartoonsLive(primaryQuery, { signal: controller.signal }) : null;
+        const [soulSettled, klSearch] = await Promise.all([
           Promise.allSettled(queryVariants.map((q) => apiFetch(
             `/api/search?q=${encodeURIComponent(q)}&limit=20${endpointType}&page=1`,
             { signal: controller.signal }
           ))),
-          searchTab === 'content'
-            ? Promise.allSettled(queryVariants.map((q) => searchKartoonsShows(q, { signal: controller.signal })))
-            : Promise.resolve([])
+          searchTab === 'content' ? searchKartoonsAll(primaryQuery, { signal: controller.signal }) : Promise.resolve({ data: [], source: 'kl' })
         ]);
 
         if (!ignore) {
           const incomingRaw = soulSettled
             .filter((r) => r.status === 'fulfilled')
             .flatMap((r) => Array.isArray(r.value?.results) ? r.value.results : (Array.isArray(r.value) ? r.value : []));
-          const kartoonPayload = Array.isArray(kartoonSettled) && kartoonSettled.length
-            ? { data: kartoonSettled.filter((r) => r.status === 'fulfilled').flatMap((r) => r.value?.data || []) }
-            : null;
+          const klRows = Array.isArray(klSearch?.data) ? klSearch.data : [];
+          const kartoonPayload = searchTab === 'content' ? { data: klRows } : null;
           const incoming = incomingRaw.map((item) => {
             if (searchTab === 'cast') {
               return { ...item, media_type: 'Person' };
@@ -220,6 +256,27 @@ export function useSearchAutocomplete(searchQuery, searchTab, searchOpen, user) 
             hasMore,
             timestamp: Date.now()
           });
+          setSearchLoading(false);
+          if (livePromise) {
+            const liveSearch = await livePromise;
+            if (!ignore) {
+              const bySlug = new Map(klRows.filter((item) => item?.slug).map((item) => [item.slug, item]));
+              (liveSearch?.data || []).forEach((item) => {
+                if (item?.slug && !bySlug.has(item.slug)) bySlug.set(item.slug, item);
+              });
+              const mergedPayload = { data: [...bySlug.values()] };
+              const mergedResults = mergeKartoonsSearchResults(soulMerged, mergedPayload);
+              allResultsRef.current = mergedResults;
+              kartoonResultsRef.current = mergedPayload;
+              setSearchResults(mergedResults);
+              searchCacheRef.current.set(cacheKey, {
+                results: mergedResults,
+                kartoons: mergedPayload,
+                hasMore,
+                timestamp: Date.now()
+              });
+            }
+          }
         }
       } catch (error) {
         if (error?.name === 'AbortError') return;

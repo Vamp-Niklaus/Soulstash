@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect, useRef, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '../../api/client.js';
 import { HomeShelfHeader } from '../Explore/HomeShelfHeader.jsx';
@@ -192,6 +192,9 @@ export function PostedCollectionsPage() {
 
   return (
     <section className="content-section space-y-6">
+      <Link to="/posted-letterbox" className="inline-flex items-center gap-2 rounded-full border border-[#00e054]/40 px-4 py-2 text-sm font-medium text-[#00e054]">
+        Letterboxd lists
+      </Link>
       {isInitialLoading ? (
         <div className="space-y-8 pt-4">
           <GridSkeleton count={7} />

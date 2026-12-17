@@ -20,6 +20,15 @@ import {
 } from '../../api/kartoons.js';
 import { findKartoonsMatch } from '../../utils/kartoonsSearch.js';
 import { useAppLayoutMode } from '../../hooks/useAppLayoutMode.js';
+import { isAndroidPhone, isTvDevice, restoreAppOrientation } from '../../utils/rotation.js';
+
+function computeInlineCapable() {
+  if (isTvDevice()) return false;
+  if (typeof document !== 'undefined' && document.documentElement.classList.contains('layout-tv-mode')) return false;
+  if (isAndroidPhone()) return true;
+  if (Capacitor.isNativePlatform()) return false;
+  return window.matchMedia('(max-width: 767px) and (orientation: portrait)').matches;
+}
 
 // Native tap plugin for Android TV cross-origin iframe focus
 const NativeTap = registerPlugin('NativeTap');
@@ -206,6 +215,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
 
   const { isTvLayout } = useAppLayoutMode();
   const isTv = isTvLayout || (typeof document !== 'undefined' && document.documentElement.classList.contains('layout-tv-mode'));
+  const inlineCapableRef = useRef(undefined);
+  if (inlineCapableRef.current === undefined) {
+    inlineCapableRef.current = !isTv && computeInlineCapable();
+  }
+  const [presentation, setPresentation] = useState(inlineCapableRef.current ? 'inline' : 'fullscreen');
+  const presentationRef = useRef(presentation);
+  presentationRef.current = presentation;
 
   const [tvControlsVisible, setTvControlsVisible] = useState(true);
   const tvHideTimerRef = useRef(null);
@@ -518,30 +534,61 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     }
   }, [isTv, updatePlayerDisplayMode]);
 
-  // Auto-enter fullscreen on mount:
-  // - Web/desktop: requestFullscreen() on root container
-  // - Capacitor Android: lock landscape orientation & hide system status/nav bars (immersive)
-  useEffect(() => {
+  const enterPlayerFullscreen = useCallback(async () => {
     if (Capacitor.isNativePlatform()) {
-      ScreenOrientation.lock({ orientation: 'landscape' }).catch(() => {});
-      ZoomPlugin.setImmersive({ immersive: true }).catch(() => {});
+      await ScreenOrientation.lock({ orientation: 'landscape' }).catch(() => {});
+      await ZoomPlugin.setImmersive({ immersive: true }).catch(() => {});
     } else {
-      rootRef.current?.requestFullscreen?.().catch(() => {});
+      await rootRef.current?.requestFullscreen?.().catch(() => {});
+      await screen.orientation?.lock?.('landscape').catch(() => {});
+    }
+    setPresentation('fullscreen');
+    try { window.history.pushState({ playerOpen: true, playerFs: true }, ''); } catch (_) {}
+  }, []);
+
+  const exitPlayerFullscreen = useCallback(async ({ fromSystem = false } = {}) => {
+    if (Capacitor.isNativePlatform()) {
+      await ZoomPlugin.setImmersive({ immersive: false }).catch(() => {});
+      await restoreAppOrientation();
+    } else {
+      if (!fromSystem && (document.fullscreenElement || document.webkitFullscreenElement)) {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        if (exit) await Promise.resolve(exit.call(document)).catch(() => {});
+      }
+      await screen.orientation?.unlock?.().catch(() => {});
+    }
+    setPresentation('inline');
+  }, []);
+
+  // Phones open inline under the status bar. Desktop and TV still open fullscreen.
+  useEffect(() => {
+    if (!inlineCapableRef.current) {
+      if (Capacitor.isNativePlatform()) {
+        ScreenOrientation.lock({ orientation: 'landscape' }).catch(() => {});
+        ZoomPlugin.setImmersive({ immersive: true }).catch(() => {});
+      } else {
+        rootRef.current?.requestFullscreen?.().catch(() => {});
+      }
     }
     const onFsChange = () => {
-      setIsUnifiedFs(Boolean(document.fullscreenElement || document.webkitFullscreenElement));
+      const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+      setIsUnifiedFs(active);
+      if (!active && inlineCapableRef.current && presentationRef.current === 'fullscreen') {
+        exitPlayerFullscreen({ fromSystem: true });
+      }
     };
     document.addEventListener('fullscreenchange', onFsChange);
     document.addEventListener('webkitfullscreenchange', onFsChange);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
       document.removeEventListener('webkitfullscreenchange', onFsChange);
+      document.documentElement.classList.remove('inline-player-open');
       if (Capacitor.isNativePlatform()) {
-        ScreenOrientation.unlock().catch(() => {});
         ZoomPlugin.setImmersive({ immersive: false }).catch(() => {});
+        restoreAppOrientation();
       }
     };
-  }, []);
+  }, [exitPlayerFullscreen]);
 
   const wakeMenuBtn = useCallback(() => {
     setMenuBtnVisible(true);
@@ -601,8 +648,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       setMenuOpen(false);
       return;
     }
+    if (inlineCapableRef.current && presentationRef.current === 'fullscreen') {
+      exitPlayerFullscreen();
+      try { window.history.pushState({ playerOpen: true }, ''); } catch (_) {}
+      return;
+    }
     handleCloseClick();
-  }, [handleCloseClick, menuOpen, sourcesExpanded]);
+  }, [exitPlayerFullscreen, handleCloseClick, menuOpen, sourcesExpanded]);
 
   useEffect(() => {
     window.addEventListener('soulstash:player-back', handlePlayerBackEvent);
@@ -1093,6 +1145,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     const previousBodyOverscroll = body.style.overscrollBehavior;
     const previousHtmlOverscroll = html.style.overscrollBehavior;
 
+    if (presentationRef.current !== 'fullscreen') return undefined;
     html.style.overflow = 'hidden';
     body.style.overflow = 'hidden';
     html.style.overscrollBehavior = 'none';
@@ -1118,7 +1171,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       window.removeEventListener('wheel', preventPageScroll, { capture: true });
       window.removeEventListener('touchmove', preventPageScroll, { capture: true });
     };
-  }, []);
+  }, [presentation]);
 
   useEffect(() => {
     if (!window.history.state || !window.history.state.playerOpen) {
@@ -1142,6 +1195,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       if (menuOpen) {
         try { window.history.pushState({ playerOpen: true }, ''); } catch (e) {}
         setMenuOpen(false);
+        return;
+      }
+      if (inlineCapableRef.current && presentationRef.current === 'fullscreen') {
+        exitPlayerFullscreen();
+        try { window.history.pushState({ playerOpen: true }, ''); } catch (e) {}
         return;
       }
       handleCloseClick();
@@ -1177,7 +1235,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         if (!backEvent.defaultPrevented) handleCloseClick();
       } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
-        toggleUnifiedFs();
+        if (!inlineCapableRef.current) toggleUnifiedFs();
+        else if (presentationRef.current === 'inline') enterPlayerFullscreen();
+        else exitPlayerFullscreen();
       }
     };
 
@@ -1192,7 +1252,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [handleCloseClick, menuOpen, sourcesExpanded, toggleUnifiedFs]);
+  }, [enterPlayerFullscreen, exitPlayerFullscreen, handleCloseClick, menuOpen, sourcesExpanded, toggleUnifiedFs]);
 
   const handleToggleZoom = () => {
     setScale((prev) => {
@@ -1722,6 +1782,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const isMode2 = playerDisplayMode === 2;
   const isMode3 = playerDisplayMode === 3;
 
+  const inlineOpen = presentation === 'inline';
+
   const isNative = typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
   const isAndroid = isNative && Capacitor.getPlatform() === 'android';
   const topSafeInset = isTv
@@ -1730,6 +1792,23 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         ? 'max(env(safe-area-inset-top, 0px), 36px)'
         : 'env(safe-area-inset-top, 0px)');
   const bottomSafeInset = isTv ? '0px' : 'env(safe-area-inset-bottom, 0px)';
+  useEffect(() => {
+    const html = document.documentElement;
+    if (!inlineOpen) {
+      html.classList.remove('inline-player-open');
+      html.style.removeProperty('--inline-player-top');
+      html.style.removeProperty('--inline-player-h');
+      return undefined;
+    }
+    html.classList.add('inline-player-open');
+    html.style.setProperty('--inline-player-top', topSafeInset);
+    html.style.setProperty('--inline-player-h', 'min(56.25vw, 45vh)');
+    return () => {
+      html.classList.remove('inline-player-open');
+      html.style.removeProperty('--inline-player-top');
+      html.style.removeProperty('--inline-player-h');
+    };
+  }, [inlineOpen, topSafeInset]);
   const mode2Height = `calc(100dvh - ${topSafeInset} - ${bottomSafeInset})`;
 
   const videoBoxStyle = isTv ? {
@@ -2057,7 +2136,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         rootRef.current = node;
         playerBoxRef.current = node;
       }}
-      className="fixed inset-0 z-[1000000] overflow-hidden bg-black text-white select-none"
+      className={inlineOpen
+        ? 'fixed inset-x-0 z-[1000002] overflow-hidden bg-black text-white select-none'
+        : 'fixed inset-0 z-[1000000] overflow-hidden bg-black text-white select-none'}
+      style={inlineOpen ? { top: topSafeInset, height: 'min(56.25vw, 45vh)' } : undefined}
       data-player-modal="true"
       data-player-mode={playerDisplayMode}
       onMouseMove={wakeMenuBtn}
@@ -2162,7 +2244,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 hlsRef={hlsInstanceRef}
                 isTv={isTv}
                 title={request?.seriesTitle || request?.title || ''}
-                onToggleFullscreen={toggleUnifiedFs}
+                onToggleFullscreen={inlineOpen ? enterPlayerFullscreen : (inlineCapableRef.current ? exitPlayerFullscreen : toggleUnifiedFs)}
+                fullscreenActive={!inlineOpen}
                 onNextEpisode={canShowNextEpisode ? handleNextEpisodeClick : undefined}
               />
             </div>
@@ -2285,7 +2368,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           }`}
           style={{ top: isAndroid ? '48px' : '56px' }}
         >
-          <button
+            <button
             type="button"
             data-player-action="true"
             onClick={() => setMenuOpen(true)}
@@ -2295,6 +2378,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             <i className="fas fa-bars text-xs" />
             <span>Menu</span>
           </button>
+          {inlineOpen && (
+            <>
+              <button type="button" data-player-action="true" onClick={enterPlayerFullscreen} aria-label="Full screen" className="flex h-9 w-9 items-center justify-center rounded-full bg-black/70 text-white border border-white/15">
+                <i className="fas fa-expand text-xs" />
+              </button>
+              <button type="button" data-player-action="true" onClick={handleCloseClick} aria-label="Close player" className="flex h-9 w-9 items-center justify-center rounded-full bg-black/70 text-white border border-white/15">
+                <i className="fas fa-times text-xs" />
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -2348,17 +2441,21 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 <span className="hidden sm:inline">{getZoomLabel()}</span>
               </button>
             )}
-            {!Capacitor.isNativePlatform() && (
+            {(inlineCapableRef.current || !Capacitor.isNativePlatform()) && (
               <button
                 type="button"
                 data-player-action="true"
                 ref={fullscreenButtonRef}
-                onClick={toggleUnifiedFs}
-                aria-label={isUnifiedFs ? 'Exit full screen' : 'Full screen'}
-                title={isUnifiedFs ? 'Exit full screen' : 'Full screen'}
+                onClick={() => {
+                  if (!inlineCapableRef.current) toggleUnifiedFs();
+                  else if (inlineOpen) enterPlayerFullscreen();
+                  else exitPlayerFullscreen();
+                }}
+                aria-label={inlineOpen ? 'Full screen' : 'Exit full screen'}
+                title={inlineOpen ? 'Full screen' : 'Exit full screen'}
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
               >
-                <i className={`fas ${isUnifiedFs ? 'fa-compress' : 'fa-expand'} text-sm`} />
+                <i className={`fas ${inlineOpen ? 'fa-expand' : 'fa-compress'} text-sm`} />
               </button>
             )}
           </div>
@@ -2458,7 +2555,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       {menuOpen && sourcesExpanded && (
         <aside
           data-player-sources-panel="true"
-          className="absolute inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-white/10 bg-zinc-950/95 backdrop-blur-md"
+          className={inlineOpen
+            ? 'fixed inset-x-0 bottom-0 z-[1000003] flex flex-col border-t border-white/10 bg-zinc-950/95 backdrop-blur-md'
+            : 'absolute inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-white/10 bg-zinc-950/95 backdrop-blur-md'}
+          style={inlineOpen ? { top: `calc(${topSafeInset} + min(56.25vw, 45vh))` } : undefined}
         >
           <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
             <h2 className="text-xl font-bold tracking-wide text-white">Sources</h2>

@@ -22,6 +22,7 @@ import { GridSkeleton } from '../../components/ui/Skeletons/index.js';
 import { CollectionSearchDrawer } from '../../components/ui/Misc/CollectionSearchDrawer.jsx';
 import { ConfirmModal } from '../../components/ui/Modals/ConfirmModal.jsx';
 import { isTmdbSource, isLetterboxdSource } from '../../utils/collectionSource.js';
+import { getScrapedFilms } from '../../api/letterboxd/service.js';
 
 export function UserCollectionDetailPage() {
   const { username = '', collectionName = '' } = useParams();
@@ -38,6 +39,32 @@ export function UserCollectionDetailPage() {
   const isTmdb = isTmdbSource(username);
   const isLetterboxd = isLetterboxdSource(username);
   const tmdbId = new URLSearchParams(location.search).get('id');
+
+  useEffect(() => {
+    if (!isLetterboxd) return undefined;
+    let cancelled = false;
+    getScrapedFilms(decodedCollectionName, decodedCollectionName, { page: 1, limit: 1 })
+      .then((payload) => {
+        if (cancelled) return;
+        const list = payload?.list;
+        if (!list?.owner || !list?.listSlug) {
+          toast('List not found');
+          navigate('/posted-letterbox', { replace: true });
+          return;
+        }
+        navigate(`/letterboxd/${encodeURIComponent(list.owner)}/${encodeURIComponent(list.listSlug)}`, {
+          replace: true,
+          state: { card: list }
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          toast('List not found');
+          navigate('/posted-letterbox', { replace: true });
+        }
+      });
+    return () => { cancelled = true; };
+  }, [isLetterboxd, decodedCollectionName, navigate]);
 
   const isOwner = !isTmdb && !isLetterboxd && Boolean(auth.isLoggedIn && auth.username && username && auth.username.toLowerCase() === username.toLowerCase());
   
@@ -59,7 +86,7 @@ export function UserCollectionDetailPage() {
       }
       return apiFetch(`/api/collection/${encodeURIComponent(username)}/${encodeURIComponent(decodedCollectionName)}`);
     },
-    enabled: !isOwner && !isTmdb,
+    enabled: !isOwner && !isTmdb && !isLetterboxd,
     initialData: () => {
       if (isLetterboxd) {
         // 1. From router state (only if movies array is populated!)

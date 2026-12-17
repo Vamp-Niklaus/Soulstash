@@ -206,6 +206,13 @@ export function GenrePage() {
     initialPageParam: { page: 1, tmdb_page: 1 },
     getNextPageParam: (lastPage, allPages, lastPageParam) => {
       const currentPageNum = typeof lastPageParam === 'object' ? Number(lastPageParam.page) : (Number(lastPageParam) || allPages.length);
+      if (isPureKartoonsGenre) {
+        const pageList = lastPage?.movies || lastPage?.results || [];
+        const pages = Number(lastPage?.pagination?.pages || lastPage?.pagination?.totalPages || 0);
+        if (!Array.isArray(pageList) || pageList.length === 0) return undefined;
+        if (pages && currentPageNum >= pages) return undefined;
+        return { page: currentPageNum + 1, tmdb_page: 1 };
+      }
       const reportedPages = Number(lastPage?.total_pages || lastPage?.pagination?.pages);
       const totalPages = Math.max(reportedPages > 1 ? reportedPages : 500, 50);
 
