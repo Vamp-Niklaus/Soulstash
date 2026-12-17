@@ -105,7 +105,7 @@ function bufferedEndAt(el) {
   return 0;
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive }) {
+export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, lockObjectFit = false }) {
   const [snap, setSnap] = useState({ paused: true, time: 0, duration: 0, buffered: 0, seeking: false, waiting: false, volume: 1, muted: false, rate: 1, loop: false });
   const [scrub, setScrub] = useState(null);
   const [hoverSeek, setHoverSeek] = useState(null);
@@ -115,6 +115,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   const [menu, setMenu] = useState(null);
   const [wakeTick, setWakeTick] = useState(0);
   const [visible, setVisible] = useState(true);
+  const shown = controlChrome ? (chromeOpen || Boolean(menu)) : visible;
   const [aspectIndex, setAspectIndex] = useState(0);
   const [autoNext, setAutoNext] = useState(readAutoNext);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -263,11 +264,18 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   }, [isTv]);
 
   useEffect(() => {
+    if (lockObjectFit) return undefined;
     const el = videoRef.current;
     if (el) el.style.objectFit = ASPECTS[aspectIndex].key;
-  }, [videoRef, aspectIndex]);
+    return undefined;
+  }, [videoRef, aspectIndex, lockObjectFit]);
 
   useEffect(() => {
+    if (controlChrome && !chromeOpen) setMenu(null);
+  }, [controlChrome, chromeOpen]);
+
+  useEffect(() => {
+    if (controlChrome) return undefined;
     if (snap.paused || menu) {
       setVisible(true);
       return undefined;
@@ -276,7 +284,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       if (!overlayRef.current?.contains(document.activeElement)) setVisible(false);
     }, 2000);
     return () => window.clearTimeout(t);
-  }, [snap.paused, menu, wakeTick]);
+  }, [controlChrome, snap.paused, menu, wakeTick]);
 
   const el = () => videoRef.current;
 
@@ -357,6 +365,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   // side seeks 10 seconds (further taps keep seeking), and a double-tap in the middle
   // toggles fullscreen.
   const onBackgroundClick = (e) => {
+    if (controlChrome) return;
     if (e.target !== e.currentTarget) return;
     if (menu) { setMenu(null); return; }
     if (pointerTypeRef.current !== 'touch') return;
@@ -502,16 +511,24 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       data-direct-player="true"
       className="absolute inset-0 z-10 flex flex-col justify-between select-none"
       style={{
-        background: visible
+        background: shown
           ? 'linear-gradient(to bottom, rgba(0,0,0,0.7) 0%, rgba(0,0,0,0) 20%, rgba(0,0,0,0) 80%, rgba(0,0,0,0.7) 100%)'
           : 'transparent',
-        transition: 'background 0.3s ease'
+        transition: 'background 0.3s ease',
+        touchAction: gestureBind ? 'none' : undefined
       }}
-      onPointerMove={wake}
+      onPointerMove={(e) => {
+        if (gestureBind) gestureBind.onPointerMove(e);
+        else wake();
+      }}
       onPointerDown={(e) => {
         pointerTypeRef.current = e.pointerType || 'mouse';
-        wake();
+        if (gestureBind) gestureBind.onPointerDown(e);
+        else wake();
       }}
+      onPointerUp={(e) => gestureBind?.onPointerUp(e)}
+      onPointerCancel={(e) => gestureBind?.onPointerCancel(e)}
+      onTouchStart={(e) => gestureBind?.onTouchStart?.(e)}
       onFocusCapture={wake}
       onKeyDown={onOverlayKey}
       onClick={onBackgroundClick}
@@ -522,7 +539,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       {/* Row 0: Kartoons top header — "Paused | Title" & Subtitles / Quality / Settings */}
       <div
         data-direct-row="0"
-        className={`flex items-center justify-between gap-2 p-2 sm:p-2.5 transition-opacity duration-300 ${visible ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+        className={`flex items-center justify-between gap-2 p-2 sm:p-2.5 transition-opacity duration-300 ${shown ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
       >
         <div
           className="min-w-0 max-w-[65%] sm:max-w-[70%] truncate pr-2 text-sm sm:text-base font-semibold text-white"
@@ -611,13 +628,13 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       {/* Center controls: Big Play/Pause & Bold Centered Skip -10s / +10s */}
       <div
         data-direct-row="1"
-        className={`pointer-events-none relative flex-1 flex items-center justify-center gap-12 sm:gap-20 transition-opacity duration-300 ${visible ? 'opacity-100' : 'opacity-0'}`}
+        className={`pointer-events-none relative flex-1 flex items-center justify-center gap-12 sm:gap-20 transition-opacity duration-300 ${shown ? 'opacity-100' : 'opacity-0'}`}
       >
         <button
           type="button"
           onClick={() => skip(-10)}
           aria-label="Skip 10 seconds backward"
-          className={`flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full transition-transform hover:scale-115 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? 'pointer-events-auto' : 'pointer-events-none'}`}
+          className={`flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full transition-transform hover:scale-115 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${shown ? 'pointer-events-auto' : 'pointer-events-none'}`}
           style={{ filter: 'drop-shadow(0 0 6px rgba(0, 0, 0, 0.75))' }}
         >
           <img
@@ -633,7 +650,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
             type="button"
             onClick={togglePlay}
             aria-label={snap.paused ? 'Play' : 'Pause'}
-            className={`flex h-14 w-14 sm:h-20 sm:w-20 items-center justify-center rounded-full transition-transform hover:scale-120 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? 'pointer-events-auto' : 'pointer-events-none'}`}
+            className={`flex h-14 w-14 sm:h-20 sm:w-20 items-center justify-center rounded-full transition-transform hover:scale-120 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${shown ? 'pointer-events-auto' : 'pointer-events-none'}`}
             style={{ filter: 'drop-shadow(0 0 8px rgba(0, 0, 0, 0.75))' }}
           >
             <img
@@ -651,7 +668,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           type="button"
           onClick={() => skip(10)}
           aria-label="Skip 10 seconds forward"
-          className={`flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full transition-transform hover:scale-115 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${visible ? 'pointer-events-auto' : 'pointer-events-none'}`}
+          className={`flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-full transition-transform hover:scale-115 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${shown ? 'pointer-events-auto' : 'pointer-events-none'}`}
           style={{ filter: 'drop-shadow(0 0 6px rgba(0, 0, 0, 0.75))' }}
         >
           <img
@@ -696,7 +713,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       {/* Bottom: Kartoons seek bar & transport row */}
       <div
         style={{ paddingBottom: compact ? 'calc(env(safe-area-inset-bottom, 0px) + 6px)' : 'calc(env(safe-area-inset-bottom, 0px) + 10px)' }}
-        className={`px-2 sm:px-3 pt-2 transition-opacity duration-300 ${visible ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+        className={`px-2 sm:px-3 pt-2 transition-opacity duration-300 ${shown ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
       >
         <div
           ref={seekWrapRef}

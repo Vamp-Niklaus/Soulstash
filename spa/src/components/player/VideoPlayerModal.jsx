@@ -4,7 +4,8 @@ import { createPortal } from 'react-dom';
 import { SESSION_SCRAPED } from '../../utils/constants.js';
 import { isDirectMediaUrl } from '../../utils/formatters.js';
 import { DirectVideoControls } from './DirectVideoControls.jsx';
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { PlayerGestureHud, playerStageStyle, playerTap as NativeTap, playerZoom as ZoomPlugin, usePlayerGestures } from './playerGestures.jsx';
+import { Capacitor } from '@capacitor/core';
 import { ScreenOrientation } from '@capacitor/screen-orientation';
 import React, { useState, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -24,10 +25,6 @@ import { restoreAppOrientation } from '../../utils/rotation.js';
 function computeInlineCapable() {
   return false;
 }
-
-// Native tap plugin for Android TV cross-origin iframe focus
-const NativeTap = registerPlugin('NativeTap');
-const ZoomPlugin = registerPlugin('ZoomPlugin');
 
 async function nativeTapCenter(el) {
   if (!Capacitor.isNativePlatform() || !el) return;
@@ -217,6 +214,19 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const [presentation, setPresentation] = useState(inlineCapableRef.current ? 'inline' : 'fullscreen');
   const presentationRef = useRef(presentation);
   presentationRef.current = presentation;
+  const passClickRef = useRef(false);
+  const gestures = usePlayerGestures({
+    enabled: presentation === 'fullscreen' && !isTv,
+    videoRef: directVideoRef,
+    boxRef: mediaAreaRef,
+    passClickRef,
+    resetKey: `${activeUrl || ''}:${iframeReloadKey}`,
+    onTap: () => {
+      setSourcesExpanded(false);
+      setMenuOpen((open) => !open);
+    }
+  });
+  const gestureOn = presentation === 'fullscreen' && !isTv;
 
   const [tvControlsVisible, setTvControlsVisible] = useState(true);
   const tvHideTimerRef = useRef(null);
@@ -544,6 +554,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const exitPlayerFullscreen = useCallback(async ({ fromSystem = false } = {}) => {
     if (Capacitor.isNativePlatform()) {
       await ZoomPlugin.setImmersive({ immersive: false }).catch(() => {});
+      await ZoomPlugin.setBrightness({ value: -1 }).catch(() => {});
       await restoreAppOrientation();
     } else {
       if (!fromSystem && (document.fullscreenElement || document.webkitFullscreenElement)) {
@@ -580,6 +591,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       document.documentElement.classList.remove('inline-player-open');
       if (Capacitor.isNativePlatform()) {
         ZoomPlugin.setImmersive({ immersive: false }).catch(() => {});
+        ZoomPlugin.setBrightness({ value: -1 }).catch(() => {});
         restoreAppOrientation();
       }
     };
@@ -1268,15 +1280,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         const fsElement = document.fullscreenElement || document.webkitFullscreenElement;
         
         if (fsElement && fsElement === iframeRef.current) {
-          fsElement.style.transform = scale !== 1.0 ? `scale(${scale})` : 'none';
-          fsElement.style.transformOrigin = 'center center';
           fsElement.style.width = '100vw';
           fsElement.style.height = '100vh';
           fsElement.style.overflow = 'hidden';
-          fsElement.style.backgroundColor = 'black'; 
+          fsElement.style.backgroundColor = 'black';
         } else if (iframeRef.current) {
-          iframeRef.current.style.transform = scale !== 1.0 ? `scale(${scale})` : 'none';
-          iframeRef.current.style.transformOrigin = 'center center';
           iframeRef.current.style.width = '100%';
           iframeRef.current.style.height = '100%';
           iframeRef.current.style.overflow = '';
@@ -1627,6 +1635,40 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, [activeUrl, activeSource, request, failedUrls, isDirectVideoPlaying]);
 
   const canUseVideoJs = isDirectMediaUrl(activeUrl);
+  passClickRef.current = Boolean(activeUrl) && !canUseVideoJs;
+
+  // While the embed menu is open, the gesture layer steps aside so the source's own
+  // buttons can be pressed. A tap on the video (not on our buttons) hides our menu
+  // and reaches the iframe, so both bars hide together.
+  useEffect(() => {
+    if (!menuOpen || !gestureOn || canUseVideoJs) return undefined;
+    const starts = new Map();
+    const onDown = (event) => {
+      if (event.target?.closest?.('button, a, input, select, textarea, [data-player-action], [data-player-source], [data-player-sources-panel]')) return;
+      starts.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    };
+    const onUp = (event) => {
+      const start = starts.get(event.pointerId);
+      starts.delete(event.pointerId);
+      if (!start) return;
+      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 14) return;
+      setSourcesExpanded(false);
+      setMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('pointerup', onUp, true);
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('pointerup', onUp, true);
+    };
+  }, [menuOpen, gestureOn, canUseVideoJs]);
+  const stageStyle = (kind) => playerStageStyle({
+    fitMode: gestures.fitMode,
+    fitScale: gestures.fitScale,
+    buttonScale: scale,
+    brightness: gestures.brightness,
+    kind
+  });
 
   // Recover a direct stream that never starts, stalls for good, or errors out:
   // 1) retry via hls.js if it was being played natively, 2) re-resolve a fresh URL (up to 3 times,
@@ -2230,11 +2272,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onLoadedData={() => setIsStreamLoading(false)}
                 onCanPlay={() => setIsStreamLoading(false)}
                 className="w-full h-full bg-black object-contain"
-                style={{
-                  transform: scale !== 1.0 ? `scale(${scale})` : 'none',
-                  transformOrigin: 'center center',
-                  transition: 'transform 0.2s ease'
-                }}
+                style={stageStyle('video')}
               />
               <DirectVideoControls
                 videoRef={directVideoRef}
@@ -2244,6 +2282,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onToggleFullscreen={inlineOpen ? enterPlayerFullscreen : (inlineCapableRef.current ? exitPlayerFullscreen : toggleUnifiedFs)}
                 fullscreenActive={!inlineOpen}
                 onNextEpisode={canShowNextEpisode ? handleNextEpisodeClick : undefined}
+                gestureBind={gestureOn ? gestures.bind : null}
+                controlChrome={gestureOn}
+                chromeOpen={menuOpen}
+                lockObjectFit={gestures.fitMode !== 'normal'}
               />
             </div>
           </div>
@@ -2329,23 +2371,25 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 handleIframeError(activeUrl);
               }}
               className={`h-full w-full border-0 bg-black ${activeSource?.id?.includes('cinesu') ? 'cine-crop-iframe' : ''}`}
-              style={{
-                transform: scale !== 1.0 ? `scale(${scale})` : 'none',
-                transformOrigin: 'center center',
-                transition: 'transform 0.2s ease',
-                backgroundColor: 'black'
-              }}
+              style={{ ...stageStyle('iframe'), backgroundColor: 'black' }}
               // Omit fullscreen from iframe allow so the source's own fullscreen button cannot hijack Top Layer and hide our Menu.
               allow="autoplay *; encrypted-media *; picture-in-picture *; display-capture *"
               referrerPolicy={activeUrl.includes('youtube.com') || activeUrl.includes('youtube-nocookie.com') || activeUrl.includes('kartoons') ? 'strict-origin-when-cross-origin' : 'no-referrer'}
               title="Soulstash Player"
             />
+            {gestureOn && (
+              <div
+                data-gesture-surface="true"
+                className="absolute inset-0 z-10"
+                style={{ touchAction: menuOpen ? 'auto' : 'none', pointerEvents: menuOpen ? 'none' : 'auto' }}
+                {...gestures.bind}
+              />
+            )}
           </div>
         )}
       </div>
 
-      {/* Watching: full-screen invisible wake sensor when Menu is hidden so cursor/click/touch anywhere wakes Menu */}
-      {!menuOpen && !menuBtnVisible && (
+      {isTv && !menuOpen && !menuBtnVisible && (
         <div
           aria-hidden="true"
           className="absolute inset-0 z-20 bg-transparent"
@@ -2368,7 +2412,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             <button
             type="button"
             data-player-action="true"
-            onClick={() => setMenuOpen(true)}
+            onClick={() => {
+              setMenuOpen(true);
+              const surface = rootRef.current?.querySelector('[data-gesture-surface]');
+              if (!surface || canUseVideoJs) return;
+              surface.style.pointerEvents = 'none';
+              Promise.resolve(nativeTapCenter(iframeRef.current)).catch(() => {});
+            }}
             aria-label="Open menu"
             className={`flex items-center justify-center rounded-full bg-black/70 font-medium text-white/95 backdrop-blur-sm transition-colors hover:bg-black/85 border border-white/15 shadow-lg ${inlineOpen ? 'h-8 w-8' : 'gap-2 px-4 py-2 text-xs sm:text-sm'}`}
           >
@@ -2382,15 +2432,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       {menuOpen && (
         <div
           data-player-controls="true"
-          className="absolute inset-0 z-30 flex flex-col justify-between bg-black/50"
-          onClick={(e) => {
-            if (e.target.closest('[data-player-action], [data-player-source], [data-player-source-toggle]')) return;
-            setSourcesExpanded(false);
-            setMenuOpen(false);
-          }}
+          className="pointer-events-none absolute inset-0 z-30 flex flex-col justify-between bg-black/50"
         >
           {/* Top Bar */}
-          <div className="flex items-center gap-2 bg-gradient-to-b from-black/90 to-transparent px-3 pb-8 pt-3 sm:px-6">
+          <div className="pointer-events-none flex items-center gap-2 bg-gradient-to-b from-black/90 to-transparent px-3 pb-8 pt-3 sm:px-6">
             <div className="mr-auto min-w-0 px-1">
               <div className="truncate text-lg sm:text-2xl font-bold tracking-wide text-white">
                 {request?.seriesTitle || request?.title || 'Soulstash Player'}
@@ -2401,6 +2446,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   : request?.year || 'Movie'}
               </div>
             </div>
+            <div className="pointer-events-auto flex items-center gap-2">
             {!Capacitor.isNativePlatform() && activeUrl && (
               <a
                 href={activeUrl}
@@ -2452,13 +2498,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               <i className="fas fa-layer-group text-xs" />
               <span className="max-w-24 truncate">{activeSource?.label || 'Sources'}</span>
             </button>
+            </div>
           </div>
 
           <div className="min-h-16 flex-1" />
 
           {/* Bottom Bar */}
-          <div className="bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 pb-5 pt-12 sm:px-6">
-            <div className="flex items-center gap-2">
+          <div className="pointer-events-none bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 pb-5 pt-12 sm:px-6">
+            <div className="pointer-events-auto flex items-center gap-2">
               <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain">
                 {quickSources.map((source) => {
                   const isActive = Boolean(activeUrl && source.url && activeUrl === source.url);
@@ -2520,6 +2567,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           </div>
         </div>
       )}
+
+      <PlayerGestureHud hud={gestures.hud} />
 
       {/* Slide-over Sources Drawer */}
       {menuOpen && sourcesExpanded && (
