@@ -368,9 +368,12 @@ function MobileLayout({
           <div className="text-[13px] text-[#ABABAB] overflow-x-auto whitespace-nowrap no-scrollbar">
             {meta.join(' | ')}
           </div>
-          <h1 className="mt-1 text-[20px] leading-[28px] sm:text-[24px] sm:leading-[30px] font-semibold text-white">
-            {title}
-          </h1>
+          <div className="mt-1 flex items-start gap-2">
+            <h1 className="text-[20px] leading-[28px] sm:text-[24px] sm:leading-[30px] font-semibold text-white">
+              {title}
+            </h1>
+            <ShareButton className="mt-0.5" />
+          </div>
           <div className="mt-3 grid grid-rows-[auto_1fr] gap-2">
             <div className="grid grid-cols-2 gap-2">
               <DetailStat label="Country" value={countryLabel} />
@@ -408,11 +411,6 @@ function MobileLayout({
           </div>
         </div>
         <SaveButton status={status} pendingAction={pendingAction} onClick={onOpenSaveModal} />
-        <ShareButton
-          title={title}
-          label="Share"
-          className="flex h-[40px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-full bg-white/10 px-6 font-medium text-white transition-colors hover:bg-white/20"
-        />
       </div>
     </div>
   );
@@ -450,7 +448,10 @@ function DesktopLayout({
           <div className="text-sm text-[#ABABAB] overflow-x-auto whitespace-nowrap no-scrollbar">
             {meta.join(' | ')}
           </div>
-          <h1 className="mt-1 text-[28px] leading-[36px] font-semibold text-white">{title}</h1>
+          <div className="mt-1 flex items-center gap-2">
+            <h1 className="text-[28px] leading-[36px] font-semibold text-white">{title}</h1>
+            <ShareButton />
+          </div>
           <div className="mt-6 grid grid-cols-4 gap-5">
             {directorStat}
             <DetailStat label="Country" value={countryLabel} />
@@ -486,11 +487,6 @@ function DesktopLayout({
             </div>
           </div>
           <SaveButton status={status} pendingAction={pendingAction} onClick={onOpenSaveModal} />
-          <ShareButton
-            title={title}
-            label="Share"
-            className="flex h-[40px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-full bg-white/10 px-6 font-medium text-white transition-colors hover:bg-white/20"
-          />
         </div>
       </div>
     </div>

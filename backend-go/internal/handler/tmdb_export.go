@@ -7,10 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"log/slog"
-	"math/rand"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -338,32 +336,97 @@ func (h *ContentHandler) featuredFromCatalog(ctx context.Context, adminMode, pag
 	if limit > 60 {
 		limit = 60
 	}
-	cur, err := h.db.Collection(mongodb.CollectionTMDBExport).Find(ctx, catalogListFilter(adminMode),
-		options.Find().
-			SetSort(bson.D{{Key: "score", Value: -1}, {Key: "name", Value: 1}}).
-			SetSkip(int64((page-1)*limit)).
-			SetLimit(int64(limit)),
-	)
+	return h.readCatalogPage(ctx, adminMode, page, limit), true
+}
+
+// readCatalogPage returns one score-ordered page. The order is stable: page 1 is
+// the highest scores, page 2 is the next scores. Public pages also skip collections
+// whose name, overview, or film titles match the adult word list.
+func (h *ContentHandler) readCatalogPage(ctx context.Context, adminMode, page, limit int) []map[string]any {
+	col := h.db.Collection(mongodb.CollectionTMDBExport)
+	sort := bson.D{{Key: "score", Value: -1}, {Key: "name", Value: 1}}
+	filter := catalogListFilter(adminMode)
+	if adminMode != 0 {
+		return catalogEntries(h.readCatalogDocs(ctx, col, filter, sort, (page-1)*limit, limit))
+	}
+	need := page * limit
+	found := make([]map[string]any, 0, need)
+	skip := 0
+	const chunk = 40
+	for len(found) < need && skip < 8000 {
+		docs := h.readCatalogDocs(ctx, col, filter, sort, skip, chunk)
+		if len(docs) == 0 {
+			break
+		}
+		for _, doc := range docs {
+			if collectionKeywordAdult(h.adultEngine, doc) {
+				continue
+			}
+			if entry := storedCollectionEntry(doc); entry != nil {
+				found = append(found, entry)
+			}
+		}
+		skip += len(docs)
+		if len(docs) < chunk {
+			break
+		}
+	}
+	start := (page - 1) * limit
+	if start >= len(found) {
+		return []map[string]any{}
+	}
+	end := start + limit
+	if end > len(found) {
+		end = len(found)
+	}
+	return found[start:end]
+}
+
+func (h *ContentHandler) readCatalogDocs(ctx context.Context, col *mongo.Collection, filter bson.M, sort bson.D, skip, limit int) []bson.M {
+	cur, err := col.Find(ctx, filter, options.Find().SetSort(sort).SetSkip(int64(skip)).SetLimit(int64(limit)))
 	if err != nil {
-		return []map[string]any{}, true
+		return nil
 	}
 	defer cur.Close(ctx)
 	var docs []bson.M
 	if err := cur.All(ctx, &docs); err != nil {
-		return []map[string]any{}, true
+		return nil
 	}
+	return docs
+}
+
+func catalogEntries(docs []bson.M) []map[string]any {
 	entries := make([]map[string]any, 0, len(docs))
 	for _, doc := range docs {
 		if entry := storedCollectionEntry(doc); entry != nil {
 			entries = append(entries, entry)
 		}
 	}
-	// Page one is ordered by score, then shuffled for the UTC day so the same
-	// collection is not pinned to the top on every visit. Later pages stay in score order.
-	if page == 1 && len(entries) > 1 {
-		shuffleForDay(entries)
+	return entries
+}
+
+func collectionKeywordAdult(engine *service.AdultDecisionEngine, doc bson.M) bool {
+	if engine == nil {
+		return false
 	}
-	return entries, true
+	name, _ := doc["name"].(string)
+	overview, _ := doc["overview"].(string)
+	if engine.HasAdultKeywords(map[string]any{"name": name, "overview": overview}) {
+		return true
+	}
+	for _, raw := range asList(doc["movies"]) {
+		movie := asDocument(raw)
+		if movie == nil {
+			continue
+		}
+		if movie["adult"] == true {
+			return true
+		}
+		if engine.HasAdultKeywords(map[string]any{"title": stringField(movie["title"])}) {
+			return true
+		}
+	}
+	return false
 }
 
 var catalogIndexes sync.Once
@@ -392,22 +455,9 @@ func (h *ContentHandler) ensureCatalogIndexes(ctx context.Context) {
 	})
 }
 
-func shuffleForDay(entries []map[string]any) {
-	shuffleWithSeed(entries, time.Now().UTC().Format("2006-01-02"))
-}
-
-func shuffleWithSeed(entries []map[string]any, seed string) {
-	hash := fnv.New64a()
-	_, _ = hash.Write([]byte(seed))
-	rng := rand.New(rand.NewSource(int64(hash.Sum64())))
-	rng.Shuffle(len(entries), func(i, j int) {
-		entries[i], entries[j] = entries[j], entries[i]
-	})
-}
-
 // GetStoredTMDBCollections serves the saved TMDB catalog. Public visitors only
-// receive collections marked adult=false. Page 1 is the highest scores, shuffled
-// for the UTC day. Later pages stay in score order.
+// receive collections with adult off. Every page is the next highest scores,
+// in the same order on every request.
 func (h *ContentHandler) GetStoredTMDBCollections(w http.ResponseWriter, r *http.Request) {
 	entries, ok := h.featuredFromCatalog(r.Context(), h.searchAdminMode(r), featuredPage(r), featuredLimit(r))
 	if !ok || entries == nil {
@@ -432,6 +482,9 @@ func (h *ContentHandler) searchStoredCollections(ctx context.Context, query stri
 	}
 	out := make([]map[string]any, 0, len(docs))
 	for _, doc := range docs {
+		if adminMode == 0 && collectionKeywordAdult(h.adultEngine, doc) {
+			continue
+		}
 		id := int(getFloat(doc["tmdbId"]))
 		name, _ := doc["name"].(string)
 		overview, _ := doc["overview"].(string)
@@ -734,6 +787,18 @@ func (h *AdminHandler) markOneCollection(ctx context.Context, id int, name strin
 	}
 	if name == "" {
 		name, _ = detail["name"].(string)
+	}
+	if !adult && h.adultEngine != nil && h.adultEngine.HasAdultKeywords(map[string]any{"name": name, "overview": overview}) {
+		adult = true
+	}
+	if !adult && h.adultEngine != nil {
+		for _, movie := range movies {
+			title, _ := movie["title"].(string)
+			if h.adultEngine.HasAdultKeywords(map[string]any{"title": title}) {
+				adult = true
+				break
+			}
+		}
 	}
 	return bson.M{
 		"name":         name,

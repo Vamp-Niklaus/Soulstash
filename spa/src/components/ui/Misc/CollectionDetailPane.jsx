@@ -72,7 +72,6 @@ export function CollectionDetailPane({
     const path = art?.backdrop_path || art?.poster_path || '';
     return path ? imageUrl(path, 'w1280') : '';
   }, [collection]);
-  const shareClass = 'inline-flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-black/60 text-white/90 transition-colors hover:bg-black/80 hover:text-white focus:outline-none focus:ring-2 focus:ring-white';
 
   const detailGridRef = useRef(null);
   function buildMobileFilterMenuPosition(trigger) {
@@ -189,7 +188,7 @@ export function CollectionDetailPane({
                   </span>
                 </div>
                 <div className="flex items-center gap-2 justify-end min-w-0">
-                  <ShareButton title={collection.name} className={shareClass} />
+                  <ShareButton />
                   {showFilteredResultsCount ? (
                     <span className="flex-shrink-0 text-[11px] font-medium uppercase tracking-[0.14em] text-[#8f8f8f]">
                       {movies.length} results
@@ -248,7 +247,7 @@ export function CollectionDetailPane({
                   ) : null}
                 </div>
                 <div className="flex items-center gap-2">
-                  <ShareButton title={collection.name} className={shareClass} />
+                  <ShareButton />
                   {isOwner ? (
                     <>
                       {canShowPublishControls ? (
@@ -319,7 +318,7 @@ export function CollectionDetailPane({
           </button>
 
           <div className="absolute top-4 right-4 z-10 hidden items-center gap-2 md:flex">
-            <ShareButton title={collection.name} className={shareClass} />
+            <ShareButton />
             {isOwner && hasMovies ? (
               <button type="button"
                 className="flex bg-black/60 p-2 rounded-full text-white/80 hover:text-white hover:bg-black/80 transition-all focus:outline-none focus:ring-2 focus:ring-white"
@@ -342,7 +341,7 @@ export function CollectionDetailPane({
           <div className="absolute top-4 right-4 z-20 md:hidden">
             {isOwner ? (
               <div className="flex items-center gap-2">
-                <ShareButton title={collection.name} className={shareClass} />
+                <ShareButton />
                 {hasMovies && (
                   <button type="button"
                     className="flex items-center justify-center w-9 h-9 rounded-full bg-[#2a2a2a] hover:bg-[#343434] text-white transition-colors focus:outline-none focus:ring-2 focus:ring-white"
@@ -370,7 +369,7 @@ export function CollectionDetailPane({
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <ShareButton title={collection.name} className={shareClass} />
+                <ShareButton />
                 {hasProfile ? (
                   <button type="button"
                     className="flex items-center gap-1.5 bg-white/[0.12] hover:bg-white/[0.18] text-white transition-colors text-xs h-9 px-3 rounded-2xl focus:outline-none focus:ring-2 focus:ring-white"

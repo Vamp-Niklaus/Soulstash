@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"soulstash/internal/service"
+
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
@@ -69,28 +71,22 @@ func TestStoredCollectionEntryBanner(t *testing.T) {
 	}
 }
 
-func TestShufflePageOneStaysStableForADay(t *testing.T) {
-	sample := func() []map[string]any {
-		out := make([]map[string]any, 6)
-		for i := range out {
-			out[i] = map[string]any{"tmdbId": i + 1}
-		}
-		return out
+func TestCollectionKeywordAdult(t *testing.T) {
+	engine := service.NewAdultDecisionEngine()
+	if !collectionKeywordAdult(engine, bson.M{"name": "Erotic Nights", "overview": "A romance"}) {
+		t.Fatal("keyword collection should be hidden")
 	}
-	first := sample()
-	second := sample()
-	shuffleWithSeed(first, "2026-12-18")
-	shuffleWithSeed(second, "2026-12-18")
-	for i := range first {
-		if first[i]["tmdbId"] != second[i]["tmdbId"] {
-			t.Fatal("the same day should keep the same order")
-		}
+	if collectionKeywordAdult(engine, bson.M{
+		"name":     "The Mummy Collection",
+		"overview": "An adventure",
+		"movies":   bson.A{bson.D{{Key: "id", Value: 1735}, {Key: "title", Value: "The Mummy"}, {Key: "adult", Value: false}}},
+	}) {
+		t.Fatal("mummy collection should stay visible")
 	}
-	seen := map[any]bool{}
-	for _, item := range first {
-		seen[item["tmdbId"]] = true
-	}
-	if len(seen) != 6 {
-		t.Fatal("shuffle dropped a collection")
+	if !collectionKeywordAdult(engine, bson.M{
+		"name":   "Mixed",
+		"movies": bson.A{bson.D{{Key: "title", Value: "Safe"}, {Key: "adult", Value: true}}},
+	}) {
+		t.Fatal("a film flagged adult should hide the collection")
 	}
 }

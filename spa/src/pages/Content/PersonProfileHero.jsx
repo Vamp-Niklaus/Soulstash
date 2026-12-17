@@ -60,7 +60,7 @@ export function PersonProfileHero({ person, bioExpanded, onToggleBiography, isFa
               <button type="button" className="mt-1 inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-[#cfcfcf] transition-colors hover:text-[#f7c948]" onClick={toggleFavorite} aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}>
                 <i className={`${isFavorite ? 'fas' : 'far'} fa-star text-[15px] ${isFavorite ? 'text-[#f7c948]' : ''}`} />
               </button>
-              <ShareButton title={person.name} className="mt-1 inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-[#cfcfcf] transition-colors hover:text-white" />
+              <ShareButton className="mt-1" />
             </div>
             <div className="mt-4 space-y-2 text-sm md:text-base">
               <PersonFact label="Known For" value={person.known_for_department || 'Acting'} />

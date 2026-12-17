@@ -1,31 +1,46 @@
-import { toast } from '../../utils/toast.js';
+import { useState } from 'react';
 
-export function ShareButton({ title, path, className = '', label = '' }) {
-  async function share(event) {
-    event?.preventDefault();
-    event?.stopPropagation();
-    const url = path ? new URL(path, window.location.origin).href : window.location.href;
-    const payload = { title: title || document.title, url };
-    if (typeof navigator.share === 'function') {
-      try {
-        await navigator.share(payload);
-        return;
-      } catch (error) {
-        if (error?.name === 'AbortError') return;
-      }
-    }
-    try {
-      await navigator.clipboard.writeText(url);
-      toast('Link copied');
-    } catch {
-      toast('Could not share this page', 'error');
-    }
+function pageUrl(path) {
+  if (!path) return window.location.href;
+  return new URL(path, window.location.origin).href;
+}
+
+async function copyText(value) {
+  try {
+    await navigator.clipboard.writeText(value);
+    return;
+  } catch {
+    const input = document.createElement('textarea');
+    input.value = value;
+    input.setAttribute('readonly', '');
+    input.style.position = 'fixed';
+    input.style.left = '-9999px';
+    document.body.appendChild(input);
+    input.select();
+    document.execCommand('copy');
+    document.body.removeChild(input);
+  }
+}
+
+export function ShareButton({ path, className = '' }) {
+  const [copied, setCopied] = useState(false);
+
+  async function copy(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    await copyText(pageUrl(path));
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1400);
   }
 
   return (
-    <button type="button" onClick={share} aria-label={label || 'Share'} title={label || 'Share'} className={className}>
-      <i className="fas fa-share-alt" />
-      {label ? <span>{label}</span> : null}
+    <button
+      type="button"
+      onClick={copy}
+      aria-label={copied ? 'Copied' : 'Copy link'}
+      className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors ${copied ? 'bg-white text-black' : 'bg-black/50 text-white/85 hover:bg-black/70 hover:text-white'} ${className}`}
+    >
+      <i className={`fas ${copied ? 'fa-check' : 'fa-link'} text-[11px]`} />
     </button>
   );
 }

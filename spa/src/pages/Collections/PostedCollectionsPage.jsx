@@ -17,6 +17,24 @@ import {
 } from '../../utils/collectionSource.js';
 import { ShareButton } from '../../components/ui/ShareButton.jsx';
 
+function shuffleBatch(list, page) {
+  const seedText = `${new Date().toISOString().slice(0, 10)}:${page}`;
+  let seed = 2166136261;
+  for (let i = 0; i < seedText.length; i += 1) {
+    seed ^= seedText.charCodeAt(i);
+    seed = Math.imul(seed, 16777619);
+  }
+  const copy = list.slice();
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const j = seed % (i + 1);
+    const hold = copy[i];
+    copy[i] = copy[j];
+    copy[j] = hold;
+  }
+  return copy;
+}
+
 export function PostedCollectionsPage() {
   const navigate = useNavigate();
   // Persistent states across page navigation / back button
@@ -66,17 +84,11 @@ export function PostedCollectionsPage() {
 
   useEffect(() => {
     if (Array.isArray(tmdbInitialData) && tmdbInitialData.length > 0) {
-      setAccumulatedTmdb((prev) => {
-        const existing = Array.isArray(prev) ? prev : [];
-        const freshIds = new Set(tmdbInitialData.map((item) => item?.tmdbId));
-        const kept = existing.filter((item) => {
-          const movies = item?.collection?.movies || item?.movies || [];
-          return item?.tmdbId && !freshIds.has(item.tmdbId) && Array.isArray(movies) && movies.length > 3;
-        });
-        return [...tmdbInitialData, ...kept];
-      });
+      noMoreTmdbRef.current = false;
+      setAccumulatedTmdb(shuffleBatch(tmdbInitialData, 1));
+      setTmdbPage(1);
     }
-  }, [tmdbInitialData, setAccumulatedTmdb]);
+  }, [tmdbInitialData, setAccumulatedTmdb, setTmdbPage]);
 
   // Infinite loader for TMDB franchises with safety timeout
   const loadNextTmdbBatch = useCallback(async () => {
@@ -93,7 +105,7 @@ export function PostedCollectionsPage() {
         setAccumulatedTmdb((prev) => {
           const existing = Array.isArray(prev) ? prev : [];
           const existingIds = new Set(existing.map((c) => c?.tmdbId));
-          const fresh = data.filter((c) => !existingIds.has(c?.tmdbId));
+          const fresh = shuffleBatch(data.filter((c) => !existingIds.has(c?.tmdbId)), nextPage);
           return [...existing, ...fresh];
         });
       } else {
@@ -305,11 +317,6 @@ export function PostedCollectionsPage() {
                       ) : null}
                     </button>
                     <div className="flex shrink-0 items-center gap-2">
-                      <ShareButton
-                        title={colTitle}
-                        path={collectionDetailPath(col)}
-                        className="flex h-8 w-8 items-center justify-center rounded-full text-white/70 hover:bg-white/10 hover:text-white"
-                      />
                       {profilePath ? (
                         <button
                           type="button"
@@ -326,24 +333,27 @@ export function PostedCollectionsPage() {
                       )}
                     </div>
                   </div>
-                  <button type="button" onClick={openList} className="block w-full text-left">
-                    <div className="flex aspect-[8/3] overflow-hidden rounded-lg bg-white/[0.04]">
-                      {posters.length > 0 ? posters.map((src, index) => (
-                        <img
-                          key={`${col._id}-poster-${index}`}
-                          src={imageUrl(src, 'w342')}
-                          alt=""
-                          className="h-full min-w-0 flex-1 object-cover"
-                        />
-                      )) : col.banner ? (
-                        <img
-                          src={imageUrl(col.banner, 'w1280')}
-                          alt=""
-                          className="h-full w-full object-cover"
-                        />
-                      ) : null}
-                    </div>
-                  </button>
+                  <div className="relative">
+                    <button type="button" onClick={openList} className="block w-full text-left">
+                      <div className="flex aspect-[8/3] overflow-hidden rounded-lg bg-white/[0.04]">
+                        {posters.length > 0 ? posters.map((src, index) => (
+                          <img
+                            key={`${col._id}-poster-${index}`}
+                            src={imageUrl(src, 'w342')}
+                            alt=""
+                            className="h-full min-w-0 flex-1 object-cover"
+                          />
+                        )) : col.banner ? (
+                          <img
+                            src={imageUrl(col.banner, 'w1280')}
+                            alt=""
+                            className="h-full w-full object-cover"
+                          />
+                        ) : null}
+                      </div>
+                    </button>
+                    <ShareButton path={collectionDetailPath(col)} className="absolute right-2 top-2 z-10" />
+                  </div>
                 </article>
               );
             })}
