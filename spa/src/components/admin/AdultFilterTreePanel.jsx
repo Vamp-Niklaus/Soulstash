@@ -223,6 +223,13 @@ export function AdultFilterTreePanel() {
   const [isPanning, setIsPanning] = useState(false);
   const panStartRef = useRef({ x: 0, y: 0, startPanX: 0, startPanY: 0 });
   const canvasViewportRef = useRef(null);
+  const zoomRef = useRef(zoom);
+  const panRef = useRef(pan);
+  const pointersRef = useRef(new Map());
+  const pinchRef = useRef(null);
+  const gestureRef = useRef({ panning: false, dragId: null });
+  zoomRef.current = zoom;
+  panRef.current = pan;
 
   // Node Positions (stored for smooth physics drag & drop)
   const [nodePositions, setNodePositions] = useState({});
@@ -326,7 +333,9 @@ export function AdultFilterTreePanel() {
     if (node) {
       node.addEventListener('wheel', onWheelHandler, { passive: false });
       if (node.clientWidth) {
-        setPan({ x: node.clientWidth / 2, y: 60 });
+        const narrow = node.clientWidth < 720;
+        setZoom(narrow ? 0.48 : 0.85);
+        setPan({ x: node.clientWidth / 2, y: narrow ? 28 : 60 });
       }
     }
   }, [onWheelHandler]);
@@ -335,8 +344,9 @@ export function AdultFilterTreePanel() {
   const centerView = useCallback(() => {
     if (!canvasViewportRef.current) return;
     const { clientWidth } = canvasViewportRef.current;
-    setZoom(0.85);
-    setPan({ x: clientWidth / 2, y: 60 });
+    const narrow = clientWidth < 720;
+    setZoom(narrow ? 0.48 : 0.85);
+    setPan({ x: clientWidth / 2, y: narrow ? 28 : 60 });
   }, []);
 
   // Auto-Tidy button (re-aligns tree cleanly without overlap)
@@ -470,56 +480,78 @@ export function AdultFilterTreePanel() {
     }
   };
 
-  // Canvas Pan (Drag background)
-  const handleCanvasMouseDown = (e) => {
-    // Only drag canvas if clicking directly on background, not on cards or buttons
-    if (e.target.closest('.interactive-node') || e.target.closest('.canvas-control-button')) return;
+  const pointerDistance = () => {
+    const points = [...pointersRef.current.values()];
+    if (points.length < 2) return 0;
+    return Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
+  };
+
+  // Canvas pan, node drag, and pinch. Pointer events cover a finger on Android.
+  const handleCanvasPointerDown = (e) => {
+    if (e.target.closest('.canvas-control-button')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const onNode = Boolean(e.target.closest('.interactive-node'));
+    if (onNode) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* already captured */ }
+    if (pointersRef.current.size >= 2) {
+      gestureRef.current = { panning: false, dragId: null };
+      setIsPanning(false);
+      setActiveDragNode(null);
+      pinchRef.current = { distance: pointerDistance() || 1, zoom: zoomRef.current };
+      return;
+    }
+    gestureRef.current = { panning: true, dragId: null };
     setIsPanning(true);
     panStartRef.current = {
       x: e.clientX,
       y: e.clientY,
-      startPanX: pan.x,
-      startPanY: pan.y
+      startPanX: panRef.current.x,
+      startPanY: panRef.current.y
     };
   };
 
-  const handleCanvasMouseMove = (e) => {
-    if (isPanning) {
-      const dx = e.clientX - panStartRef.current.x;
-      const dy = e.clientY - panStartRef.current.y;
-      setPan({
-        x: panStartRef.current.startPanX + dx,
-        y: panStartRef.current.startPanY + dy
-      });
+  const handleCanvasPointerMove = (e) => {
+    if (pointersRef.current.has(e.pointerId)) {
+      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+    if (pointersRef.current.size >= 2 && pinchRef.current) {
+      const distance = pointerDistance();
+      if (distance > 0) {
+        const next = Math.min(2.5, Math.max(0.25, pinchRef.current.zoom * (distance / pinchRef.current.distance)));
+        zoomRef.current = next;
+        setZoom(Number(next.toFixed(3)));
+      }
       return;
     }
-
-    if (activeDragNode) {
-      const dx = (e.clientX - dragStartRef.current.mouseX) / zoom;
-      const dy = (e.clientY - dragStartRef.current.mouseY) / zoom;
+    const dragId = gestureRef.current.dragId;
+    if (dragId) {
+      const dx = (e.clientX - dragStartRef.current.mouseX) / (zoomRef.current || 1);
+      const dy = (e.clientY - dragStartRef.current.mouseY) / (zoomRef.current || 1);
       const nextX = dragStartRef.current.nodeX + dx;
       const nextY = dragStartRef.current.nodeY + dy;
-
-      setNodePositions((prev) => {
-        const nextPositions = {
-          ...prev,
-          [activeDragNode]: {
-            ...prev[activeDragNode],
-            x: nextX,
-            y: nextY
-          }
-        };
-        // Run collision solver with physics shifting for other nodes!
-        return resolveCollisions(nextPositions, activeDragNode);
-      });
+      setNodePositions((prev) => resolveCollisions({
+        ...prev,
+        [dragId]: { ...prev[dragId], x: nextX, y: nextY }
+      }, dragId));
+      return;
     }
+    if (!gestureRef.current.panning) return;
+    setPan({
+      x: panStartRef.current.startPanX + (e.clientX - panStartRef.current.x),
+      y: panStartRef.current.startPanY + (e.clientY - panStartRef.current.y)
+    });
   };
 
-  const handleCanvasMouseUp = () => {
+  const handleCanvasPointerUp = (e) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current = null;
+    if (pointersRef.current.size > 0) return;
+    const dragged = gestureRef.current.dragId;
+    gestureRef.current = { panning: false, dragId: null };
     setIsPanning(false);
-    if (activeDragNode) {
+    if (dragged) {
       setActiveDragNode(null);
-      // Final relaxation pass
       setNodePositions((prev) => resolveCollisions(prev));
     }
   };
@@ -527,6 +559,13 @@ export function AdultFilterTreePanel() {
   // Start dragging a node
   const handleNodeDragStart = (nodeId, e) => {
     e.stopPropagation();
+    e.preventDefault();
+    const viewport = canvasViewportRef.current;
+    if (viewport && e.pointerId != null) {
+      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try { viewport.setPointerCapture(e.pointerId); } catch { /* already captured */ }
+    }
+    gestureRef.current = { panning: false, dragId: nodeId };
     setActiveDragNode(nodeId);
     const currentPos = nodePositions[nodeId] || { x: 0, y: 0 };
     dragStartRef.current = {
@@ -650,7 +689,7 @@ export function AdultFilterTreePanel() {
                 <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
               </svg>
             </span>
-            <h2 className="text-xl font-bold text-white">Adult & Spam Decision Tree Criteria</h2>
+            <h2 className="min-w-0 text-lg font-bold text-white sm:text-xl">Adult & Spam Decision Tree Criteria</h2>
           </div>
           <p className="mt-1 text-xs text-[#a0a0a0]">
             Database Collection: <span className="font-mono text-[#c296ff]">admin_setting_monolith</span> &bull; Pan & zoom canvas &bull; Zero-overlap physics shifting.
@@ -996,11 +1035,11 @@ export function AdultFilterTreePanel() {
       {/* Infinite Canvas Container with Zoom & Pan */}
       <div className="relative rounded-2xl border border-white/10 bg-[#0d0d0e] overflow-hidden shadow-2xl">
         {/* Floating Canvas Controls Overlay */}
-        <div className="absolute top-4 right-4 z-20 flex items-center gap-2 rounded-xl border border-white/10 bg-[#171717]/90 px-3 py-1.5 backdrop-blur-md shadow-lg">
+        <div className="absolute inset-x-2 top-2 z-20 flex flex-wrap items-center justify-end gap-1.5 rounded-xl border border-white/10 bg-[#171717]/90 px-2 py-1.5 backdrop-blur-md shadow-lg">
           <button
             type="button"
             onClick={() => setZoom((z) => Math.min(2.5, z + 0.15))}
-            className="canvas-control-button h-7 w-7 flex items-center justify-center rounded-lg text-white hover:bg-white/10 text-sm font-bold"
+            className="canvas-control-button flex h-9 w-9 items-center justify-center rounded-lg text-sm font-bold text-white hover:bg-white/10"
             title="Zoom In"
           >
             +
@@ -1011,7 +1050,7 @@ export function AdultFilterTreePanel() {
           <button
             type="button"
             onClick={() => setZoom((z) => Math.max(0.3, z - 0.15))}
-            className="canvas-control-button h-7 w-7 flex items-center justify-center rounded-lg text-white hover:bg-white/10 text-sm font-bold"
+            className="canvas-control-button flex h-9 w-9 items-center justify-center rounded-lg text-sm font-bold text-white hover:bg-white/10"
             title="Zoom Out"
           >
             -
@@ -1038,10 +1077,11 @@ export function AdultFilterTreePanel() {
         {/* Viewport Area */}
         <div
           ref={setCanvasViewportRef}
-          onMouseDown={handleCanvasMouseDown}
-          onMouseMove={handleCanvasMouseMove}
-          onMouseUp={handleCanvasMouseUp}
-          className={`relative h-[680px] w-full overflow-hidden overscroll-contain touch-none ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`}
+          onPointerDown={handleCanvasPointerDown}
+          onPointerMove={handleCanvasPointerMove}
+          onPointerUp={handleCanvasPointerUp}
+          onPointerCancel={handleCanvasPointerUp}
+          className={`relative h-[58dvh] min-h-[320px] w-full touch-none overflow-hidden overscroll-contain sm:h-[680px] ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`}
           style={{
             backgroundImage: 'radial-gradient(rgba(255, 255, 255, 0.08) 1.5px, transparent 1.5px)',
             backgroundSize: '28px 28px'
@@ -1209,8 +1249,8 @@ function DecisionCard({
     <div className="rounded-2xl border border-white/20 bg-[#161616] p-4 shadow-2xl backdrop-blur-md hover:border-purple-500/60 transition-colors">
       {/* Draggable Header */}
       <div
-        onMouseDown={onDragStart}
-        className="flex items-center justify-between border-b border-white/10 pb-2 cursor-move hover:text-purple-300"
+        onPointerDown={onDragStart}
+        className="flex touch-none items-center justify-between border-b border-white/10 pb-2 cursor-move hover:text-purple-300"
       >
         <div className="flex items-center gap-2">
           <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#8f44f0]/30 text-[#d4b3ff] text-xs font-bold rotate-45">
@@ -1297,8 +1337,8 @@ function ResultCard({ node, onDragStart, onToggleResult, onAddDecision }) {
     >
       {/* Draggable Header */}
       <div
-        onMouseDown={onDragStart}
-        className="flex items-center justify-between border-b border-white/10 pb-2 cursor-move"
+        onPointerDown={onDragStart}
+        className="flex touch-none items-center justify-between border-b border-white/10 pb-2 cursor-move"
       >
         <div className="flex items-center gap-2">
           <span className="text-lg">{isAdult ? '🔞' : '✅'}</span>

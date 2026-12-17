@@ -55,12 +55,14 @@ export function PersonProfileHero({ person, bioExpanded, onToggleBiography, isFa
             </button>
           </div>
           <div className="min-w-0 flex-1 self-start">
-            <div className="flex items-start gap-3">
-              <h1 className="text-2xl sm:text-3xl md:text-5xl font-semibold text-white leading-tight text-left">{person.name}</h1>
-              <button type="button" className="mt-1 inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-[#cfcfcf] transition-colors hover:text-[#f7c948]" onClick={toggleFavorite} aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}>
-                <i className={`${isFavorite ? 'fas' : 'far'} fa-star text-[15px] ${isFavorite ? 'text-[#f7c948]' : ''}`} />
-              </button>
-              <ShareButton className="mt-1" />
+            <div className="flex w-fit max-w-full flex-wrap items-center gap-2">
+              <h1 className="max-w-full text-2xl font-semibold leading-tight text-white sm:text-3xl md:text-5xl">{person.name}</h1>
+              <div className="flex items-center gap-1.5">
+                <button type="button" className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-[#cfcfcf] transition-colors hover:text-[#f7c948]" onClick={toggleFavorite} aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}>
+                  <i className={`${isFavorite ? 'fas' : 'far'} fa-star text-[15px] ${isFavorite ? 'text-[#f7c948]' : ''}`} />
+                </button>
+                <ShareButton />
+              </div>
             </div>
             <div className="mt-4 space-y-2 text-sm md:text-base">
               <PersonFact label="Known For" value={person.known_for_department || 'Acting'} />

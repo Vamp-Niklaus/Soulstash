@@ -1558,3 +1558,6 @@ html.layout-mobile-mode .desktop-actions {
 html.layout-mobile-mode .mobile-actions {
   display: flex !important;
 }
+html.layout-mobile-mode .app-main {
+  padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+}

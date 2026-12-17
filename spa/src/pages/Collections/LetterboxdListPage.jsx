@@ -5,6 +5,7 @@ import { GridSkeleton } from '../../components/ui/Skeletons/index.js';
 import { toast } from '../../utils/toast.js';
 import { formatListName } from '../../utils/collectionSource.js';
 import { FavoriteListButton } from '../../components/ui/Misc/FavoriteListButton.jsx';
+import { ShareButton } from '../../components/ui/ShareButton.jsx';
 import { imageUrl, mediaRoute } from '../../utils/formatters.js';
 import { LETTERBOXD_LIVE } from '../../api/letterboxd/env.js';
 import { getScrapedFilms, openListLive } from '../../api/letterboxd/service.js';
@@ -283,6 +284,7 @@ export function LetterboxdListPage() {
         <div className="flex shrink-0 flex-col items-end gap-1 pt-1">
           <div className="flex items-center gap-2">
             <FavoriteListButton entry={{ ...seed, name: header?.name || seed?.name, owner, listSlug, source: 'letterboxd', username: 'letterboxd', expectedCount: shownCount }} />
+            <ShareButton />
             <span className="text-sm text-white/45">Letterboxd</span>
           </div>
           {shownCount ? <span className="text-xs text-white/55">{Number(shownCount).toLocaleString()} titles</span> : null}

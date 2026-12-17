@@ -30,6 +30,14 @@ const TMDB_GENRE_NAMES = {
 // Quick-jump genres shown as chips at the top, so TV users can switch genre without scrolling back.
 const GENRE_CHIP_IDS = ['anime', 'cartoon', 28, 12, 16, 35, 80, 18, 10751, 14, 27, 10749, 878, 53, 10752, 10759, 10762];
 
+function mediaKindOf(item) {
+  const raw = String(item?.media_type || '').toLowerCase();
+  if (raw === 'tv' || raw === 'series') return 'series';
+  if (raw === 'movie') return 'movie';
+  if (item?.first_air_date && !item?.release_date) return 'series';
+  return 'movie';
+}
+
 export function GenrePage() {
   const { id, name } = useParams();
   const location = useLocation();
@@ -63,6 +71,7 @@ export function GenrePage() {
   } = useInfiniteQuery({
     queryKey: ['genre', genreId, adminMode, kind],
     staleTime: 15 * 60 * 1000,
+    initialDataUpdatedAt: 0,
     initialData: () => {
       if (kind !== 'all') return undefined;
       // Seed first page directly from router state, Home page cache, or shelf cache if available
@@ -248,7 +257,9 @@ export function GenrePage() {
         const posterStr = String(item?.poster_path || '').trim();
         if (!posterStr || posterStr === 'null' || posterStr === 'undefined' || posterStr.startsWith('data:image/svg+xml') || posterStr.includes('placeholder')) continue;
         const itemId = item.id || item.slug || item.movieId || item.seriesId;
-        const mediaType = ['Series', 'tv', 'series'].includes(String(item?.media_type || '')) || item?.first_air_date ? 'series' : 'movie';
+        const mediaType = mediaKindOf(item);
+        if (kind === 'movie' && mediaType !== 'movie') continue;
+        if (kind === 'series' && mediaType !== 'series') continue;
         const itemKey = `${mediaType}:${itemId}`;
         const title = String(item.title || item.name || '').trim().toLowerCase();
         const year = String(item.release_date || item.first_air_date || '').slice(0, 4);
@@ -261,7 +272,7 @@ export function GenrePage() {
       }
     }
     return deduped;
-  }, [data]);
+  }, [data, kind]);
 
   // Aggressively preload images as soon as new items are added to the list
   useEffect(() => {

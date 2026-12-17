@@ -124,54 +124,33 @@ export function AdminPage() {
   ];
   const currentMode = ADMIN_MODES[adminMode] || ADMIN_MODES[0];
   const nextMode = (adminMode + 1) % 3;
+  const adminTabs = [
+    ['users', 'Users'],
+    ['traffic', 'Traffic'],
+    ['adultFilter', 'Adult criteria'],
+    ['kartoons', 'Kartoons'],
+    ['tmdbLists', 'TMDB lists']
+  ];
 
   return (
-    <div className="space-y-8">
-      <section className="rounded-[28px] border border-white/10 bg-transparent p-6 md:p-8">
+    <div className="min-w-0 space-y-8">
+      <section className="min-w-0 rounded-[28px] border border-white/10 bg-transparent p-4 sm:p-6 md:p-8">
         <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-6">
-          <div>
+          <div className="min-w-0">
             <p className="text-sm uppercase tracking-[0.25em] text-[#8f44f0]">Admin Access</p>
-            <div className="flex items-center gap-6 mt-3 border-b border-white/10">
-              <button
-                className={`pb-3 text-2xl md:text-3xl font-semibold transition-colors ${
-                  activeTab === 'users' ? 'text-white border-b-2 border-[#8f44f0]' : 'text-[#a6a6a6] hover:text-white'
-                }`}
-                onClick={() => setActiveTab('users')}
-              >
-                Users Overview
-              </button>
-              <button
-                className={`pb-3 text-2xl md:text-3xl font-semibold transition-colors ${
-                  activeTab === 'traffic' ? 'text-white border-b-2 border-[#8f44f0]' : 'text-[#a6a6a6] hover:text-white'
-                }`}
-                onClick={() => setActiveTab('traffic')}
-              >
-                Traffic Analytics
-              </button>
-              <button
-                className={`pb-3 text-2xl md:text-3xl font-semibold transition-colors ${
-                  activeTab === 'adultFilter' ? 'text-white border-b-2 border-[#8f44f0]' : 'text-[#a6a6a6] hover:text-white'
-                }`}
-                onClick={() => setActiveTab('adultFilter')}
-              >
-                Adult Criteria
-              </button>
-              <button
-                className={`pb-3 text-2xl md:text-3xl font-semibold transition-colors ${
-                  activeTab === 'kartoons' ? 'text-white border-b-2 border-[#8f44f0]' : 'text-[#a6a6a6] hover:text-white'
-                }`}
-                onClick={() => setActiveTab('kartoons')}
-              >
-                Kartoons Tokens
-              </button>
-              <button
-                className={`pb-3 text-2xl md:text-3xl font-semibold transition-colors ${
-                  activeTab === 'tmdbLists' ? 'text-white border-b-2 border-[#8f44f0]' : 'text-[#a6a6a6] hover:text-white'
-                }`}
-                onClick={() => setActiveTab('tmdbLists')}
-              >
-                TMDB Lists
-              </button>
+            <div className="hide-scrollbar mt-3 flex w-full gap-2 overflow-x-auto pb-1" style={{ WebkitOverflowScrolling: 'touch' }}>
+              {adminTabs.map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`shrink-0 rounded-full px-3.5 py-2 text-sm font-semibold ${
+                    activeTab === id ? 'bg-white text-black' : 'bg-white/[0.06] text-white/70'
+                  }`}
+                  onClick={() => setActiveTab(id)}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
             <p className="text-[#b7b7b7] mt-4 max-w-2xl">
               {activeTab === 'users'
@@ -181,14 +160,14 @@ export function AdminPage() {
                 : activeTab === 'kartoons'
                 ? 'Kartoons account tokens used by the backend proxy. Tokens are masked after saving.'
                 : activeTab === 'tmdbLists'
-                ? 'Daily TMDB collection file. Marking decides adult and the average vote before a list is shown.'
+                ? 'Daily TMDB collection file, ordered by the smallest TMDB id. The app removes adult lists with the live decision tree.'
                 : 'Customizable decision tree rule engine for classifying adult and low-vote spam content.'}
             </p>
           </div>
           <div className="flex w-full flex-col gap-3 lg:w-auto lg:items-end">
             <button
               type="button"
-              className="inline-flex items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/[0.06] px-4 py-3 text-sm font-medium text-white transition-all hover:bg-white/[0.12] disabled:opacity-60"
+              className="inline-flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/[0.06] px-4 py-3 text-sm font-medium text-white transition-all hover:bg-white/[0.12] disabled:opacity-60"
               disabled={preferencesMutation.isPending}
               onClick={() => preferencesMutation.mutate(nextMode)}
               title={`Click to switch to: ${ADMIN_MODES[nextMode].label}`}

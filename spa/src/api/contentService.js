@@ -242,8 +242,8 @@ export async function discoverTitles(query, { adminMode, signal }) {
       const tvGenre = Object.prototype.hasOwnProperty.call(TV_GENRE_FOR, genreVal) ? TV_GENRE_FOR[genreVal] : '';
       if (movieGenre) movie.params.with_genres = movieGenre;
       if (tvGenre) tv.params.with_genres = tvGenre;
-      movie.skip = movieGenre === '';
-      tv.skip = tvGenre === '';
+      if (movieGenre === '') movie.skip = true;
+      if (tvGenre === '') tv.skip = true;
     }
     if (year) {
       movie.params.primary_release_year = year;

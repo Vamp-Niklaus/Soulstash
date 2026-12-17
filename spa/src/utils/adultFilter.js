@@ -283,6 +283,36 @@ export function isItemVisible(item, adminMode) {
   return !isAdultContent(item);
 }
 
+/**
+ * A saved TMDB collection is judged on the client. The export has no vote count,
+ * so a missing count is not treated as zero. The adult flag and the live keyword
+ * list still remove a collection, and the decision tree runs on the same text.
+ */
+export function isStoredCollectionVisible(entry, adminMode = getAdminMode()) {
+  if (adminMode === 1) return true;
+  const col = entry?.collection && typeof entry.collection === 'object' ? entry.collection : (entry || {});
+  const movies = Array.isArray(col.movies) ? col.movies : (Array.isArray(entry?.movies) ? entry.movies : []);
+  const name = col.name || entry?.name || entry?.title || '';
+  const overview = [col.description, col.overview, entry?.overview, entry?.description, ...movies.map((movie) => movie?.title || movie?.name || '')]
+    .filter(Boolean)
+    .join(' ');
+  const counts = movies.map((movie) => Number(movie?.vote_count)).filter((count) => Number.isFinite(count) && count > 0);
+  const release = movies.map((movie) => movie?.release_date).find((date) => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(date));
+  const adult = col.adult === true || entry?.adult === true || movies.some((movie) => movie?.adult === true);
+  const item = {
+    title: name,
+    name,
+    overview,
+    adult,
+    release_date: release || '2001-01-01',
+    vote_count: counts.length ? Math.min(...counts) : 1000,
+    imdb_id: 'tt0000001'
+  };
+  const marked = adult || hasAdultKeywords(item) || isAdultContent(item);
+  if (adminMode === 2) return marked;
+  return !marked;
+}
+
 /** The current user's admin mode, derived the same way the backend did it. */
 export function getAdminMode() {
   try {

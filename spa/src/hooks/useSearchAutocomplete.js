@@ -3,8 +3,31 @@ import { apiFetch, streamApiFetch } from '../api/client.js';
 import { mergeSearchResults } from '../utils/formatters.js';
 import { getKartoonsSearchQueries, searchKartoonsAll } from '../api/kartoons.js';
 import { LETTERBOXD_LIVE } from '../api/letterboxd/env.js';
+import { isStoredCollectionVisible } from '../utils/adultFilter.js';
 import { searchListsLive } from '../api/letterboxd/service.js';
 import { mergeKartoonsSearchResults } from '../utils/kartoonsSearch.js';
+
+function savedLetterboxdSearchCard(card) {
+  const raw = String(card.slug || '').replace(/^letterboxd-/, '');
+  const parts = raw.split('--').filter(Boolean);
+  const owner = card.owner || (parts.length > 1 ? parts[0] : 'letterboxd');
+  const listSlug = card.listSlug || (parts.length > 1 ? parts.slice(1).join('--') : raw);
+  const name = card.name || card.title || 'List';
+  return {
+    id: `letterboxd-${raw || card.id || name}`,
+    media_type: 'Collection',
+    source: 'letterboxd',
+    title: name,
+    name,
+    publisher: 'Letterboxd',
+    owner,
+    listSlug,
+    itemCount: card.item_count || card.expectedCount || 0,
+    overview: card.overview || card.description || '',
+    poster_path: card.poster_path || card.backdrop_path || '',
+    collectionPath: listSlug ? `/letterboxd/${encodeURIComponent(owner)}/${encodeURIComponent(listSlug)}` : ''
+  };
+}
 
 function toLetterboxdSearchCard(card) {
   const owner = card.owner || 'letterboxd';
@@ -147,7 +170,8 @@ export function useSearchAutocomplete(searchQuery, searchTab, searchOpen, user) 
               : [];
             // TMDB franchises & Letterboxd curated collections
             const tmdbResults = tmdbList
-              .filter((c) => c.source !== 'letterboxd' && c.publisher !== 'Letterboxd')
+              .filter((c) => c.source !== 'letterboxd' && c.publisher !== 'Letterboxd' && isStoredCollectionVisible(c))
+              .sort((a, b) => Number(a.tmdbId || a.id) - Number(b.tmdbId || b.id))
               .map((c) => {
               const name = c.name || c.title || 'Collection';
               return {
@@ -165,15 +189,28 @@ export function useSearchAutocomplete(searchQuery, searchTab, searchOpen, user) 
               };
             });
             const queryText = searchQuery.trim();
-            let letterboxdResults = [];
+            const letterboxdByPath = new Map();
+            if (LETTERBOXD_LIVE) {
+              tmdbList
+                .filter((c) => c.source === 'letterboxd' || c.publisher === 'Letterboxd')
+                .map(savedLetterboxdSearchCard)
+                .forEach((card) => {
+                  const key = card.collectionPath || card.id;
+                  if (key) letterboxdByPath.set(key, card);
+                });
+            }
             try {
               if (LETTERBOXD_LIVE && queryText.length >= 3) {
                 const live = await searchListsLive(queryText, { page: 1 });
-                letterboxdResults = (live?.lists || []).map(toLetterboxdSearchCard);
+                (live?.lists || []).map(toLetterboxdSearchCard).forEach((card) => {
+                  const key = card.collectionPath || card.id;
+                  if (key && !letterboxdByPath.has(key)) letterboxdByPath.set(key, card);
+                });
               }
             } catch {
-              letterboxdResults = [];
+              // Saved Letterboxd matches still show when the live search fails.
             }
+            const letterboxdResults = LETTERBOXD_LIVE ? [...letterboxdByPath.values()] : [];
             const safeResults = [...publishedResults, ...tmdbResults, ...letterboxdResults];
             allResultsRef.current = safeResults;
             searchCacheRef.current.set(cacheKey, { results: safeResults, hasMore: false, timestamp: Date.now() });

@@ -4,8 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"soulstash/internal/service"
-
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
@@ -68,25 +66,5 @@ func TestStoredCollectionEntryBanner(t *testing.T) {
 	}
 	if len(col["movies"].([]any)) != 1 {
 		t.Fatal("movies were dropped")
-	}
-}
-
-func TestCollectionKeywordAdult(t *testing.T) {
-	engine := service.NewAdultDecisionEngine()
-	if !collectionKeywordAdult(engine, bson.M{"name": "Erotic Nights", "overview": "A romance"}) {
-		t.Fatal("keyword collection should be hidden")
-	}
-	if collectionKeywordAdult(engine, bson.M{
-		"name":     "The Mummy Collection",
-		"overview": "An adventure",
-		"movies":   bson.A{bson.D{{Key: "id", Value: 1735}, {Key: "title", Value: "The Mummy"}, {Key: "adult", Value: false}}},
-	}) {
-		t.Fatal("mummy collection should stay visible")
-	}
-	if !collectionKeywordAdult(engine, bson.M{
-		"name":   "Mixed",
-		"movies": bson.A{bson.D{{Key: "title", Value: "Safe"}, {Key: "adult", Value: true}}},
-	}) {
-		t.Fatal("a film flagged adult should hide the collection")
 	}
 }

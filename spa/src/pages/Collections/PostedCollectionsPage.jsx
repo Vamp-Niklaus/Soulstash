@@ -15,25 +15,7 @@ import {
   TMDB_PUBLISHER_LABEL,
   LETTERBOXD_PUBLISHER_LABEL
 } from '../../utils/collectionSource.js';
-import { ShareButton } from '../../components/ui/ShareButton.jsx';
-
-function shuffleBatch(list, page) {
-  const seedText = `${new Date().toISOString().slice(0, 10)}:${page}`;
-  let seed = 2166136261;
-  for (let i = 0; i < seedText.length; i += 1) {
-    seed ^= seedText.charCodeAt(i);
-    seed = Math.imul(seed, 16777619);
-  }
-  const copy = list.slice();
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    const j = seed % (i + 1);
-    const hold = copy[i];
-    copy[i] = copy[j];
-    copy[j] = hold;
-  }
-  return copy;
-}
+import { isStoredCollectionVisible } from '../../utils/adultFilter.js';
 
 export function PostedCollectionsPage() {
   const navigate = useNavigate();
@@ -85,7 +67,7 @@ export function PostedCollectionsPage() {
   useEffect(() => {
     if (Array.isArray(tmdbInitialData) && tmdbInitialData.length > 0) {
       noMoreTmdbRef.current = false;
-      setAccumulatedTmdb(shuffleBatch(tmdbInitialData, 1));
+      setAccumulatedTmdb(tmdbInitialData);
       setTmdbPage(1);
     }
   }, [tmdbInitialData, setAccumulatedTmdb, setTmdbPage]);
@@ -105,7 +87,7 @@ export function PostedCollectionsPage() {
         setAccumulatedTmdb((prev) => {
           const existing = Array.isArray(prev) ? prev : [];
           const existingIds = new Set(existing.map((c) => c?.tmdbId));
-          const fresh = shuffleBatch(data.filter((c) => !existingIds.has(c?.tmdbId)), nextPage);
+          const fresh = data.filter((c) => !existingIds.has(c?.tmdbId));
           return [...existing, ...fresh];
         });
       } else {
@@ -118,6 +100,17 @@ export function PostedCollectionsPage() {
       setIsFetchingMoreTmdb(false);
     }
   }, [tmdbPage, setTmdbPage, setAccumulatedTmdb]);
+
+  useEffect(() => {
+    if (tmdbPending || loadingTmdbRef.current || noMoreTmdbRef.current) return;
+    const raw = Array.isArray(accumulatedTmdb) && accumulatedTmdb.length
+      ? accumulatedTmdb
+      : (Array.isArray(tmdbInitialData) ? tmdbInitialData : []);
+    const visible = raw.filter((entry) => isStoredCollectionVisible(entry));
+    if (raw.length > 0 && raw.length % 12 === 0 && visible.length < 8) {
+      loadNextTmdbBatch();
+    }
+  }, [accumulatedTmdb, tmdbInitialData, tmdbPending, loadNextTmdbBatch]);
 
   const toEntry = useCallback((entry) => {
     const col = entry?.collection || entry || {};
@@ -158,7 +151,10 @@ export function PostedCollectionsPage() {
     const list = Array.isArray(accumulatedTmdb) && accumulatedTmdb.length > 0
       ? accumulatedTmdb
       : (Array.isArray(tmdbInitialData) ? tmdbInitialData : []);
-    return list.map(toEntry).filter((c) => c.movies.length > 3);
+    return list
+      .filter((entry) => isStoredCollectionVisible(entry))
+      .map(toEntry)
+      .filter((c) => c.movies.length > 3);
   }, [accumulatedTmdb, tmdbInitialData, toEntry]);
 
   const parsedLetterboxd = useMemo(() => {
@@ -333,7 +329,7 @@ export function PostedCollectionsPage() {
                       )}
                     </div>
                   </div>
-                  <div className="relative">
+                  <div>
                     <button type="button" onClick={openList} className="block w-full text-left">
                       <div className="flex aspect-[8/3] overflow-hidden rounded-lg bg-white/[0.04]">
                         {posters.length > 0 ? posters.map((src, index) => (
@@ -352,7 +348,6 @@ export function PostedCollectionsPage() {
                         ) : null}
                       </div>
                     </button>
-                    <ShareButton path={collectionDetailPath(col)} className="absolute right-2 top-2 z-10" />
                   </div>
                 </article>
               );
