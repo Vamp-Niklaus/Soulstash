@@ -23,6 +23,8 @@ jobs:
     if: github.event_name != 'pull_request'
     outputs:
       should_build: ${{ steps.check.outputs.should_build }}
+      build_windows: ${{ steps.check.outputs.build_windows }}
+      build_android: ${{ steps.check.outputs.build_android }}
       version: ${{ steps.check.outputs.version }}
     steps:
       - name: Check out source
@@ -38,25 +40,31 @@ jobs:
           echo "Package version: $VERSION ($TAG)"
           echo "version=$VERSION" >> $GITHUB_OUTPUT
 
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "Manual workflow trigger - proceeding with build"
-            echo "should_build=true" >> $GITHUB_OUTPUT
-            exit 0
+          build_windows=true
+          build_android=true
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ] && gh release view "$TAG" --json assets > /tmp/release.json 2>/dev/null; then
+            if jq -e 'any(.assets[]; .name | endswith(".exe"))' /tmp/release.json >/dev/null; then
+              build_windows=false
+            fi
+            if jq -e 'any(.assets[]; .name | endswith(".apk"))' /tmp/release.json >/dev/null; then
+              build_android=false
+            fi
           fi
-
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            echo "Release $TAG already exists on GitHub. Skipping build."
-            echo "should_build=false" >> $GITHUB_OUTPUT
-          else
-            echo "Release $TAG does not exist. Proceeding with build and release!"
+          echo "build_windows=$build_windows" >> $GITHUB_OUTPUT
+          echo "build_android=$build_android" >> $GITHUB_OUTPUT
+          if [ "$build_windows" = true ] || [ "$build_android" = true ]; then
+            echo "Building windows=$build_windows android=$build_android for $TAG"
             echo "should_build=true" >> $GITHUB_OUTPUT
+          else
+            echo "Release $TAG already has the Windows installer and the APK. Skipping build."
+            echo "should_build=false" >> $GITHUB_OUTPUT
           fi
 
   windows:
     name: Windows installer
     runs-on: windows-latest
     needs: check-version
-    if: github.event_name != 'pull_request' && needs.check-version.outputs.should_build == 'true'
+    if: github.event_name != 'pull_request' && needs.check-version.outputs.build_windows == 'true'
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -124,7 +132,7 @@ jobs:
     name: Signed Android APK
     runs-on: ubuntu-latest
     needs: check-version
-    if: github.event_name != 'pull_request' && needs.check-version.outputs.should_build == 'true'
+    if: github.event_name != 'pull_request' && needs.check-version.outputs.build_android == 'true'
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -264,6 +272,7 @@ jobs:
           else
             echo "Creating new release $TAG..."
             gh release create "$TAG" dist-release/* \
+              --target "${GITHUB_SHA}" \
               --title "Soulstash $TAG" \
               --generate-notes
           fi
