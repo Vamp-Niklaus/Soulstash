@@ -76,7 +76,12 @@ function measureContent(video, box) {
 }
 
 export function playerStageStyle({ fitMode, fitScale, buttonScale, brightness, kind }) {
-  const zoom = kind === 'iframe' ? 1 : (buttonScale || 1);
+  if (kind === 'iframe') {
+    const style = { transform: 'none', transformOrigin: 'center center' };
+    if (!native && brightness < 0.999) style.filter = `brightness(${(0.15 + brightness * 0.85).toFixed(3)})`;
+    return style;
+  }
+  const zoom = buttonScale || 1;
   const measured = Boolean(fitScale?.measured);
   let objectFit;
   let transform = zoom !== 1 ? `scale(${zoom})` : 'none';
@@ -213,6 +218,7 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
 
   const applyFit = (mode) => {
     const video = videoRef?.current;
+    if (!video) return;
     const box = boxRef?.current?.getBoundingClientRect();
     let measured = null;
     if (video && box && mode !== 'normal') {
