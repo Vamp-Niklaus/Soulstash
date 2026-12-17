@@ -1,8 +1,10 @@
 package app.soul.soulstash;
 
+import android.app.Activity;
 import android.content.Context;
 import android.media.AudioManager;
 import android.provider.Settings;
+import android.view.Window;
 import android.view.WindowManager;
 
 import com.getcapacitor.JSObject;
@@ -56,26 +58,52 @@ public class ZoomPlugin extends Plugin {
 
     @PluginMethod
     public void getBrightness(PluginCall call) {
-        float current = getActivity().getWindow().getAttributes().screenBrightness;
-        if (current < 0) current = systemBrightness();
-        call.resolve(new JSObject().put("value", (double) current));
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.resolve(new JSObject().put("value", 0.5));
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                Window window = activity.getWindow();
+                float current = window == null ? -1f : window.getAttributes().screenBrightness;
+                if (current < 0) current = systemBrightness();
+                call.resolve(new JSObject().put("value", (double) current));
+            } catch (RuntimeException e) {
+                call.resolve(new JSObject().put("value", 0.5));
+            }
+        });
     }
 
     @PluginMethod
     public void setBrightness(PluginCall call) {
-        float value = call.getFloat("value", -1f);
-        WindowManager.LayoutParams params = getActivity().getWindow().getAttributes();
-        if (value < 0) params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
-        else params.screenBrightness = Math.max(0.02f, Math.min(1f, value));
-        getActivity().getWindow().setAttributes(params);
-        call.resolve(new JSObject().put("value", (double) params.screenBrightness));
+        Float raw = call.getFloat("value", -1f);
+        float value = raw == null || raw.isNaN() ? -1f : raw;
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.resolve();
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                Window window = activity.getWindow();
+                if (window == null) return;
+                WindowManager.LayoutParams params = window.getAttributes();
+                if (value < 0) params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                else params.screenBrightness = Math.max(0.02f, Math.min(1f, value));
+                window.setAttributes(params);
+            } catch (RuntimeException ignored) {
+                // A brightness change must never take the player down.
+            }
+        });
+        call.resolve();
     }
 
     private float systemBrightness() {
         try {
             int raw = Settings.System.getInt(getContext().getContentResolver(), Settings.System.SCREEN_BRIGHTNESS);
             return Math.max(0f, Math.min(1f, raw / 255f));
-        } catch (Settings.SettingNotFoundException e) {
+        } catch (Exception e) {
             return 0.5f;
         }
     }

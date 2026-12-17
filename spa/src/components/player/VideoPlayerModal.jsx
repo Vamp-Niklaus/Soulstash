@@ -216,7 +216,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   presentationRef.current = presentation;
   const passClickRef = useRef(false);
   const gestures = usePlayerGestures({
-    enabled: presentation === 'fullscreen' && !isTv,
+    enabled: presentation === 'fullscreen' && !isTv && !menuOpen,
     videoRef: directVideoRef,
     boxRef: mediaAreaRef,
     passClickRef,
@@ -1637,31 +1637,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const canUseVideoJs = isDirectMediaUrl(activeUrl);
   passClickRef.current = Boolean(activeUrl) && !canUseVideoJs;
 
-  // While the embed menu is open, the gesture layer steps aside so the source's own
-  // buttons can be pressed. A tap on the video (not on our buttons) hides our menu
-  // and reaches the iframe, so both bars hide together.
-  useEffect(() => {
-    if (!menuOpen || !gestureOn || canUseVideoJs) return undefined;
-    const starts = new Map();
-    const onDown = (event) => {
-      if (event.target?.closest?.('button, a, input, select, textarea, [data-player-action], [data-player-source], [data-player-sources-panel]')) return;
-      starts.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    };
-    const onUp = (event) => {
-      const start = starts.get(event.pointerId);
-      starts.delete(event.pointerId);
-      if (!start) return;
-      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 14) return;
-      setSourcesExpanded(false);
-      setMenuOpen(false);
-    };
-    window.addEventListener('pointerdown', onDown, true);
-    window.addEventListener('pointerup', onUp, true);
-    return () => {
-      window.removeEventListener('pointerdown', onDown, true);
-      window.removeEventListener('pointerup', onUp, true);
-    };
-  }, [menuOpen, gestureOn, canUseVideoJs]);
   const stageStyle = (kind) => playerStageStyle({
     fitMode: gestures.fitMode,
     fitScale: gestures.fitScale,
@@ -2308,7 +2283,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             )}
           </div>
         ) : (
-          <div className={`relative h-full w-full ${activeSource?.id?.includes('cinesu') ? 'cine-crop-wrapper' : ''}`}>
+          <div className={`relative h-full w-full overflow-hidden ${activeSource?.id?.includes('cinesu') ? 'cine-crop-wrapper' : ''}`}>
+            <div className="h-full w-full" style={stageStyle('iframe')}>
             <iframe
               ref={iframeRef}
               key={`${resolvedEmbedUrl}:${iframeReloadKey}`}
@@ -2371,17 +2347,18 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 handleIframeError(activeUrl);
               }}
               className={`h-full w-full border-0 bg-black ${activeSource?.id?.includes('cinesu') ? 'cine-crop-iframe' : ''}`}
-              style={{ ...stageStyle('iframe'), backgroundColor: 'black' }}
+              style={{ backgroundColor: 'black' }}
               // Omit fullscreen from iframe allow so the source's own fullscreen button cannot hijack Top Layer and hide our Menu.
               allow="autoplay *; encrypted-media *; picture-in-picture *; display-capture *"
               referrerPolicy={activeUrl.includes('youtube.com') || activeUrl.includes('youtube-nocookie.com') || activeUrl.includes('kartoons') ? 'strict-origin-when-cross-origin' : 'no-referrer'}
               title="Soulstash Player"
             />
+            </div>
             {gestureOn && (
               <div
                 data-gesture-surface="true"
                 className="absolute inset-0 z-10"
-                style={{ touchAction: menuOpen ? 'auto' : 'none', pointerEvents: menuOpen ? 'none' : 'auto' }}
+                style={{ touchAction: 'none', pointerEvents: 'auto' }}
                 {...gestures.bind}
               />
             )}
@@ -2414,10 +2391,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             data-player-action="true"
             onClick={() => {
               setMenuOpen(true);
+              if (canUseVideoJs) return;
               const surface = rootRef.current?.querySelector('[data-gesture-surface]');
-              if (!surface || canUseVideoJs) return;
-              surface.style.pointerEvents = 'none';
-              Promise.resolve(nativeTapCenter(iframeRef.current)).catch(() => {});
+              if (surface) surface.style.pointerEvents = 'none';
+              Promise.resolve(nativeTapCenter(iframeRef.current)).finally(() => {
+                if (surface) surface.style.pointerEvents = 'auto';
+              });
             }}
             aria-label="Open menu"
             className={`flex items-center justify-center rounded-full bg-black/70 font-medium text-white/95 backdrop-blur-sm transition-colors hover:bg-black/85 border border-white/15 shadow-lg ${inlineOpen ? 'h-8 w-8' : 'gap-2 px-4 py-2 text-xs sm:text-sm'}`}

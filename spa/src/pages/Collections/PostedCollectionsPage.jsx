@@ -186,16 +186,27 @@ export function PostedCollectionsPage() {
     }).filter((card) => card.movies.length > 0 && card.owner && card.listSlug);
   }, [letterboxdData]);
 
-  // One feed: TMDB franchises, community lists, and Letterboxd lists.
+  // TMDB stays the main feed. One Letterboxd list is inserted after every three TMDB or community lists.
   const filteredEntries = useMemo(() => {
-    const streams = [parsedTmdbLists, parsedUserLists, parsedLetterboxd];
-    const merged = [];
-    const max = Math.max(0, ...streams.map((list) => list.length));
-    for (let i = 0; i < max; i += 1) {
-      streams.forEach((list) => {
-        if (i < list.length) merged.push(list[i]);
-      });
+    const main = [];
+    const maxMain = Math.max(parsedTmdbLists.length, parsedUserLists.length);
+    for (let i = 0; i < maxMain; i += 1) {
+      if (i < parsedTmdbLists.length) main.push(parsedTmdbLists[i]);
+      if (i < parsedUserLists.length) main.push(parsedUserLists[i]);
     }
+    if (!parsedLetterboxd.length) return main;
+    if (!main.length) return parsedLetterboxd.slice(0, 4);
+    const budget = Math.max(1, Math.floor(main.length / 3));
+    const extra = parsedLetterboxd.slice(0, budget);
+    const merged = [];
+    let letterboxdIndex = 0;
+    main.forEach((item, index) => {
+      merged.push(item);
+      if ((index + 1) % 3 === 0 && letterboxdIndex < extra.length) {
+        merged.push(extra[letterboxdIndex]);
+        letterboxdIndex += 1;
+      }
+    });
     return merged;
   }, [parsedTmdbLists, parsedUserLists, parsedLetterboxd]);
 
@@ -241,9 +252,10 @@ export function PostedCollectionsPage() {
           setVisibleCount((prev) => {
             const current = typeof prev === 'number' ? prev : 8;
             const next = current + 6;
-            if (letterboxdHasNext && !letterboxdFetching) fetchNextLetterboxd();
-            if (next >= filteredEntries.length - 4) {
-              loadNextTmdbBatch();
+            if (next >= filteredEntries.length - 4) loadNextTmdbBatch();
+            const letterboxdBudget = Math.max(1, Math.floor(parsedTmdbLists.length / 3));
+            if (letterboxdHasNext && !letterboxdFetching && parsedLetterboxd.length < letterboxdBudget) {
+              fetchNextLetterboxd();
             }
             return next;
           });
@@ -253,7 +265,7 @@ export function PostedCollectionsPage() {
     );
     observer.observe(sentinelRef.current);
     return () => observer.disconnect();
-  }, [filteredEntries.length, loadNextTmdbBatch, setVisibleCount, letterboxdHasNext, letterboxdFetching, fetchNextLetterboxd]);
+  }, [filteredEntries.length, loadNextTmdbBatch, setVisibleCount, letterboxdHasNext, letterboxdFetching, fetchNextLetterboxd, parsedTmdbLists.length, parsedLetterboxd.length]);
 
   const isInitialLoading = userPending && tmdbPending && letterboxdPending && filteredEntries.length === 0;
 

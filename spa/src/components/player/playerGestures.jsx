@@ -227,17 +227,18 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
   const onPointerDown = (event) => {
     if (event.target?.closest?.('button, a, input, select, textarea, [data-player-action], [data-direct-slider], [data-direct-menu]')) return;
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    try { event.currentTarget.setPointerCapture?.(event.pointerId); } catch { /* already captured */ }
     if (pointers.current.size === 1) {
       gesture.current = false;
       pinch.current = null;
       const video = videoRef?.current;
       const volume = !native && video ? (video.muted ? 0 : video.volume) : levels.current.volume;
       origin.current = { x: event.clientX, y: event.clientY, volume, brightness: levels.current.brightness };
-    } else if (pointers.current.size === 2 && enabled) {
-      const [a, b] = [...pointers.current.values()];
-      pinch.current = { distance: distance(a, b) || 1, stepped: false };
+    } else if (pointers.current.size >= 2) {
       gesture.current = true;
+      if (enabled) {
+        const [a, b] = [...pointers.current.values()];
+        pinch.current = { distance: distance(a, b) || 1, stepped: false };
+      }
     }
     event.stopPropagation();
   };
@@ -299,10 +300,15 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
         onTapRef.current?.();
         if (passClickRef?.current && event.currentTarget) {
           const surface = event.currentTarget;
+          const restore = () => { surface.style.pointerEvents = 'auto'; };
           surface.style.pointerEvents = 'none';
           if (native) {
             const dpr = window.devicePixelRatio || 1;
-            Promise.resolve(playerTap.tap?.({ x: event.clientX * dpr, y: event.clientY * dpr })).catch(() => {});
+            Promise.resolve(playerTap.tap?.({ x: event.clientX * dpr, y: event.clientY * dpr }))
+              .catch(() => {})
+              .finally(restore);
+          } else {
+            window.requestAnimationFrame(restore);
           }
         }
       } else if (videoRef?.current && !native) {
