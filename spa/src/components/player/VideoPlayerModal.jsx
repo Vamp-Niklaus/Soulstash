@@ -218,6 +218,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const passClickRef = useRef(false);
   const menuOpenRef = useRef(false);
   const directPlaybackRef = useRef(false);
+  const hideMenuBtnRef = useRef(false);
   menuOpenRef.current = menuOpen;
   const gestures = usePlayerGestures({
     enabled: presentation === 'fullscreen' && !isTv && !menuOpen,
@@ -227,12 +228,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     resetKey: `${activeUrl || ''}:${iframeReloadKey}`,
     onTap: () => {
       if (menuOpenRef.current) {
+        hideMenuBtnRef.current = true;
         setSourcesExpanded(false);
         setMenuOpen(false);
         return;
       }
       wakeMenuBtn();
-      if (directPlaybackRef.current) setNativeChrome((open) => !open);
+      if (directPlaybackRef.current) setNativeChrome(true);
     }
   });
   const gestureOn = presentation === 'fullscreen' && !isTv;
@@ -616,6 +618,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     if (menuOpen) {
       setShowMenuHint(false);
       setMenuBtnVisible(false);
+      return undefined;
+    }
+    if (hideMenuBtnRef.current) {
+      hideMenuBtnRef.current = false;
+      setMenuBtnVisible(false);
+      setShowMenuHint(false);
       return undefined;
     }
     setMenuBtnVisible(true);

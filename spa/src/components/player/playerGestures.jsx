@@ -224,6 +224,30 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
     showHud({ kind: 'fit', value: mode === 'fit' ? 'Fit' : mode === 'stretch' ? 'Stretch' : 'Normal' });
   };
 
+  const screenZone = (clientX) => {
+    const width = window.innerWidth || 1;
+    const x = clientX / width;
+    if (x < 1 / 3) return 'brightness';
+    if (x > 2 / 3) return 'volume';
+    return 'middle';
+  };
+
+  const quietLevel = (kind, value) => {
+    const next = clamp(value, 0, 1);
+    if (kind === 'volume') {
+      levels.current.volume = next;
+      if (native) playerZoom.setVolume?.({ value: next }).catch(() => {});
+      else if (videoRef?.current) {
+        videoRef.current.muted = next <= 0.001;
+        videoRef.current.volume = next;
+      }
+    } else {
+      levels.current.brightness = next;
+      setBrightness(next);
+      if (native) playerZoom.setBrightness?.({ value: next }).catch(() => {});
+    }
+  };
+
   const onPointerDown = (event) => {
     if (event.target?.closest?.('button, a, input, select, textarea, [data-player-action], [data-direct-slider], [data-direct-menu]')) return;
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -235,9 +259,17 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
       origin.current = { x: event.clientX, y: event.clientY, volume, brightness: levels.current.brightness };
     } else if (pointers.current.size >= 2) {
       gesture.current = true;
+      const start = origin.current;
+      if (start) quietLevel('volume', start.volume), quietLevel('brightness', start.brightness);
       if (enabled) {
-        const [a, b] = [...pointers.current.values()];
-        pinch.current = { distance: distance(a, b) || 1, stepped: false };
+        const pts = [...pointers.current.values()];
+        const midX = pts.reduce((sum, p) => sum + p.x, 0) / pts.length;
+        if (screenZone(midX) === 'middle') {
+          const [a, b] = pts;
+          pinch.current = { distance: distance(a, b) || 1, stepped: false };
+        } else {
+          pinch.current = null;
+        }
       }
     }
     event.stopPropagation();
@@ -268,10 +300,10 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
     const dy = event.clientY - start.y;
     if (!gesture.current) {
       if (Math.abs(dy) < SWIPE_START || Math.abs(dy) < Math.abs(dx) * 1.15) return;
-      const box = boxRef?.current?.getBoundingClientRect();
-      const x = box ? (start.x - box.left) / box.width : 0.5;
+      const side = screenZone(start.x);
+      if (side === 'middle') return;
       gesture.current = true;
-      origin.current = { ...start, side: x >= 0.5 ? 'volume' : 'brightness' };
+      origin.current = { ...start, side };
     }
     if (!gesture.current) return;
     const delta = -(event.clientY - start.y) / LEVEL_SWIPE;
@@ -300,16 +332,20 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
         onTapRef.current?.();
         if (passClickRef?.current && event.currentTarget) {
           const surface = event.currentTarget;
+          const x = event.clientX;
+          const y = event.clientY;
           const restore = () => { surface.style.pointerEvents = 'auto'; };
           surface.style.pointerEvents = 'none';
-          if (native) {
+          window.setTimeout(() => {
+            if (!native) {
+              restore();
+              return;
+            }
             const dpr = window.devicePixelRatio || 1;
-            Promise.resolve(playerTap.tap?.({ x: event.clientX * dpr, y: event.clientY * dpr }))
+            Promise.resolve(playerTap.tap?.({ x: x * dpr, y: y * dpr }))
               .catch(() => {})
-              .finally(restore);
-          } else {
-            window.requestAnimationFrame(restore);
-          }
+              .finally(() => window.setTimeout(restore, 160));
+          }, 48);
         }
       } else if (videoRef?.current && !native) {
         saveVolumePref(videoRef.current);
