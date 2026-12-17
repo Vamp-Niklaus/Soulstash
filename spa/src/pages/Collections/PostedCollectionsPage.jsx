@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { apiFetch } from '../../api/client.js';
 import { getCuratedCards } from '../../api/letterboxd/service.js';
+import { LETTERBOXD_LIVE } from '../../api/letterboxd/env.js';
 import { imageUrl, normalizeStoredCollectionItem } from '../../utils/formatters.js';
 import { useSessionState } from '../../hooks/index.js';
 import {
@@ -30,8 +31,9 @@ export function PostedCollectionsPage() {
     isFetchingNextPage: letterboxdFetching,
     fetchNextPage: fetchNextLetterboxd
   } = useInfiniteQuery({
-    queryKey: ['postedLetterboxdCards', false],
+    queryKey: ['postedLetterboxdCards', LETTERBOXD_LIVE],
     queryFn: ({ pageParam = 1 }) => getCuratedCards({ page: pageParam, limit: 12, complete: false }),
+    enabled: LETTERBOXD_LIVE,
     initialPageParam: 1,
     getNextPageParam: (last) => (last?.hasMore ? (Number(last.page) || 1) + 1 : undefined),
     staleTime: 5 * 60 * 1000,
@@ -127,7 +129,7 @@ export function PostedCollectionsPage() {
     const list = Array.isArray(userRawData)
       ? userRawData
       : (Array.isArray(userRawData?.collections) ? userRawData.collections : []);
-    return list.map(toEntry).filter((c) => c.movies.length > 0);
+    return list.map(toEntry).filter((c) => c.movies.length > 0 && (LETTERBOXD_LIVE || !isLetterboxdSource(c)));
   }, [userRawData, toEntry]);
 
   const parsedTmdbLists = useMemo(() => {
@@ -138,6 +140,7 @@ export function PostedCollectionsPage() {
   }, [accumulatedTmdb, tmdbInitialData, toEntry]);
 
   const parsedLetterboxd = useMemo(() => {
+    if (!LETTERBOXD_LIVE) return [];
     const cards = (letterboxdData?.pages || []).flatMap((page) => page?.cards || []);
     return cards.map((card) => {
       const images = (Array.isArray(card.previewImages) ? card.previewImages : []).filter(Boolean);

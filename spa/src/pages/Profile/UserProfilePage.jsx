@@ -1,4 +1,6 @@
+import { Capacitor } from '@capacitor/core';
 import { imageUrl } from '../../utils/formatters.js';
+import { LETTERBOXD_LIVE } from '../../api/letterboxd/env.js';
 import { useAuthSession, useLiveCollections } from '../../hooks/index.js';
 import { getToken, clearAuthSession, apiFetch, emitAuthChange } from '../../api/client.js';
 import { collectionItemCount, normalizeCollections, getCachedUserCollections } from '../../utils/collectionsCache.js';
@@ -180,12 +182,15 @@ export function UserProfilePage() {
   }
 
   const user = profilePayload.user;
+  const isAndroidApp = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  const isAdmin = isOwner && (auth.user?.admin === true || verifiedUser?.admin === true);
   const followersCount = user.followersCount || 0;
   const followingCount = user.followingCount || 0;
   const isFollowing = Boolean(profilePayload.isFollowing);
   const isFollowedBy = Boolean(profilePayload.isFollowedBy);
   const favoritePeople = Array.isArray(user.favoritePeople) ? user.favoritePeople : [];
-  const favoriteLists = Array.isArray(user.favoriteLists) ? user.favoriteLists : [];
+  const favoriteLists = (Array.isArray(user.favoriteLists) ? user.favoriteLists : [])
+    .filter((list) => LETTERBOXD_LIVE || list?.source !== 'letterboxd');
 
   const rawCollections = isOwner && Array.isArray(liveUserCollections) && liveUserCollections.length
     ? liveUserCollections
@@ -286,6 +291,16 @@ export function UserProfilePage() {
                   >
                     Logout
                   </button>
+                  {isAndroidApp && isAdmin ? (
+                    <button
+                      type="button"
+                      onClick={() => navigate('/admin')}
+                      className="col-span-3 inline-flex h-12 items-center justify-center gap-1.5 rounded-2xl bg-[#8f44f0]/20 px-2 text-[13px] font-medium text-[#d4b3ff] transition-colors hover:bg-[#8f44f0]/30"
+                    >
+                      <i className="fas fa-shield-alt"></i>
+                      <span>Admin</span>
+                    </button>
+                  ) : null}
                 </>
               ) : (
                 <button

@@ -88,11 +88,13 @@ export function useSeasonDetails(id, type, content) {
     data: kartoonsSeason,
     isLoading: kartoonsSeasonLoading
   } = useQuery({
-    queryKey: ['kartoonsSeason', id, selectedSeason, seriesTitle, originalTitle, seriesYear],
+    queryKey: ['kartoonsSeason', id, selectedSeason, seriesTitle, originalTitle, seriesYear, content?.kartoons_slug || '', content?.poster_path || ''],
     queryFn: () => getKartoonsSeason({
       names: [seriesTitle, originalTitle],
       year: seriesYear,
-      seasonNumber: selectedSeason
+      seasonNumber: selectedSeason,
+      posterPath: content?.poster_path || '',
+      slug: content?.kartoons_slug || ''
     }),
     enabled: type === 'series' && selectedSeason !== null && Boolean(seriesTitle),
     staleTime: 30 * 60 * 1000,

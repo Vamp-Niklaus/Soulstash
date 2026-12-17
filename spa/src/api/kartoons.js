@@ -16,6 +16,15 @@ export function kartoonsProxyBase() {
 const kartoonsFailCache = new Map();
 const kartoonsInflight = new Map();
 const KARTOONS_FAIL_TTL_MS = 60 * 1000;
+let directProxyBlockedUntil = 0;
+
+function directProxyBlocked() {
+  return directProxyBlockedUntil > Date.now();
+}
+
+function blockDirectProxy() {
+  directProxyBlockedUntil = Date.now() + 5 * 60 * 1000;
+}
 
 function cachedKartoonsFailure(relative) {
   const cached = kartoonsFailCache.get(relative);
@@ -54,20 +63,33 @@ async function loadKartoons(relative, options = {}) {
       // kl-fastapi asleep or missing this item: use the worker, then the Go proxy.
     }
   }
+  if (directProxyBlocked()) {
+    return { status: 503, body: '{"success":false,"message":"Kartoons is unavailable"}', contentType: 'application/json' };
+  }
   const configured = String(import.meta.env.VITE_KARTOONS_PROXY_URL || '').trim().replace(/\/+$/, '');
   if (configured) {
     try {
       const response = await fetch(`${configured}/${relative}`, { ...fetchOptions, mode: 'cors', credentials: 'omit' });
-      if (response.ok || (response.status !== 401 && response.status !== 403 && response.status < 500)) {
+      const body = await response.text();
+      if (response.status === 401 || response.status === 403 || response.status >= 500) {
+        blockDirectProxy();
         return {
           status: response.status,
-          body: await response.text(),
+          body,
           contentType: response.headers.get('content-type') || 'application/json'
         };
       }
+      return {
+        status: response.status,
+        body,
+        contentType: response.headers.get('content-type') || 'application/json'
+      };
     } catch {
       // Worker unreachable: use the backend proxy.
     }
+  }
+  if (directProxyBlocked()) {
+    return { status: 503, body: '{"success":false,"message":"Kartoons is unavailable"}', contentType: 'application/json' };
   }
   // One backend only. A rejected Kartoons token is not a reason to fail over.
   try {
@@ -77,6 +99,7 @@ async function loadKartoons(relative, options = {}) {
     });
     const body = await response.text().catch(() => '');
     if (response.status === 401 || response.status === 403 || response.status >= 500) {
+      blockDirectProxy();
       rememberKartoonsFailure(relative, response.status, body);
     }
     return {
@@ -279,19 +302,15 @@ export async function searchKartoonsAll(query, { signal } = {}) {
 export async function searchKartoonsLive(query, { signal } = {}) {
   const value = String(query || '').trim();
   if (value.length < 2) return { data: [] };
-  const params = new URLSearchParams({ page: '1', search: value });
-  const [showsRes, moviesRes] = await Promise.all([
-    kartoonsFetchResponse(`shows?${params}`, { skipKl: true, signal, headers: { Accept: 'application/json' } }).catch(() => null),
-    kartoonsFetchResponse(`movies?${params}`, { skipKl: true, signal, headers: { Accept: 'application/json' } }).catch(() => null)
-  ]);
-  const read = async (response, type) => {
-    if (!response?.ok) return [];
-    const payload = await response.json().catch(() => ({}));
-    const rows = Array.isArray(payload?.data) ? payload.data : [];
-    return rows.map((item) => ({ ...item, type }));
-  };
-  const [shows, movies] = await Promise.all([read(showsRes, 'show'), read(moviesRes, 'movie')]);
-  return { data: [...shows, ...movies] };
+  try {
+    const json = await klFetchJson(
+      `/api/kartoons/search?q=${encodeURIComponent(value)}&type=all&limit=20`,
+      { signal, timeoutMs: 8000 }
+    );
+    return { data: Array.isArray(json?.data) ? json.data : [] };
+  } catch {
+    return { data: [] };
+  }
 }
 
 export async function searchKartoonsMovies(query, { signal } = {}) {

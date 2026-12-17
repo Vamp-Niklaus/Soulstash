@@ -15,13 +15,12 @@
  * TMDB. Same number and same title become one entry (fields from the priority source,
  * empty ones filled from the other). Same number, different title stay separate entries.
  *
- * Kartoons requests go through the Cloudflare proxy when it has tokens, otherwise the backend proxy.
+ * Looking up a title uses kl-fastapi's scraped catalog search only. That call never
+ * reaches the live Kartoons API. Year, title, and the TMDB poster file decide the match.
  */
 
-import { kartoonsFetchResponse } from './kartoons.js';
-
-const REQUEST_TIMEOUT_MS = 20000;
-const requestCache = new Map();
+import { klFetchJson } from './klClient.js';
+import { getKartoonsSearchQueries } from './kartoons.js';
 
 function kString(value) {
   if (value == null) return '';
@@ -111,19 +110,6 @@ function titleVariants(title) {
   return variants;
 }
 
-function showMatches(show, names, year) {
-  const showYear = kYear(firstNonEmpty(show.startYear, show.releaseYear));
-  if (year && showYear && Math.abs(year - showYear) > 1) return false;
-  const showTitles = titleVariants(kString(show.title));
-  return names.some((name) => {
-    const normalized = normalizeTitle(name);
-    if (!normalized) return false;
-    return showTitles.some((title) =>
-      title && (title === normalized || (normalized.length >= 6 && looseTitle(title) === looseTitle(normalized)))
-    );
-  });
-}
-
 function tmdbImagePath(value) {
   const marker = 'image.tmdb.org/t/p/';
   const index = value.indexOf(marker);
@@ -133,50 +119,108 @@ function tmdbImagePath(value) {
   return slash >= 0 ? rest.slice(slash) : value;
 }
 
-function kartoonsGet(path) {
-  if (requestCache.has(path)) return requestCache.get(path);
-  const request = kartoonsFetchResponse(path, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
-    .then((response) => (response.ok ? response.json() : null))
-    .catch(() => null)
-    .then((payload) => {
-      if (payload == null) requestCache.delete(path);
-      return payload;
-    });
-  requestCache.set(path, request);
-  return request;
+function posterFile(value) {
+  const clean = kString(value).split(/[?#]/, 1)[0];
+  const file = clean.slice(clean.lastIndexOf('/') + 1).toLowerCase();
+  return file.includes('.') ? file : '';
 }
 
-/** Searches Kartoons by each title and returns the first show that matches, or null. */
-export async function findKartoonsShow(names, year) {
-  const cleanNames = names.map(kString).filter(Boolean);
-  const terms = [...new Set(cleanNames.map(cleanTitle).filter(Boolean))];
-  const seenSlugs = new Set();
-  for (const term of terms) {
-    const payload = await kartoonsGet(`shows?search=${encodeURIComponent(term)}`);
-    for (const show of itemsOf(payload, 'data')) {
-      const slug = kString(show.slug);
-      if (!slug || seenSlugs.has(slug)) continue;
-      seenSlugs.add(slug);
-      if (showMatches(show, cleanNames, year)) return show;
+function sameLooseTitle(left, right) {
+  const a = normalizeTitle(left);
+  const b = normalizeTitle(right);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return a.length >= 6 && b.length >= 6 && looseTitle(a) === looseTitle(b);
+}
+
+function catalogCardMatches(card, names, year, poster) {
+  const cardYear = kYear(firstNonEmpty(card.startYear, card.releaseYear));
+  if (year && cardYear && Math.abs(year - cardYear) > 1) return false;
+  const cardTitles = titleVariants(kString(card.title));
+  const titleHit = names.some((name) => cardTitles.some((title) => sameLooseTitle(name, title)));
+  const cardPoster = posterFile(card.image) || posterFile(card.coverImage);
+  const posterHit = Boolean(poster && cardPoster && poster === cardPoster);
+  if (poster && cardPoster && poster !== cardPoster) return titleHit;
+  return titleHit || posterHit;
+}
+
+async function searchScraped(query, type) {
+  const value = kString(query).trim();
+  if (value.length < 2) return [];
+  try {
+    const json = await klFetchJson(
+      `/api/kartoons/search?q=${encodeURIComponent(value)}&type=${type}&limit=20`,
+      { timeoutMs: 8000 }
+    );
+    return Array.isArray(json?.data) ? json.data : [];
+  } catch {
+    return [];
+  }
+}
+
+async function klData(path) {
+  try {
+    const json = await klFetchJson(`/api/kartoons/${path}`, { timeoutMs: 8000 });
+    return json?.data ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Searches the scraped Kartoons catalog for a TMDB movie or series.
+ * kind is "movie" or "series". Returns the matching catalog card, or null.
+ */
+export async function findScrapedKartoon(detail, kind) {
+  const movie = kind === 'movie';
+  const names = (movie
+    ? [detail?.title, detail?.original_title]
+    : [detail?.name, detail?.title, detail?.original_name]
+  ).map((name) => kString(name).trim()).filter(Boolean);
+  if (!names.length) return null;
+  const year = movie ? kYear(detail?.release_date) : kYear(detail?.first_air_date);
+  const poster = posterFile(detail?.poster_path);
+  const type = movie ? 'movie' : 'show';
+  const queries = [...new Set(names.flatMap((name) => getKartoonsSearchQueries(cleanTitle(name))))];
+  const seen = new Set();
+  for (const query of queries) {
+    const cards = await searchScraped(query, type);
+    for (const card of cards) {
+      const slug = kString(card.slug);
+      if (!slug || seen.has(slug)) continue;
+      seen.add(slug);
+      if (catalogCardMatches(card, names, year, poster)) return card;
     }
   }
   return null;
 }
 
+/** Searches the scraped catalog by each title and returns the first show that matches, or null. */
+export async function findKartoonsShow(names, year, posterPath = '') {
+  return findScrapedKartoon({
+    name: names?.[0],
+    original_name: names?.[1],
+    title: names?.[2],
+    first_air_date: year ? String(year) : '',
+    poster_path: posterPath
+  }, 'series');
+}
+
 async function showSeasons(slug) {
-  const detail = await kartoonsGet(`shows/${encodeURIComponent(slug)}`);
-  const obj = detail?.data && typeof detail.data === 'object' ? detail.data : detail;
-  return itemsOf(obj?.seasons);
+  const doc = await klData(`shows/${encodeURIComponent(slug)}`);
+  return itemsOf(doc?.seasons);
 }
 
 async function seasonEpisodes(slug, seasonNumber) {
-  const payload = await kartoonsGet(`shows/${encodeURIComponent(slug)}/season/season-${seasonNumber}/all-episodes`);
-  return itemsOf(payload, 'data', 'episodes');
+  const rows = await klData(`shows/${encodeURIComponent(slug)}/season/season-${seasonNumber}/all-episodes`);
+  return itemsOf(rows, 'data', 'episodes');
 }
 
-/** Looks up the Kartoons show and its seasons for a TMDB series detail. */
+/** Looks up the scraped Kartoons show and its seasons for a TMDB series detail. */
 export async function getKartoonsSeriesExtras(detail) {
-  const show = await findKartoonsShow([detail?.name, detail?.original_name], kYear(detail?.first_air_date));
+  const show = detail?.kartoons_slug
+    ? { slug: detail.kartoons_slug, _id: detail.kartoons_id || '', title: '' }
+    : await findScrapedKartoon(detail, 'series');
   if (!show) return null;
   const seasons = await showSeasons(kString(show.slug));
   return { show, seasons };
@@ -225,12 +269,12 @@ export function mergeKartoonsIntoSeries(detail, extras) {
 }
 
 /** Kartoons episodes for one season of a series, or null when the series is not on Kartoons. */
-export async function getKartoonsSeason({ names, year, seasonNumber }) {
-  const show = await findKartoonsShow(names, year);
+export async function getKartoonsSeason({ names, year, seasonNumber, posterPath, slug }) {
+  const show = kString(slug) ? { slug } : await findKartoonsShow(names, year, posterPath);
   if (!show) return null;
-  const slug = kString(show.slug);
-  const episodes = await seasonEpisodes(slug, seasonNumber);
-  return episodes.length ? { slug, episodes } : null;
+  const resolved = kString(show.slug);
+  const episodes = await seasonEpisodes(resolved, seasonNumber);
+  return episodes.length ? { slug: resolved, episodes } : null;
 }
 
 function buildTmdbEpisode(episode, seasonNumber, number) {

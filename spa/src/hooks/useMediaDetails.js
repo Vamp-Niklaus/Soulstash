@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '../api/client.js';
-import { getKartoonsSeriesExtras, mergeKartoonsIntoSeries } from '../api/kartoonsMerge.js';
+import { findScrapedKartoon, getKartoonsSeriesExtras, mergeKartoonsIntoSeries } from '../api/kartoonsMerge.js';
 import { getValidImdbRating } from '../utils/formatters.js';
 
 export function useMediaDetails(id, type) {
@@ -73,11 +73,20 @@ export function useMediaDetails(id, type) {
     retry: 1,
   });
 
-  // Kartoons title and extra seasons are merged in once they arrive.
+  // Scraped Kartoons catalog only. Runs for a direct, shared, or collection open
+  // that has not already been paired with a Kartoons title.
   const { data: kartoonsExtras } = useQuery({
-    queryKey: ['kartoonsSeries', id, detailData?.name || '', detailData?.first_air_date || ''],
+    queryKey: ['kartoonsSeries', id, detailData?.name || '', detailData?.first_air_date || '', detailData?.poster_path || ''],
     queryFn: () => getKartoonsSeriesExtras(detailData),
     enabled: type === 'series' && Boolean(detailData?.id),
+    staleTime: 30 * 60 * 1000,
+    retry: 1,
+  });
+
+  const { data: kartoonsMovie } = useQuery({
+    queryKey: ['kartoonsMovie', id, detailData?.title || '', detailData?.release_date || '', detailData?.poster_path || ''],
+    queryFn: () => findScrapedKartoon(detailData, 'movie'),
+    enabled: type === 'movie' && Boolean(detailData?.id) && !detailData?.kartoons_slug,
     staleTime: 30 * 60 * 1000,
     retry: 1,
   });
@@ -86,12 +95,19 @@ export function useMediaDetails(id, type) {
     if (!detailData) return null;
     let merged = detailData;
     if (type === 'series' && kartoonsExtras) merged = mergeKartoonsIntoSeries(merged, kartoonsExtras);
+    if (type === 'movie' && kartoonsMovie?.slug && !merged.kartoons_slug) {
+      merged = {
+        ...merged,
+        kartoons_slug: kartoonsMovie.slug,
+        kartoons_id: kartoonsMovie._id || kartoonsMovie.kartoonsId || ''
+      };
+    }
     if (ratingData?.imdb_rating != null) {
       merged = { ...merged, imdb_rating: ratingData.imdb_rating };
       if (ratingData.imdb_id && !merged.imdb_id) merged.imdb_id = ratingData.imdb_id;
     }
     return merged;
-  }, [detailData, kartoonsExtras, ratingData, type]);
+  }, [detailData, kartoonsExtras, kartoonsMovie, ratingData, type]);
 
   const loadError = loadErrorObj ? loadErrorObj.message || 'Unable to load this page.' : '';
 

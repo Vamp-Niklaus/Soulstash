@@ -35,6 +35,7 @@ import { PostedCollectionsPage } from './pages/Collections/PostedCollectionsPage
 import { PostedLetterboxdPage } from './pages/Collections/PostedLetterboxdPage.jsx';
 import { LetterboxdListPage } from './pages/Collections/LetterboxdListPage.jsx';
 import { warmKlBackend } from './api/klClient.js';
+import { LETTERBOXD_LIVE } from './api/letterboxd/env.js';
 import { CollectionsLayout } from './pages/Collections/CollectionsLayout.jsx';
 
 import { HomePage } from './pages/Explore/HomePage.jsx';
@@ -234,9 +235,9 @@ export function AppShell() {
       <Route path="/upcoming" element={<UpcomingPage />} />
       <Route path="/continue-watching" element={<ContinueWatchingPage />} />
       <Route path="/posted-collections" element={<PostedCollectionsPage />} />
-      <Route path="/letterboxd/:owner/:listSlug" element={<LetterboxdListPage />} />
-      <Route path="/posted-letterbox" element={<PostedLetterboxdPage />} />
-      <Route path="/posted-letterboxd" element={<PostedLetterboxdPage />} />
+      <Route path="/letterboxd/:owner/:listSlug" element={LETTERBOXD_LIVE ? <LetterboxdListPage /> : <Navigate to="/posted-collections" replace />} />
+      <Route path="/posted-letterbox" element={LETTERBOXD_LIVE ? <PostedLetterboxdPage /> : <Navigate to="/posted-collections" replace />} />
+      <Route path="/posted-letterboxd" element={LETTERBOXD_LIVE ? <PostedLetterboxdPage /> : <Navigate to="/posted-collections" replace />} />
       <Route path="/genre/" element={<Navigate to="/" replace />} />
       <Route path="/genre" element={<Navigate to="/" replace />} />
       <Route path="/genre/:id/:name?" element={<GenrePage />} />

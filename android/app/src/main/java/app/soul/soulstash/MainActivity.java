@@ -2,10 +2,27 @@ package app.soul.soulstash;
 
 import android.os.Build;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.provider.Settings;
+import android.util.TypedValue;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+import android.app.UiModeManager;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import android.view.Gravity;
+import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -28,6 +45,13 @@ public class MainActivity extends BridgeActivity {
     private WebChromeClient.CustomViewCallback customViewCallback;
     private float currentScale = 1.0f;
     private boolean playerImmersive = false;
+    private SensorManager sensorManager;
+    private SensorEventListener tiltListener;
+    private TextView rotateSuggestion;
+    private final Handler rotateHandler = new Handler(Looper.getMainLooper());
+    private boolean suggestedLandscape = false;
+    private long tiltMismatchSince = 0;
+    private boolean releasingOrientation = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -121,7 +145,152 @@ public class MainActivity extends BridgeActivity {
     // Called from ZoomPlugin to hide/restore status and navigation bars during player playback
     public void setPlayerImmersive(boolean immersive) {
         playerImmersive = immersive;
-        runOnUiThread(this::applySystemBars);
+        runOnUiThread(() -> {
+            applySystemBars();
+            if (immersive) hideRotateSuggestion();
+        });
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        startTiltWatch();
+    }
+
+    @Override
+    public void onPause() {
+        stopTiltWatch();
+        super.onPause();
+    }
+
+    // The navigation bar stays hidden, which is where Android draws the
+    // "rotate?" chip when system auto-rotate is off. Watch the accelerometer
+    // and offer that choice ourselves.
+    private void startTiltWatch() {
+        if (isTelevision() || playerImmersive) return;
+        if (sensorManager == null) sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
+        Sensor sensor = sensorManager != null ? sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) : null;
+        if (sensor == null || tiltListener != null) return;
+        tiltListener = new SensorEventListener() {
+            @Override
+            public void onSensorChanged(SensorEvent event) {
+                onTilt(event.values);
+            }
+
+            @Override
+            public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+        };
+        sensorManager.registerListener(tiltListener, sensor, SensorManager.SENSOR_DELAY_UI);
+    }
+
+    private void stopTiltWatch() {
+        if (sensorManager != null && tiltListener != null) {
+            sensorManager.unregisterListener(tiltListener);
+        }
+        tiltListener = null;
+        tiltMismatchSince = 0;
+        hideRotateSuggestion();
+    }
+
+    private void onTilt(float[] values) {
+        if (playerImmersive || customView != null || isAutoRotateOn() || releasingOrientation) {
+            tiltMismatchSince = 0;
+            hideRotateSuggestion();
+            return;
+        }
+        float x = values[0];
+        float y = values[1];
+        float z = values[2];
+        boolean flat = Math.abs(z) > 7.5f && Math.abs(x) < 3.5f && Math.abs(y) < 3.5f;
+        if (flat) {
+            tiltMismatchSince = 0;
+            hideRotateSuggestion();
+            return;
+        }
+        Boolean heldLandscape = null;
+        if (Math.abs(x) > Math.abs(y) + 2f && Math.abs(x) > 5f) heldLandscape = true;
+        else if (Math.abs(y) > Math.abs(x) + 2f && Math.abs(y) > 5f) heldLandscape = false;
+        if (heldLandscape == null || heldLandscape == isDisplayLandscape()) {
+            tiltMismatchSince = 0;
+            hideRotateSuggestion();
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (tiltMismatchSince == 0 || suggestedLandscape != heldLandscape) {
+            tiltMismatchSince = now;
+            suggestedLandscape = heldLandscape;
+        }
+        if (now - tiltMismatchSince >= 400) showRotateSuggestion();
+    }
+
+    private boolean isDisplayLandscape() {
+        int rotation = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            ? getDisplay().getRotation()
+            : getWindowManager().getDefaultDisplay().getRotation();
+        return rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
+    }
+
+    private boolean isAutoRotateOn() {
+        try {
+            return Settings.System.getInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION) == 1;
+        } catch (Settings.SettingNotFoundException e) {
+            return true;
+        }
+    }
+
+    private boolean isTelevision() {
+        UiModeManager ui = (UiModeManager) getSystemService(UI_MODE_SERVICE);
+        return ui != null && ui.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
+    }
+
+    private void showRotateSuggestion() {
+        if (rotateSuggestion == null) {
+            TextView button = new TextView(this);
+            int size = dp(48);
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(size, size);
+            params.gravity = Gravity.BOTTOM | Gravity.END;
+            int margin = dp(20);
+            params.setMargins(margin, margin, margin, margin + dp(28));
+            button.setLayoutParams(params);
+            button.setGravity(Gravity.CENTER);
+            button.setText("↻");
+            button.setTextColor(Color.WHITE);
+            button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+            button.setContentDescription("Rotate screen");
+            GradientDrawable background = new GradientDrawable();
+            background.setShape(GradientDrawable.OVAL);
+            background.setColor(Color.parseColor("#E6111111"));
+            button.setBackground(background);
+            button.setElevation(dp(8));
+            button.setOnClickListener(v -> acceptRotateSuggestion());
+            ((ViewGroup) getWindow().getDecorView()).addView(button);
+            rotateSuggestion = button;
+        }
+        rotateSuggestion.setVisibility(View.VISIBLE);
+        rotateSuggestion.bringToFront();
+    }
+
+    private void hideRotateSuggestion() {
+        if (rotateSuggestion != null) rotateSuggestion.setVisibility(View.GONE);
+    }
+
+    private void acceptRotateSuggestion() {
+        int orientation = suggestedLandscape
+            ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            : ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
+        releasingOrientation = true;
+        hideRotateSuggestion();
+        setRequestedOrientation(orientation);
+        rotateHandler.postDelayed(() -> {
+            if (!isFinishing() && !playerImmersive) {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            }
+            releasingOrientation = false;
+        }, 900);
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
     @Override

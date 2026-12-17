@@ -3,7 +3,7 @@ import { apiFetch, streamApiFetch } from '../api/client.js';
 import { mergeSearchResults } from '../utils/formatters.js';
 import { getKartoonsSearchQueries, KARTOONS_LIVE_SEARCH_ALWAYS, searchKartoonsAll, searchKartoonsLive } from '../api/kartoons.js';
 import { LETTERBOXD_LIVE } from '../api/letterboxd/env.js';
-import { getCuratedCards, searchListsLive } from '../api/letterboxd/service.js';
+import { searchListsLive } from '../api/letterboxd/service.js';
 import { mergeKartoonsSearchResults } from '../utils/kartoonsSearch.js';
 
 function toLetterboxdSearchCard(card) {
@@ -170,9 +170,6 @@ export function useSearchAutocomplete(searchQuery, searchTab, searchOpen, user) 
               if (LETTERBOXD_LIVE && queryText.length >= 3) {
                 const live = await searchListsLive(queryText, { page: 1 });
                 letterboxdResults = (live?.lists || []).map(toLetterboxdSearchCard);
-              } else if (!LETTERBOXD_LIVE && queryText.length >= 2) {
-                const scraped = await getCuratedCards({ page: 1, limit: 10, q: queryText, complete: false });
-                letterboxdResults = (scraped?.cards || []).map(toLetterboxdSearchCard);
               }
             } catch {
               letterboxdResults = [];

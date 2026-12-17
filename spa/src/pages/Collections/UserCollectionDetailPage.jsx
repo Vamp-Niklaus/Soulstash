@@ -23,6 +23,7 @@ import { CollectionSearchDrawer } from '../../components/ui/Misc/CollectionSearc
 import { ConfirmModal } from '../../components/ui/Modals/ConfirmModal.jsx';
 import { isTmdbSource, isLetterboxdSource } from '../../utils/collectionSource.js';
 import { getScrapedFilms } from '../../api/letterboxd/service.js';
+import { LETTERBOXD_LIVE } from '../../api/letterboxd/env.js';
 
 export function UserCollectionDetailPage() {
   const { username = '', collectionName = '' } = useParams();
@@ -42,6 +43,10 @@ export function UserCollectionDetailPage() {
 
   useEffect(() => {
     if (!isLetterboxd) return undefined;
+    if (!LETTERBOXD_LIVE) {
+      navigate('/posted-collections', { replace: true });
+      return undefined;
+    }
     let cancelled = false;
     getScrapedFilms(decodedCollectionName, decodedCollectionName, { page: 1, limit: 1 })
       .then((payload) => {

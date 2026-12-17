@@ -28,6 +28,7 @@ export function PostedLetterboxdPage() {
   const query = useInfiniteQuery({
     queryKey: ['letterboxd-cards', LETTERBOXD_LIVE],
     queryFn: ({ pageParam = 1 }) => getCuratedCards({ page: pageParam, limit: 24 }),
+    enabled: LETTERBOXD_LIVE,
     initialPageParam: 1,
     getNextPageParam: (last) => (last?.hasMore ? last.page + 1 : undefined)
   });
