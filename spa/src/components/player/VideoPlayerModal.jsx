@@ -382,12 +382,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, [playerDisplayMode, focusSizeControl]);
 
   useEffect(() => {
-    const isExpanded = playerDisplayMode >= 2;
+    const isExpanded = playerDisplayMode >= 2 || presentation === 'fullscreen';
     document.body.classList.toggle('player-fullscreen-active', isExpanded);
     return () => {
       document.body.classList.remove('player-fullscreen-active');
     };
-  }, [playerDisplayMode]);
+  }, [playerDisplayMode, presentation]);
 
   useEffect(() => {
     const handlePlaybackTelemetry = (event) => {
@@ -534,13 +534,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     }
   }, [isTv, updatePlayerDisplayMode]);
 
-  const enterPlayerFullscreen = useCallback(async () => {
+  const enterPlayerFullscreen = useCallback(() => {
     if (Capacitor.isNativePlatform()) {
-      await ScreenOrientation.lock({ orientation: 'landscape' }).catch(() => {});
-      await ZoomPlugin.setImmersive({ immersive: true }).catch(() => {});
-    } else {
-      await rootRef.current?.requestFullscreen?.().catch(() => {});
-      await screen.orientation?.lock?.('landscape').catch(() => {});
+      ScreenOrientation.lock({ orientation: 'landscape' }).catch(() => {});
+      ZoomPlugin.setImmersive({ immersive: true }).catch(() => {});
+    } else if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+      try { screen.orientation?.lock?.('landscape'); } catch (_) {}
     }
     setPresentation('fullscreen');
     try { window.history.pushState({ playerOpen: true, playerFs: true }, ''); } catch (_) {}
@@ -2142,7 +2142,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       }}
       className={inlineHost
         ? 'absolute inset-0 z-30 h-full w-full overflow-hidden bg-black text-white select-none'
-        : 'fixed inset-0 z-[1000000] overflow-hidden bg-black text-white select-none'}
+        : 'fixed inset-0 z-[1000002] overflow-hidden bg-black text-white select-none'}
       data-player-modal="true"
       data-player-mode={playerDisplayMode}
       onMouseMove={wakeMenuBtn}
@@ -2369,17 +2369,17 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           className={`absolute left-3 z-20 flex items-center gap-2 transition-opacity duration-300 ${
             menuBtnVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
-          style={{ top: isAndroid ? '48px' : '56px' }}
+          style={{ top: inlineOpen ? '8px' : (isAndroid ? '48px' : '56px') }}
         >
             <button
             type="button"
             data-player-action="true"
             onClick={() => setMenuOpen(true)}
             aria-label="Open menu"
-            className="flex items-center gap-2 rounded-full bg-black/70 px-4 py-2 text-xs sm:text-sm font-medium text-white/95 backdrop-blur-sm transition-colors hover:bg-black/85 border border-white/15 shadow-lg"
+            className={`flex items-center justify-center rounded-full bg-black/70 font-medium text-white/95 backdrop-blur-sm transition-colors hover:bg-black/85 border border-white/15 shadow-lg ${inlineOpen ? 'h-8 w-8' : 'gap-2 px-4 py-2 text-xs sm:text-sm'}`}
           >
             <i className="fas fa-bars text-xs" />
-            <span>Menu</span>
+            {inlineOpen ? null : <span>Menu</span>}
           </button>
           {inlineOpen && (
             <>

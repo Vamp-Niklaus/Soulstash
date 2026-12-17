@@ -7,6 +7,7 @@ import { check as checkTauriUpdate } from '@tauri-apps/plugin-updater';
 import { AppLauncher } from '@capacitor/app-launcher';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { toast } from '../../../utils/toast.js';
+import { usePlainBackground } from '../../../hooks/usePlainBackground.js';
 import { useAuthSession } from '../../../hooks/useAuthSession.js';
 import { clearAuthSession } from '../../../api/client.js';
 
@@ -48,6 +49,7 @@ export function SettingsModal({
 }) {
   const navigate = useNavigate();
   const auth = useAuthSession();
+  const [plainBackground, setPlainBackground] = usePlainBackground();
   const bundledVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'v4.2.20';
   const [apkDownloadInfo, setApkDownloadInfo] = useState(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -401,6 +403,25 @@ export function SettingsModal({
                 );
               })}
             </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.03] px-3.5 py-2.5">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-white/80">Background posters</div>
+              <div className="text-[10px] text-white/45">Off uses a black background</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setPlainBackground(!plainBackground);
+                toast(plainBackground ? 'Background posters on' : 'Black background');
+              }}
+              className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                plainBackground ? 'bg-white/10 text-white/70' : 'bg-white text-black'
+              }`}
+            >
+              {plainBackground ? 'Off' : 'On'}
+            </button>
           </div>
         </section>
 

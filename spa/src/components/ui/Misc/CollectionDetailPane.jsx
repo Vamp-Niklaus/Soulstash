@@ -14,6 +14,7 @@ import { ContentCard } from '../Cards/ContentCard.jsx';
 import { ConfirmModal } from '../Modals/ConfirmModal.jsx';
 import { EditCollectionPosterModal } from '../Modals/EditCollectionPosterModal.jsx';
 import { isTmdbSource, TMDB_PUBLISHER_LABEL, isLetterboxdSource, LETTERBOXD_PUBLISHER_LABEL } from '../../../utils/collectionSource.js';
+import { usePlainBackground } from '../../../hooks/usePlainBackground.js';
 
 export function CollectionDetailPane({
   username,
@@ -31,6 +32,7 @@ export function CollectionDetailPane({
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [plainBackground] = usePlainBackground();
   // TMDB & Letterboxd collections look identical to user collections, but their publisher has no profile to open.
   const isTmdb = isTmdbSource({ username, source: collection?.source });
   const isLetterboxd = isLetterboxdSource({ username, source: collection?.source });
@@ -163,8 +165,8 @@ export function CollectionDetailPane({
             <div className="rounded-[24px] border border-white/[0.05] bg-[rgba(16,16,16,0.74)] px-4 py-3 sm:px-5 sm:py-4 shadow-[0_16px_42px_rgba(0,0,0,0.24)] backdrop-blur-[14px]">
               <div className="hidden lg:flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 min-w-0 shrink">
-                  <h1 className="text-[clamp(1.1rem,1.4vw,1.6rem)] font-semibold text-white truncate leading-tight">{collection.name}</h1>
-                  <CollectionVisibilityBadge collection={collection} />
+                  <h1 className="min-w-0 text-[clamp(1.1rem,1.4vw,1.6rem)] font-semibold text-white leading-tight line-clamp-2">{collection.name}</h1>
+                  {isTmdb || isLetterboxd ? null : <CollectionVisibilityBadge collection={collection} />}
                   <span className="flex-shrink-0 rounded-full bg-black/25 px-2.5 py-1 text-[10px] uppercase tracking-[0.14em] text-[#ffd2a8]">
                     {collection.movieCount || 0} saved
                   </span>
@@ -192,14 +194,14 @@ export function CollectionDetailPane({
                         <i className="fas fa-plus"></i><span>Add Content</span>
                       </button>
                     </>
-                  ) : (
+                  ) : hasProfile ? (
                     <button type="button"
                       className="flex-shrink-0 flex h-9 items-center justify-center gap-2 rounded-[16px] bg-white/[0.1] px-4 text-[13px] font-medium text-white transition-colors hover:bg-white/[0.16] focus:outline-none focus:ring-2 focus:ring-white"
                       onClick={openProfile}
                       aria-label={profileLabel}>
-                      <i className={`fas ${hasProfile ? 'fa-user' : 'fa-film text-amber-400'}`}></i><span>{publisherLabel}</span>
+                      <i className="fas fa-user"></i><span>{publisherLabel}</span>
                     </button>
-                  )}
+                  ) : null}
                 </div>
               </div>
 
@@ -214,10 +216,7 @@ export function CollectionDetailPane({
                       }} aria-label="Open filters">
                       <i className="fas fa-bars text-sm"></i>
                     </button>
-                    <div className="flex min-w-0 items-center gap-2">
-                      <h1 className="text-xl font-semibold text-white truncate">{collection.name}</h1>
-                      <CollectionVisibilityBadge collection={collection} iconOnly={isLongCollectionName} />
-                    </div>
+                    <h1 className="min-w-0 flex-1 text-xl font-semibold leading-snug text-white line-clamp-2">{collection.name}</h1>
                   </div>
                   {showFilteredResultsCount ? (
                     <p className="mt-1 text-[10px] font-medium uppercase tracking-[0.14em] text-[#8f8f8f]">{movies.length} results</p>
@@ -247,14 +246,14 @@ export function CollectionDetailPane({
                       {isLongCollectionName ? null : <span>Add</span>}
                     </button>
                   </div>
-                ) : (
+                ) : hasProfile ? (
                   <button type="button"
                     className="flex h-10 flex-shrink-0 items-center justify-center gap-2 rounded-[14px] bg-white/[0.1] px-3 text-sm font-medium text-white transition-colors hover:bg-white/[0.16] focus:outline-none focus:ring-2 focus:ring-white"
                     onClick={openProfile}
                     aria-label={profileLabel}>
-                    <i className={`fas ${hasProfile ? 'fa-user' : 'fa-film text-amber-400'}`}></i><span>{publisherLabel}</span>
+                    <i className="fas fa-user"></i><span>{publisherLabel}</span>
                   </button>
-                )}
+                ) : null}
               </div>
             </div>
           </div>
@@ -262,6 +261,9 @@ export function CollectionDetailPane({
         </>
       ) : (
         <div className="w-full aspect-[21/9] min-h-[200px] md:min-h-[156px] rounded-[26px] mb-0 relative overflow-hidden shadow-[0_18px_40px_rgba(0,0,0,0.24)]">
+          {plainBackground ? (
+            <div className="absolute inset-0 h-full w-full bg-black" />
+          ) : (
           <img
             key={collection.banner || collection.name}
             alt="collection banner"
@@ -284,6 +286,7 @@ export function CollectionDetailPane({
                 event.currentTarget.src = FALLBACK_AVATAR;
               }
             }} />
+          )}
           <div className="absolute inset-0" aria-hidden="true" style={{ background: 'linear-gradient(180deg, rgba(8,8,8,0.02) 0%, rgba(8,8,8,0.12) 30%, rgba(8,8,8,0.42) 62%, rgba(8,8,8,0.78) 84%, rgba(8,8,8,0.96) 100%)' }}></div>
           <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(255,255,255,0.08),transparent_28%),radial-gradient(circle_at_left_center,rgba(150,123,255,0.08),transparent_30%)]"></div>
 
@@ -308,7 +311,7 @@ export function CollectionDetailPane({
           <div className="absolute bottom-4 left-4 z-10 md:hidden pr-[140px]">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-xl sm:text-2xl font-semibold text-white break-words leading-tight">{collection.name}</h1>
-              <CollectionVisibilityBadge collection={collection} iconOnly={isLongCollectionName} />
+              {isTmdb || isLetterboxd ? null : <CollectionVisibilityBadge collection={collection} iconOnly={isLongCollectionName} />}
               <span className="rounded-full bg-black/25 px-2.5 py-1 text-[10px] uppercase tracking-[0.18em] text-[#ffd2a8]">{collection.movieCount || 0} saved</span>
             </div>
           </div>

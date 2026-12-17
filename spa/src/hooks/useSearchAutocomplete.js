@@ -106,9 +106,12 @@ export function useSearchAutocomplete(searchQuery, searchTab, searchOpen, user) 
       try {
         if (searchTab === 'collections') {
           const encodedQuery = encodeURIComponent(searchQuery.trim());
+          const searchSignal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function'
+            ? AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+            : controller.signal;
           const [publishedRes, tmdbRes] = await Promise.allSettled([
-            apiFetch(`/api/collections/published?q=${encodedQuery}`, { signal: controller.signal }),
-            apiFetch(`/api/search/collections?q=${encodedQuery}`, { signal: controller.signal })
+            apiFetch(`/api/collections/published?q=${encodedQuery}`, { signal: searchSignal }),
+            apiFetch(`/api/search/collections?q=${encodedQuery}`, { signal: searchSignal })
           ]);
           if (!ignore) {
             const payload = publishedRes.status === 'fulfilled' ? publishedRes.value : [];
@@ -168,7 +171,7 @@ export function useSearchAutocomplete(searchQuery, searchTab, searchOpen, user) 
                 const live = await searchListsLive(queryText, { page: 1 });
                 letterboxdResults = (live?.lists || []).map(toLetterboxdSearchCard);
               } else if (!LETTERBOXD_LIVE && queryText.length >= 2) {
-                const scraped = await getCuratedCards({ page: 1, limit: 10, q: queryText });
+                const scraped = await getCuratedCards({ page: 1, limit: 10, q: queryText, complete: false });
                 letterboxdResults = (scraped?.cards || []).map(toLetterboxdSearchCard);
               }
             } catch {

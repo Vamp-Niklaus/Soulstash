@@ -117,35 +117,6 @@ export function SeasonEpisodeSection({
     return range ? allEpisodes.slice(range.start, range.end) : allEpisodes;
   }, [allEpisodes, episodeRanges, episodeRangeIdx]);
 
-  // Auto-scroll active season button into view
-  useEffect(() => {
-    if (!selectedSeason || !seasonScrollerRef?.current) return;
-    const activeBtn = seasonScrollerRef.current.querySelector(`[data-season="${selectedSeason}"]`);
-    if (activeBtn) {
-      activeBtn.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-    }
-  }, [selectedSeason, seasonRangeIdx, seasonScrollerRef]);
-
-  // Auto-scroll episode row to the active / resume / next episode
-  useEffect(() => {
-    if (seasonLoading || !displayedEpisodes.length || !episodeScrollerRef?.current) return;
-    const currentLast = getLastWatchedForSeries(seriesId) || getLastViewedEpisode(seriesId);
-    if (!currentLast || Number(currentLast.seasonNumber) !== Number(selectedSeason)) return;
-
-    const targetEp = Number(currentLast.episodeNumber);
-    if (!targetEp) return;
-
-    const timer = setTimeout(() => {
-      if (!episodeScrollerRef?.current) return;
-      const targetCard = episodeScrollerRef.current.querySelector(`[data-episode-number="${targetEp}"]`);
-      if (targetCard) {
-        targetCard.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-      }
-    }, 200);
-
-    return () => clearTimeout(timer);
-  }, [selectedSeason, seasonLoading, displayedEpisodes, episodeRangeIdx, seriesId, episodeScrollerRef, lastWatched?.seasonNumber, lastWatched?.episodeNumber]);
-
   return (
     <section className="content-section">
       <SectionHeader title="Seasons & Episodes" />

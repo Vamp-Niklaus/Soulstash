@@ -3,8 +3,11 @@ import { getToken } from '../../api/client.js';
 import { FALLBACK_AVATAR } from '../../utils/constants.js';
 import { imageUrl } from '../../utils/formatters.js';
 import { toast } from '../../utils/toast.js';
+import { usePlainBackground } from '../../hooks/usePlainBackground.js';
 
 export function PersonProfileHero({ person, bioExpanded, onToggleBiography, isFavorite, onAddFavorite, onRemoveFavorite, onImageClick }) {
+  const [plainBackground] = usePlainBackground();
+
   function toggleFavorite() {
     if (!getToken()) {
       toast('Please login first', 'success');
@@ -21,7 +24,7 @@ export function PersonProfileHero({ person, bioExpanded, onToggleBiography, isFa
   return (
     <section className="rounded-[28px] border border-white/10 bg-[linear-gradient(135deg,rgba(15,15,15,0.98),rgba(10,10,10,0.95))] p-6 md:p-8 lg:p-10 overflow-hidden relative">
       {/* Zoomed avatar backdrop to fit widescreen hero container when no standalone landscape is provided */}
-      {person?.profile_path && (
+      {!plainBackground && person?.profile_path && (
         <div className="absolute inset-0 overflow-hidden pointer-events-none opacity-20">
           <img
             src={imageUrl(person.profile_path, 'w1280')}

@@ -17,6 +17,7 @@ import { PersonPageSkeleton } from '../../components/ui/Skeletons/index.js';
 import { ContentCard } from '../../components/ui/Cards/ContentCard.jsx';
 import { PersonProfileHero } from './PersonProfileHero.jsx';
 import { useArtworkAtmosphere } from '../../hooks/useArtworkAtmosphere.js';
+import { usePlainBackground } from '../../hooks/usePlainBackground.js';
 import { ZoomablePosterModal } from '../../components/ui/Modals/ZoomablePosterModal.jsx';
 
 export function PersonCreditsFilterControls({
@@ -334,12 +335,10 @@ export function PersonPage() {
   }, [personImages, person?.profile_path]);
 
   // Textured background poster for Cast page
+  const [plainBackground] = usePlainBackground();
   const personPoster = person?.profile_path || personImages?.[0];
-  const knownForCredit = credits?.find((c) => c.backdrop_path || c.poster_path);
-  const bestBackdrop = knownForCredit?.backdrop_path || knownForCredit?.poster_path;
-  const isDesktopViewport = typeof window !== 'undefined' ? window.innerWidth >= 768 : true;
-  const castBg = isDesktopViewport ? (bestBackdrop || personPoster) : (personPoster || bestBackdrop);
-  const castBgUrl = castBg ? imageUrl(castBg, isDesktopViewport ? 'w1280' : 'w780') : '';
+  const castBg = plainBackground ? '' : personPoster;
+  const castBgUrl = castBg ? imageUrl(castBg, 'w780') : '';
   const castSampleUrl = castBg ? `${imageUrl(castBg, 'w92')}?tint=1` : '';
 
   useArtworkAtmosphere(castBgUrl, castSampleUrl);

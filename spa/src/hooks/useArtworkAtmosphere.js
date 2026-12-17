@@ -3,8 +3,12 @@ import { useEffect } from 'react';
 /** Shared, presentation-only artwork tint with a readable dark fallback. */
 export function useArtworkAtmosphere(artworkUrl, sampleUrl = artworkUrl) {
   useEffect(() => {
-    if (!artworkUrl) return undefined;
     const body = document.body;
+    if (!artworkUrl) {
+      body.classList.remove('detail-artwork-theme');
+      ['--detail-artwork-image', '--detail-artwork-ratio', '--detail-tint'].forEach((property) => body.style.removeProperty(property));
+      return undefined;
+    }
     body.style.setProperty('--detail-artwork-image', `url(${JSON.stringify(artworkUrl)})`);
     body.classList.add('detail-artwork-theme');
     let cancelled = false;

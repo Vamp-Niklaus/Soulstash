@@ -505,49 +505,31 @@ export function filteredCollectionMovies(collection, filters, watchedIds) {
   });
 }
 
+function ratingForSort(item) {
+  const imdb = getValidImdbRating(item?.imdb_rating ?? item?.imdbRating);
+  const raw = Number(item?.vote_average ?? item?.voteAverage ?? item?.rating);
+  const tmdb = Number.isFinite(raw) && raw > 0 && raw < 10 ? raw : null;
+  if (imdb == null) return tmdb;
+  if (tmdb == null) return imdb;
+  return Math.max(imdb, tmdb);
+}
+
 export function getRatingTierInfo(item) {
-  const imdb = getValidImdbRating(item?.imdb_rating);
-  if (imdb != null) {
-    return { tier: 1, type: 'imdb', val: imdb };
-  }
-  const tmdb = getValidVoteAverage(item?.vote_average);
-  if (tmdb != null && tmdb <= 8.2) {
-    return { tier: 2, type: 'tmdb', val: tmdb };
-  }
-  return { tier: 3, type: 'none', val: null };
+  const val = ratingForSort(item);
+  if (val == null) return { tier: 3, type: 'none', val: null };
+  const imdb = getValidImdbRating(item?.imdb_rating ?? item?.imdbRating);
+  return imdb != null && imdb >= val
+    ? { tier: 1, type: 'imdb', val }
+    : { tier: 2, type: 'tmdb', val };
 }
 
 export function compareRatingsForSort(a, b, direction = 'desc') {
-  const infoA = getRatingTierInfo(a);
-  const infoB = getRatingTierInfo(b);
-
-  if (direction === 'asc') {
-    // Reverse rating: no rated at top, then TMDB, then IMDb (each sorted ascending)
-    const ascTierRank = { none: 1, tmdb: 2, imdb: 3 };
-    const rankA = ascTierRank[infoA.type];
-    const rankB = ascTierRank[infoB.type];
-
-    if (rankA !== rankB) {
-      return rankA - rankB;
-    }
-    if (infoA.val != null && infoB.val != null) {
-      return infoA.val - infoB.val;
-    }
-    return 0;
-  }
-
-  // Default: desc (Top rating at top: IMDb first, then TMDB, then unrated)
-  const descTierRank = { imdb: 1, tmdb: 2, none: 3 };
-  const rankA = descTierRank[infoA.type];
-  const rankB = descTierRank[infoB.type];
-
-  if (rankA !== rankB) {
-    return rankA - rankB;
-  }
-  if (infoA.val != null && infoB.val != null) {
-    return infoB.val - infoA.val;
-  }
-  return 0;
+  const aVal = ratingForSort(a);
+  const bVal = ratingForSort(b);
+  if (aVal == null && bVal == null) return 0;
+  if (aVal == null) return 1;
+  if (bVal == null) return -1;
+  return direction === 'asc' ? aVal - bVal : bVal - aVal;
 }
 
 export function filterLabel(filters) {

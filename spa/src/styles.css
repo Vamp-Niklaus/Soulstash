@@ -30,6 +30,8 @@ html, body {
   letter-spacing: -0.01em;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  overflow-x: clip;
+  max-width: 100%;
 }
 
 h1, h2, h3, h4, h5, h6,
@@ -64,13 +66,13 @@ h1, h2, h3, h4, h5, h6,
 }
 
 .app-container {
-  width: min(1740px, calc(100vw - 24px));
+  width: min(1740px, calc(100% - 24px));
   margin: 0 auto;
   flex: 1;
 }
 
 .app-smart-footer {
-  width: min(1880px, calc(100vw - 12px));
+  width: min(1880px, calc(100% - 12px));
   margin: 0 auto;
   padding: 8px 0;
   background: transparent;
@@ -323,6 +325,11 @@ html.inline-player-open .detail-hero-backdrop > :not([data-player-modal='true'])
 }
 html.inline-player-open .detail-hero-portrait { display: none; }
 html.inline-player-open .detail-hero-mobile-meta { margin-top: 0.75rem; }
+@media (max-width: 767px) {
+  html.inline-player-open .modern-navbar-react { display: none !important; }
+  html.inline-player-open .app-main { padding-top: env(safe-area-inset-top, 0px); }
+  html.inline-player-open .detail-hero-backdrop { aspect-ratio: 16 / 9; }
+}
 
 .modern-navbar-react {
   box-sizing: border-box;
@@ -330,7 +337,8 @@ html.inline-player-open .detail-hero-mobile-meta { margin-top: 0.75rem; }
   padding-top: env(safe-area-inset-top, 0px);
   background: rgba(9, 10, 12, 0.86);
   backdrop-filter: blur(18px) saturate(125%);
-  width: 100vw;
+  width: 100%;
+  right: 0;
   position: fixed;
   top: 0;
   left: 0;

@@ -30,6 +30,7 @@ import { ProgressiveImg } from '../../components/ui/ProgressiveImg.jsx';
 import { ActionButton } from '../../components/ui/ActionButton.jsx';
 import { DetailStat } from '../../components/ui/Cards/DetailStat.jsx';
 import { useArtworkAtmosphere } from '../../hooks/useArtworkAtmosphere.js';
+import { usePlainBackground } from '../../hooks/usePlainBackground.js';
 import { ZoomablePosterModal } from '../../components/ui/Modals/ZoomablePosterModal.jsx';
 
 export function DetailHero({
@@ -111,14 +112,17 @@ export function DetailHero({
   }, []);
 
   // Compute primary landscape and portrait paths for high-priority loading and responsive background
+  const [plainBackground] = usePlainBackground();
   const landscapePath = content?.backdrop_path || backdrops?.[0]?.file_path;
   const posterPath = content?.poster_path || posters?.[0]?.file_path;
 
-  // In desktop mode: use landscape as background image (with vertical poster fallback).
-  // In mobile mode: use vertical poster as background image (with landscape fallback).
-  const bgPath = isDesktop
-    ? (landscapePath || posterPath)
-    : (posterPath || landscapePath);
+  // Desktop keeps the landscape still. Phones use the vertical poster.
+  // The settings switch turns both off and leaves a black background.
+  const bgPath = plainBackground
+    ? ''
+    : isDesktop
+      ? (landscapePath || posterPath)
+      : (posterPath || landscapePath);
 
   const backgroundUrl = bgPath ? imageUrl(bgPath, isDesktop ? 'w1280' : 'w780') : '';
   const sampleUrl = bgPath ? `${imageUrl(bgPath, 'w92')}?tint=1` : '';
@@ -178,10 +182,19 @@ export function DetailHero({
     : FALLBACK_AVATAR;
 
   return (
-    <section className="relative -mx-4 overflow-hidden bg-transparent sm:mx-0 sm:rounded-[28px] sm:border sm:border-white/10">
+    <section className="relative w-full max-w-full overflow-hidden bg-transparent sm:rounded-[28px] sm:border sm:border-white/10">
       {/* ── Backdrop image + play button. Inline playback fills this card. ── */}
       <div id="detail-hero-player-host" className="detail-hero-backdrop detail-backdrop-artwork relative aspect-[1.6/1] sm:aspect-[2.1/1] lg:aspect-[2.68/1] w-full overflow-hidden bg-black">
-        {hasBackdrops ? (
+        {plainBackground ? null : !isDesktop && posterPath ? (
+          <img
+            src={imageUrl(posterPath, 'w780')}
+            alt={title}
+            fetchPriority="high"
+            decoding="sync"
+            className="absolute inset-0 h-full w-full object-cover object-top"
+            onError={(e) => { e.currentTarget.src = FALLBACK_AVATAR; }}
+          />
+        ) : hasBackdrops ? (
           backdrops.map((backdrop, index) => {
             const isCurrent = index === currentBackdropIndex;
             return (

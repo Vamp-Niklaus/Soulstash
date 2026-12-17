@@ -265,16 +265,8 @@ export function PostedCollectionsPage() {
               const colTitle = col.displayName || formatListName(col.name);
               const isTm = isTmdbSource(col);
               const isLb = isLetterboxdSource(col);
-              const rawCreator = isLb ? (col.directoryUser || col.owner || LETTERBOXD_PUBLISHER_LABEL) : col.username;
-              const colPublisher = isTm
-                ? TMDB_PUBLISHER_LABEL
-                : isLb
-                  ? (/\d|_/.test(rawCreator) ? rawCreator : formatListName(rawCreator))
-                  : col.username;
-              const creatorMark = /[a-z]/i.test(String(colPublisher).charAt(0))
-                ? String(colPublisher).charAt(0)
-                : (isLb ? 'L' : 'T');
-              const profilePath = publisherProfilePath(col);
+              const sourceLabel = isTm ? TMDB_PUBLISHER_LABEL : isLb ? LETTERBOXD_PUBLISHER_LABEL : (col.username || '');
+              const profilePath = !isTm && !isLb ? publisherProfilePath(col) : '';
               const posters = (col.movies || [])
                 .map((item) => item?.poster_path || item?.image || item?.coverImage)
                 .filter((src) => src && src !== 'null' && src !== 'undefined')
@@ -297,31 +289,27 @@ export function PostedCollectionsPage() {
                         />
                       ))}
                     </div>
-                    <h2 className="mt-3 line-clamp-2 text-[1.05rem] font-bold leading-snug text-white sm:text-lg">
-                      {colTitle}
-                    </h2>
                   </button>
-                  <div className="mt-1 flex min-w-0 items-center gap-2 text-sm text-white/55">
-                    <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-white/15 text-[9px] font-bold uppercase text-white">
-                      {creatorMark}
-                    </span>
-                    <span className="truncate">
-                      Created by{' '}
-                      {profilePath ? (
-                        <button
-                          type="button"
-                          className="font-semibold text-white hover:underline"
-                          onClick={() => {
-                            sessionStorage.setItem('posted_collections:scrollY', String(window.scrollY));
-                            navigate(profilePath);
-                          }}
-                        >
-                          {colPublisher}
-                        </button>
-                      ) : (
-                        <span className="font-semibold text-white">{colPublisher}</span>
-                      )}
-                    </span>
+                  <div className="mt-2 flex items-start justify-between gap-3">
+                    <button type="button" onClick={openList} className="min-w-0 flex-1 text-left">
+                      <h2 className="line-clamp-2 text-[1.05rem] font-bold leading-snug text-white sm:text-lg">
+                        {colTitle}
+                      </h2>
+                    </button>
+                    {profilePath ? (
+                      <button
+                        type="button"
+                        className="shrink-0 pt-0.5 text-sm font-semibold text-white hover:underline"
+                        onClick={() => {
+                          sessionStorage.setItem('posted_collections:scrollY', String(window.scrollY));
+                          navigate(profilePath);
+                        }}
+                      >
+                        {sourceLabel}
+                      </button>
+                    ) : (
+                      <span className="shrink-0 pt-0.5 text-sm text-white/45">{sourceLabel}</span>
+                    )}
                   </div>
                 </article>
               );

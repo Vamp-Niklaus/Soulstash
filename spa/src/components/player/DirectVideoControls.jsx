@@ -754,8 +754,8 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           })()}
         </div>
 
-        <div data-direct-row="3" className="flex items-center justify-between">
-          <div className="flex items-center">
+        <div data-direct-row="3" className="flex min-w-0 items-center justify-between gap-1">
+          <div className="flex min-w-0 items-center">
             <button type="button" className={TRANSPORT_BTN} onClick={togglePlay} aria-label={snap.paused ? 'Play' : 'Pause'} title={snap.paused ? 'Play' : 'Pause'}>
               <img src={snap.paused ? KARTOONS_ICONS.play : KARTOONS_ICONS.pause} alt={snap.paused ? 'play' : 'pause'} className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
             </button>
@@ -769,7 +769,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
                 <img src={KARTOONS_ICONS.nextEp} alt="next" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
               </button>
             )}
-            <div className="mx-1.5 sm:mx-2.5 font-mono text-[11px] sm:text-[13px] text-white">
+            <div className="mx-1 min-w-0 truncate font-mono text-[10px] sm:mx-2.5 sm:text-[13px] text-white">
               {formatTime(snap.time)} / {formatTime(snap.duration)}
             </div>
             <div className="flex items-center">
