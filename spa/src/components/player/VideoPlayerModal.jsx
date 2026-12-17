@@ -117,6 +117,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const [scale, setScale] = useState(1.0);
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [nativeChrome, setNativeChrome] = useState(false);
   const [menuBtnVisible, setMenuBtnVisible] = useState(true);
   const [menuWakeTick, setMenuWakeTick] = useState(0);
   const [showMenuHint, setShowMenuHint] = useState(true);
@@ -215,6 +216,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const presentationRef = useRef(presentation);
   presentationRef.current = presentation;
   const passClickRef = useRef(false);
+  const menuOpenRef = useRef(false);
+  const directPlaybackRef = useRef(false);
+  menuOpenRef.current = menuOpen;
   const gestures = usePlayerGestures({
     enabled: presentation === 'fullscreen' && !isTv && !menuOpen,
     videoRef: directVideoRef,
@@ -222,8 +226,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     passClickRef,
     resetKey: `${activeUrl || ''}:${iframeReloadKey}`,
     onTap: () => {
-      setSourcesExpanded(false);
-      setMenuOpen((open) => !open);
+      if (menuOpenRef.current) {
+        setSourcesExpanded(false);
+        setMenuOpen(false);
+        return;
+      }
+      wakeMenuBtn();
+      if (directPlaybackRef.current) setNativeChrome((open) => !open);
     }
   });
   const gestureOn = presentation === 'fullscreen' && !isTv;
@@ -1261,11 +1270,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, [enterPlayerFullscreen, exitPlayerFullscreen, handleCloseClick, menuOpen, sourcesExpanded, toggleUnifiedFs]);
 
   const handleToggleZoom = () => {
-    setScale((prev) => {
-      const next = prev === 1.0 ? 1.15 : prev === 1.15 ? 1.3 : 1.0;
-      setNativeScale(next); // Sync to Android native fullscreen
-      return next;
-    });
+    setScale((prev) => (prev === 1.0 ? 1.15 : prev === 1.15 ? 1.3 : 1.0));
   };
 
   const getZoomLabel = () => {
@@ -1635,7 +1640,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, [activeUrl, activeSource, request, failedUrls, isDirectVideoPlaying]);
 
   const canUseVideoJs = isDirectMediaUrl(activeUrl);
-  passClickRef.current = Boolean(activeUrl) && !canUseVideoJs;
+  directPlaybackRef.current = canUseVideoJs;
+  passClickRef.current = Boolean(activeUrl) && !canUseVideoJs && !menuOpen;
 
   const stageStyle = (kind) => playerStageStyle({
     fitMode: gestures.fitMode,
@@ -2185,7 +2191,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         ) : canUseVideoJs ? (
           <div ref={directWrapRef} className="relative flex h-full w-full items-center justify-center bg-black">
             <div
-              className="relative w-full"
+              className="relative w-full overflow-hidden"
               style={isAndroidViewport ? { aspectRatio: '16 / 9', maxHeight: '100%' } : { height: '100%' }}
             >
               <video
@@ -2259,7 +2265,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onNextEpisode={canShowNextEpisode ? handleNextEpisodeClick : undefined}
                 gestureBind={gestureOn ? gestures.bind : null}
                 controlChrome={gestureOn}
-                chromeOpen={menuOpen}
+                chromeOpen={nativeChrome}
                 lockObjectFit={gestures.fitMode !== 'normal'}
               />
             </div>
@@ -2389,15 +2395,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             <button
             type="button"
             data-player-action="true"
-            onClick={() => {
-              setMenuOpen(true);
-              if (canUseVideoJs) return;
-              const surface = rootRef.current?.querySelector('[data-gesture-surface]');
-              if (surface) surface.style.pointerEvents = 'none';
-              Promise.resolve(nativeTapCenter(iframeRef.current)).finally(() => {
-                if (surface) surface.style.pointerEvents = 'auto';
-              });
-            }}
+            onClick={() => setMenuOpen(true)}
             aria-label="Open menu"
             className={`flex items-center justify-center rounded-full bg-black/70 font-medium text-white/95 backdrop-blur-sm transition-colors hover:bg-black/85 border border-white/15 shadow-lg ${inlineOpen ? 'h-8 w-8' : 'gap-2 px-4 py-2 text-xs sm:text-sm'}`}
           >

@@ -76,7 +76,7 @@ function measureContent(video, box) {
 }
 
 export function playerStageStyle({ fitMode, fitScale, buttonScale, brightness, kind }) {
-  const zoom = buttonScale || 1;
+  const zoom = kind === 'iframe' ? 1 : (buttonScale || 1);
   const measured = Boolean(fitScale?.measured);
   let objectFit;
   let transform = zoom !== 1 ? `scale(${zoom})` : 'none';
