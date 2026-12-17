@@ -15,6 +15,7 @@ import { ConfirmModal } from '../Modals/ConfirmModal.jsx';
 import { EditCollectionPosterModal } from '../Modals/EditCollectionPosterModal.jsx';
 import { isTmdbSource, TMDB_PUBLISHER_LABEL, isLetterboxdSource, LETTERBOXD_PUBLISHER_LABEL } from '../../../utils/collectionSource.js';
 import { usePlainBackground } from '../../../hooks/usePlainBackground.js';
+import { applyLiveRating, requestRatings, useRatingsRevision } from '../../../utils/liveRatings.js';
 
 export function CollectionDetailPane({
   username,
@@ -40,7 +41,15 @@ export function CollectionDetailPane({
   const publisherLabel = isLetterboxd ? LETTERBOXD_PUBLISHER_LABEL : (isTmdb ? TMDB_PUBLISHER_LABEL : username);
   const profileLabel = isLetterboxd ? 'Curated Letterboxd List' : (isTmdb ? 'Franchise from TMDB' : `View ${username}'s profile`);
   const openProfile = () => { if (hasProfile) navigate(`/user/${username}`); };
-  const movies = useMemo(() => filteredCollectionMovies(collection, filters, watchedIds), [collection, filters, watchedIds]);
+  const ratingsRevision = useRatingsRevision();
+  const ratedCollection = useMemo(() => ({
+    ...collection,
+    movies: (collection?.movies || []).map(applyLiveRating)
+  }), [collection, ratingsRevision]);
+  useEffect(() => {
+    requestRatings(collection?.movies || []);
+  }, [collection]);
+  const movies = useMemo(() => filteredCollectionMovies(ratedCollection, filters, watchedIds), [ratedCollection, filters, watchedIds]);
   const showFilteredResultsCount = hasActiveCollectionContentFilters(filters);
   const [publishConfirmOpen, setPublishConfirmOpen] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);

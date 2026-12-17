@@ -2381,16 +2381,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             <i className="fas fa-bars text-xs" />
             {inlineOpen ? null : <span>Menu</span>}
           </button>
-          {inlineOpen && (
-            <>
-              <button type="button" data-player-action="true" onClick={enterPlayerFullscreen} aria-label="Full screen" className="flex h-9 w-9 items-center justify-center rounded-full bg-black/70 text-white border border-white/15">
-                <i className="fas fa-expand text-xs" />
-              </button>
-              <button type="button" data-player-action="true" onClick={handleCloseClick} aria-label="Close player" className="flex h-9 w-9 items-center justify-center rounded-full bg-black/70 text-white border border-white/15">
-                <i className="fas fa-times text-xs" />
-              </button>
-            </>
-          )}
         </div>
       )}
 
@@ -2400,14 +2390,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           data-player-controls="true"
           className="absolute inset-0 z-30 flex flex-col justify-between bg-black/50"
           onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setSourcesExpanded(false);
-              setMenuOpen(false);
-            }
+            if (e.target.closest('[data-player-action], [data-player-source], [data-player-source-toggle]')) return;
+            setSourcesExpanded(false);
+            setMenuOpen(false);
           }}
         >
           {/* Top Bar */}
-          <div className="flex items-center gap-2 sm:gap-3 bg-gradient-to-b from-black/90 to-transparent px-4 pb-10 pt-4 sm:px-6">
+          <div className="flex items-center gap-2 bg-gradient-to-b from-black/90 to-transparent px-3 pb-8 pt-3 sm:px-6">
             <div className="mr-auto min-w-0 px-1">
               <div className="truncate text-lg sm:text-2xl font-bold tracking-wide text-white">
                 {request?.seriesTitle || request?.title || 'Soulstash Player'}
@@ -2431,40 +2420,47 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 <span className="hidden sm:inline">Open tab</span>
               </a>
             )}
+            <button
+              type="button"
+              data-player-action="true"
+              onClick={() => {
+                reloadActiveSource();
+                setMenuOpen(false);
+              }}
+              disabled={!activeUrl}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors disabled:opacity-40"
+              aria-label="Reload"
+              title="Reload"
+            >
+              <i className="fas fa-redo text-xs" />
+            </button>
             {activeUrl && (
               <button
                 type="button"
                 data-player-action="true"
                 onClick={handleToggleZoom}
-                className="flex shrink-0 items-center gap-2 rounded-full bg-white/10 px-3.5 py-2 text-xs sm:text-sm font-medium text-white hover:bg-white/20 transition-colors"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
                 aria-label={getZoomLabel()}
                 title={getZoomLabel()}
               >
                 <i className={`${getZoomIcon()} text-xs`} />
-                <span className="hidden sm:inline">{getZoomLabel()}</span>
               </button>
             )}
-            {(inlineCapableRef.current || !Capacitor.isNativePlatform()) && (
-              <button
-                type="button"
-                data-player-action="true"
-                ref={fullscreenButtonRef}
-                onClick={() => {
-                  if (!inlineCapableRef.current) toggleUnifiedFs();
-                  else if (inlineOpen) enterPlayerFullscreen();
-                  else exitPlayerFullscreen();
-                }}
-                aria-label={inlineOpen ? 'Full screen' : 'Exit full screen'}
-                title={inlineOpen ? 'Full screen' : 'Exit full screen'}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
-              >
-                <i className={`fas ${inlineOpen ? 'fa-expand' : 'fa-compress'} text-sm`} />
-              </button>
-            )}
+            <button
+              type="button"
+              data-player-action="true"
+              data-player-source-toggle="true"
+              ref={sourceToggleRef}
+              onClick={() => setSourcesExpanded((prev) => !prev)}
+              aria-label="All sources"
+              className="flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/10 px-3 text-xs font-medium text-white hover:bg-white/20 transition-colors"
+            >
+              <i className="fas fa-layer-group text-xs" />
+              <span className="max-w-24 truncate">{activeSource?.label || 'Sources'}</span>
+            </button>
           </div>
 
-          {/* Center intentionally empty — big red Watch button removed per user request */}
-          <div className="pointer-events-none flex-1" />
+          <div className="min-h-16 flex-1" />
 
           {/* Bottom Bar */}
           <div className="grid gap-3 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 pb-5 pt-12 sm:px-6">
@@ -2473,7 +2469,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 <div className="text-[11px] font-semibold uppercase tracking-widest text-white/50">
                   Quick sources
                 </div>
-                <div className="flex flex-nowrap items-center gap-2 overflow-hidden pb-1">
+                <div className="flex w-full min-w-0 flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain pb-1">
                   {quickSources.map((source) => {
                     const isActive = Boolean(activeUrl && source.url && activeUrl === source.url);
                     return (
@@ -2500,7 +2496,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               </div>
             )}
 
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            <div className="flex items-center justify-end gap-2">
               {canShowNextEpisode && (
                 <button
                   type="button"
@@ -2510,42 +2506,30 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                     handleNextEpisodeClick();
                     setMenuOpen(false);
                   }}
-                  className="flex shrink-0 items-center gap-2 rounded-full bg-white/10 px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-white/20 transition-colors"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
+                  aria-label="Next episode"
+                  title="Next episode"
                 >
                   <i className="fas fa-step-forward text-xs" />
-                  <span>Next Ep</span>
                 </button>
               )}
-              <button
-                type="button"
-                data-player-action="true"
-                onClick={() => {
-                  reloadActiveSource();
-                  setMenuOpen(false);
-                }}
-                disabled={!activeUrl}
-                className="flex shrink-0 items-center gap-2 rounded-full bg-white/10 px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-white/20 transition-colors disabled:opacity-40"
-              >
-                <i className="fas fa-redo text-xs" />
-                <span className="hidden sm:inline">Reload</span>
-              </button>
-              <div className="ml-auto" />
-              <button
-                type="button"
-                data-player-action="true"
-                data-player-source-toggle="true"
-                ref={sourceToggleRef}
-                onClick={() => setSourcesExpanded((prev) => !prev)}
-                aria-label="All sources"
-                className="flex shrink-0 items-center gap-2 rounded-full bg-white/10 py-2 pl-4 pr-3 text-xs sm:text-sm font-medium text-white hover:bg-white/20 transition-colors"
-              >
-                <i className="fas fa-layer-group text-xs" />
-                <span className="max-w-32 truncate">{activeSource?.label || 'Sources'}</span>
-                <span className="rounded-full bg-red-600/30 px-2 py-0.5 text-[11px] font-mono text-red-200">
-                  {playableSourcesCount}
-                </span>
-                <i className="fas fa-chevron-down text-xs" />
-              </button>
+              {(inlineCapableRef.current || !Capacitor.isNativePlatform()) && (
+                <button
+                  type="button"
+                  data-player-action="true"
+                  ref={fullscreenButtonRef}
+                  onClick={() => {
+                    if (!inlineCapableRef.current) toggleUnifiedFs();
+                    else if (inlineOpen) enterPlayerFullscreen();
+                    else exitPlayerFullscreen();
+                  }}
+                  aria-label={inlineOpen ? 'Full screen' : 'Exit full screen'}
+                  title={inlineOpen ? 'Full screen' : 'Exit full screen'}
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
+                >
+                  <i className={`fas ${inlineOpen ? 'fa-expand' : 'fa-compress'} text-sm`} />
+                </button>
+              )}
             </div>
             <p className="hidden text-center text-xs text-white/45 sm:block">
               Use the source&apos;s own controls to play, pause and pick subtitles. Press Back or Esc to toggle this menu.

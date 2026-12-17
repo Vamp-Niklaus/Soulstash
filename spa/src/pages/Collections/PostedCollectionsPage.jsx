@@ -14,6 +14,7 @@ import {
   TMDB_PUBLISHER_LABEL,
   LETTERBOXD_PUBLISHER_LABEL
 } from '../../utils/collectionSource.js';
+import { FavoriteListButton } from '../../components/ui/Misc/FavoriteListButton.jsx';
 
 export function PostedCollectionsPage() {
   const navigate = useNavigate();
@@ -134,7 +135,7 @@ export function PostedCollectionsPage() {
     const list = Array.isArray(accumulatedTmdb) && accumulatedTmdb.length > 0
       ? accumulatedTmdb
       : (Array.isArray(tmdbInitialData) ? tmdbInitialData : []);
-    return list.map(toEntry).filter((c) => c.movies.length > 0);
+    return list.map(toEntry).filter((c) => c.movies.length > 3);
   }, [accumulatedTmdb, tmdbInitialData, toEntry]);
 
   const parsedLetterboxd = useMemo(() => {
@@ -219,9 +220,9 @@ export function PostedCollectionsPage() {
           setVisibleCount((prev) => {
             const current = typeof prev === 'number' ? prev : 8;
             const next = current + 6;
+            if (letterboxdHasNext && !letterboxdFetching) fetchNextLetterboxd();
             if (next >= filteredEntries.length - 4) {
               loadNextTmdbBatch();
-              if (letterboxdHasNext && !letterboxdFetching) fetchNextLetterboxd();
             }
             return next;
           });
@@ -278,24 +279,13 @@ export function PostedCollectionsPage() {
 
               return (
                 <article key={col._id} className="min-w-0">
-                  <button type="button" onClick={openList} className="block w-full text-left">
-                    <div className="flex aspect-[8/3] overflow-hidden rounded-lg bg-white/[0.04]">
-                      {posters.map((src, index) => (
-                        <img
-                          key={`${col._id}-poster-${index}`}
-                          src={imageUrl(src, 'w342')}
-                          alt=""
-                          className="h-full min-w-0 flex-1 object-cover"
-                        />
-                      ))}
-                    </div>
-                  </button>
-                  <div className="mt-2 flex items-start justify-between gap-3">
+                  <div className="mb-2 flex items-start justify-between gap-3">
                     <button type="button" onClick={openList} className="min-w-0 flex-1 text-left">
                       <h2 className="line-clamp-2 text-[1.05rem] font-bold leading-snug text-white sm:text-lg">
                         {colTitle}
                       </h2>
                     </button>
+                    <FavoriteListButton entry={col} />
                     {profilePath ? (
                       <button
                         type="button"
@@ -311,6 +301,18 @@ export function PostedCollectionsPage() {
                       <span className="shrink-0 pt-0.5 text-sm text-white/45">{sourceLabel}</span>
                     )}
                   </div>
+                  <button type="button" onClick={openList} className="block w-full text-left">
+                    <div className="flex aspect-[8/3] overflow-hidden rounded-lg bg-white/[0.04]">
+                      {posters.map((src, index) => (
+                        <img
+                          key={`${col._id}-poster-${index}`}
+                          src={imageUrl(src, 'w342')}
+                          alt=""
+                          className="h-full min-w-0 flex-1 object-cover"
+                        />
+                      ))}
+                    </div>
+                  </button>
                 </article>
               );
             })}

@@ -325,10 +325,13 @@ html.inline-player-open .detail-hero-backdrop > :not([data-player-modal='true'])
 }
 html.inline-player-open .detail-hero-portrait { display: none; }
 html.inline-player-open .detail-hero-mobile-meta { margin-top: 0.75rem; }
-@media (max-width: 767px) {
-  html.inline-player-open .modern-navbar-react { display: none !important; }
-  html.inline-player-open .app-main { padding-top: env(safe-area-inset-top, 0px); }
-  html.inline-player-open .detail-hero-backdrop { aspect-ratio: 16 / 9; }
+@media (max-width: 768px) {
+  .detail-hero-bleed {
+    width: 100vw;
+    max-width: none;
+    margin-left: calc(50% - 50vw);
+    margin-right: calc(50% - 50vw);
+  }
 }
 
 .modern-navbar-react {

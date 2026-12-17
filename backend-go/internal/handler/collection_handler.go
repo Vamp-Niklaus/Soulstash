@@ -59,6 +59,10 @@ func (h *CollectionHandler) RegisterRoutes(r chi.Router) {
 		protected.Post("/user/favorites/add", h.AddFavorite)
 		protected.Post("/user/favorites/remove", h.RemoveFavorite)
 		protected.Post("/user/favorites/privacy", h.SetFavoritesPrivacy)
+		protected.Get("/user/favorite-lists", h.GetFavoriteLists)
+		protected.Post("/user/favorite-lists/add", h.AddFavoriteList)
+		protected.Post("/user/favorite-lists/remove", h.RemoveFavoriteList)
+		protected.Post("/user/favorite-lists/privacy", h.SetFavoriteListsPrivacy)
 	})
 
 	// Public social & published collections
@@ -96,6 +100,10 @@ func (h *CollectionHandler) RegisterUserRoutes(userR chi.Router) {
 		protected.Post("/favorites/add", h.AddFavorite)
 		protected.Post("/favorites/remove", h.RemoveFavorite)
 		protected.Post("/favorites/privacy", h.SetFavoritesPrivacy)
+		protected.Get("/favorite-lists", h.GetFavoriteLists)
+		protected.Post("/favorite-lists/add", h.AddFavoriteList)
+		protected.Post("/favorite-lists/remove", h.RemoveFavoriteList)
+		protected.Post("/favorite-lists/privacy", h.SetFavoriteListsPrivacy)
 	})
 
 	userR.Group(func(public chi.Router) {
@@ -637,7 +645,76 @@ func (h *CollectionHandler) SetFavoritesPrivacy(w http.ResponseWriter, r *http.R
 		handleServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"message": "Favorites privacy updated"})
+	writeJSON(w, http.StatusOK, map[string]any{"message": "Favorites privacy updated", "favoritePeoplePublic": body.IsPublic})
+}
+
+func (h *CollectionHandler) GetFavoriteLists(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		writeError(w, http.StatusUnauthorized, "Access token required")
+		return
+	}
+	lists, err := h.svc.GetFavoriteLists(r.Context(), user.UserID)
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"lists": lists})
+}
+
+func (h *CollectionHandler) AddFavoriteList(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		writeError(w, http.StatusUnauthorized, "Access token required")
+		return
+	}
+	var list map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&list); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if err := h.svc.AddFavoriteList(r.Context(), user.UserID, list); err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"message": "List saved"})
+}
+
+func (h *CollectionHandler) RemoveFavoriteList(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		writeError(w, http.StatusUnauthorized, "Access token required")
+		return
+	}
+	var body struct {
+		Key string `json:"key"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if err := h.svc.RemoveFavoriteList(r.Context(), user.UserID, body.Key); err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"message": "List removed"})
+}
+
+func (h *CollectionHandler) SetFavoriteListsPrivacy(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		writeError(w, http.StatusUnauthorized, "Access token required")
+		return
+	}
+	var body struct {
+		IsPublic bool `json:"isPublic"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := h.svc.SetFavoriteListsPrivacy(r.Context(), user.UserID, body.IsPublic); err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"message": "Favorite lists privacy updated", "favoriteListsPublic": body.IsPublic})
 }
 
 func (h *CollectionHandler) GetPublicCollection(w http.ResponseWriter, r *http.Request) {

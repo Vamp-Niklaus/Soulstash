@@ -407,14 +407,14 @@ export function SettingsModal({
 
           <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.03] px-3.5 py-2.5">
             <div className="min-w-0">
-              <div className="text-xs font-medium text-white/80">Background posters</div>
-              <div className="text-[10px] text-white/45">Off uses a black background</div>
+              <div className="text-xs font-medium text-white/80">Page background</div>
+              <div className="text-[10px] text-white/45">Off leaves the page dark. Movie backdrops stay.</div>
             </div>
             <button
               type="button"
               onClick={() => {
                 setPlainBackground(!plainBackground);
-                toast(plainBackground ? 'Background posters on' : 'Black background');
+                toast(plainBackground ? 'Page background on' : 'Plain page background');
               }}
               className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                 plainBackground ? 'bg-white/10 text-white/70' : 'bg-white text-black'

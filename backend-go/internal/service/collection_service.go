@@ -58,6 +58,10 @@ type CollectionService interface {
 	AddFavorite(ctx context.Context, userID string, person any) error
 	RemoveFavorite(ctx context.Context, userID string, personID int) error
 	SetFavoritesPrivacy(ctx context.Context, userID string, isPublic bool) error
+	GetFavoriteLists(ctx context.Context, userID string) ([]any, error)
+	AddFavoriteList(ctx context.Context, userID string, list map[string]any) error
+	RemoveFavoriteList(ctx context.Context, userID, key string) error
+	SetFavoriteListsPrivacy(ctx context.Context, userID string, isPublic bool) error
 	GetPublicCollection(ctx context.Context, username, collectionName string) (*domain.UserCollection, error)
 	GetPublishedCollections(ctx context.Context) ([]map[string]any, error)
 	DetectAnime(ctx context.Context, items []map[string]any) []map[string]any
@@ -754,6 +758,15 @@ func (s *collectionService) GetPublicProfile(ctx context.Context, currentUsernam
 		}
 	}
 
+	isOwner := strings.EqualFold(currentUsername, targetUsername)
+	favoriteLists := targetUser.FavoriteLists
+	if favoriteLists == nil {
+		favoriteLists = []any{}
+	}
+	if !isOwner && !targetUser.FavoriteListsPublic {
+		favoriteLists = []any{}
+	}
+
 	isFollowing := false
 	isFollowedBy := false
 
@@ -789,8 +802,10 @@ func (s *collectionService) GetPublicProfile(ctx context.Context, currentUsernam
 			"collections":          publicCollections,
 			"favoritePeople":       targetUser.FavoritePeople,
 			"favoritePeoplePublic": targetUser.FavoritePeoplePublic,
+			"favoriteLists":        favoriteLists,
+			"favoriteListsPublic":  targetUser.FavoriteListsPublic,
 		},
-		"isOwner":      strings.EqualFold(currentUsername, targetUsername),
+		"isOwner":      isOwner,
 		"isFollowing":  isFollowing,
 		"isFollowedBy": isFollowedBy,
 	}, nil
@@ -844,6 +859,59 @@ func (s *collectionService) RemoveFavorite(ctx context.Context, userID string, p
 
 func (s *collectionService) SetFavoritesPrivacy(ctx context.Context, userID string, isPublic bool) error {
 	return s.repo.SetFavoritePrivacy(ctx, userID, isPublic)
+}
+
+func (s *collectionService) GetFavoriteLists(ctx context.Context, userID string) ([]any, error) {
+	user, err := s.repo.GetUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if user.FavoriteLists == nil {
+		return []any{}, nil
+	}
+	return user.FavoriteLists, nil
+}
+
+func (s *collectionService) AddFavoriteList(ctx context.Context, userID string, list map[string]any) error {
+	clean := func(value any) string {
+		text := strings.TrimSpace(fmt.Sprint(value))
+		if text == "<nil>" {
+			return ""
+		}
+		return text
+	}
+	key := clean(list["key"])
+	if key == "" || len(key) > 240 {
+		return domain.NewAppError(domain.ErrBadRequest, "List key required", 400)
+	}
+	name := clean(list["name"])
+	if name == "" {
+		name = "List"
+	}
+	stored := map[string]any{
+		"key":      key,
+		"name":     name,
+		"source":   clean(list["source"]),
+		"username": clean(list["username"]),
+		"owner":    clean(list["owner"]),
+		"listSlug": clean(list["listSlug"]),
+		"tmdbId":   list["tmdbId"],
+		"path":     clean(list["path"]),
+		"poster":   clean(list["poster"]),
+	}
+	return s.repo.AddFavoriteList(ctx, userID, stored)
+}
+
+func (s *collectionService) RemoveFavoriteList(ctx context.Context, userID, key string) error {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return domain.NewAppError(domain.ErrBadRequest, "List key required", 400)
+	}
+	return s.repo.RemoveFavoriteList(ctx, userID, key)
+}
+
+func (s *collectionService) SetFavoriteListsPrivacy(ctx context.Context, userID string, isPublic bool) error {
+	return s.repo.SetFavoriteListsPrivacy(ctx, userID, isPublic)
 }
 
 func (s *collectionService) GetPublicCollection(ctx context.Context, username, collectionName string) (*domain.UserCollection, error) {

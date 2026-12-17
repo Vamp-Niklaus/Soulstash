@@ -18,6 +18,7 @@ import { ContentCard } from '../../components/ui/Cards/ContentCard.jsx';
 import { PersonProfileHero } from './PersonProfileHero.jsx';
 import { useArtworkAtmosphere } from '../../hooks/useArtworkAtmosphere.js';
 import { usePlainBackground } from '../../hooks/usePlainBackground.js';
+import { applyLiveRating, requestRatings, useRatingsRevision } from '../../utils/liveRatings.js';
 import { ZoomablePosterModal } from '../../components/ui/Modals/ZoomablePosterModal.jsx';
 
 export function PersonCreditsFilterControls({
@@ -545,8 +546,13 @@ export function PersonPage() {
 
 
 
+  const ratingsRevision = useRatingsRevision();
+  useEffect(() => {
+    requestRatings(credits);
+  }, [credits]);
+
   const filteredCredits = useMemo(() => {
-    let list = [...credits];
+    let list = credits.map(applyLiveRating);
     const seenKeys = new Set();
     list = list.filter((item) => {
       const key = creditItemKey(item);
@@ -587,7 +593,7 @@ export function PersonPage() {
     });
 
     return list;
-  }, [collectionFilter, contentType, credits, customCollectionCreditMap, quickFilter, sortBy, watchedCredits, watchlistCredits]);
+  }, [collectionFilter, contentType, credits, customCollectionCreditMap, quickFilter, ratingsRevision, sortBy, watchedCredits, watchlistCredits]);
 
   const visibleCredits = filteredCredits;
   const visibleCreditsRenderKey = useMemo(

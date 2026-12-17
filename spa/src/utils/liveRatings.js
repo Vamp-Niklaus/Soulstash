@@ -24,6 +24,7 @@ const pending = new Map();
 const inflight = new Set();
 let flushTimer = null;
 let persistTimer = null;
+let revision = 0;
 
 (function restore() {
   try {
@@ -47,7 +48,19 @@ function persistSoon() {
 }
 
 function notify() {
+  revision += 1;
   listeners.forEach((listener) => listener());
+}
+
+export function useRatingsRevision() {
+  return useSyncExternalStore(subscribe, () => revision);
+}
+
+export function applyLiveRating(item) {
+  const key = ratingKeyFor(item);
+  const live = key ? entries.get(key) : null;
+  if (live?.imdb_rating == null) return item;
+  return { ...item, imdb_rating: live.imdb_rating };
 }
 
 export function ratingKeyFor(item) {

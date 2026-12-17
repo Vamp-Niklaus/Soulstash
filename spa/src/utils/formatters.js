@@ -505,30 +505,34 @@ export function filteredCollectionMovies(collection, filters, watchedIds) {
   });
 }
 
-function ratingForSort(item) {
+function ratingParts(item) {
   const imdb = getValidImdbRating(item?.imdb_rating ?? item?.imdbRating);
   const raw = Number(item?.vote_average ?? item?.voteAverage ?? item?.rating);
   const tmdb = Number.isFinite(raw) && raw > 0 && raw < 10 ? raw : null;
-  if (imdb == null) return tmdb;
-  if (tmdb == null) return imdb;
-  return Math.max(imdb, tmdb);
+  return { imdb, tmdb };
 }
 
 export function getRatingTierInfo(item) {
-  const val = ratingForSort(item);
-  if (val == null) return { tier: 3, type: 'none', val: null };
-  const imdb = getValidImdbRating(item?.imdb_rating ?? item?.imdbRating);
-  return imdb != null && imdb >= val
-    ? { tier: 1, type: 'imdb', val }
-    : { tier: 2, type: 'tmdb', val };
+  const { imdb, tmdb } = ratingParts(item);
+  if (imdb != null) return { tier: 1, type: 'imdb', val: imdb };
+  if (tmdb != null) return { tier: 2, type: 'tmdb', val: tmdb };
+  return { tier: 3, type: 'none', val: null };
 }
 
 export function compareRatingsForSort(a, b, direction = 'desc') {
-  const aVal = ratingForSort(a);
-  const bVal = ratingForSort(b);
-  if (aVal == null && bVal == null) return 0;
-  if (aVal == null) return 1;
-  if (bVal == null) return -1;
+  const A = ratingParts(a);
+  const B = ratingParts(b);
+  const group = (parts) => (parts.imdb != null ? 0 : parts.tmdb != null ? 1 : 2);
+  const aGroup = group(A);
+  const bGroup = group(B);
+  if (aGroup === 2 || bGroup === 2) {
+    if (aGroup === bGroup) return 0;
+    return aGroup === 2 ? 1 : -1;
+  }
+  if (aGroup !== bGroup) return direction === 'asc' ? bGroup - aGroup : aGroup - bGroup;
+  if (aGroup === 2) return 0;
+  const aVal = aGroup === 0 ? A.imdb : A.tmdb;
+  const bVal = bGroup === 0 ? B.imdb : B.tmdb;
   return direction === 'asc' ? aVal - bVal : bVal - aVal;
 }
 

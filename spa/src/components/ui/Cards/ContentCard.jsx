@@ -13,7 +13,6 @@ import { useLiveRatedItem } from '../../../utils/liveRatings.js';
 
 export const ContentCard = React.forwardRef(function ContentCard({ item, status = null, onRemove, itemId, onImageError, isUpcoming = false, ...props }, ref) {
   const navigate = useNavigate();
-  const [imgFailed, setImgFailed] = useState(false);
   const ratedItem = useLiveRatedItem(item, { enabled: !isUpcoming });
   const poster = item?.poster_path || item?.image || item?.coverImage;
   const isInvalidPoster = !poster ||
@@ -31,7 +30,7 @@ export const ContentCard = React.forwardRef(function ContentCard({ item, status 
     }
   }, [isInvalidPoster, onImageError]);
 
-  if (isInvalidPoster || imgFailed) return null;
+  if (isInvalidPoster) return null;
   const title = item.title || item.name || 'Unknown';
   const rawContentType = String(item.media_type || item.type || (item.first_air_date ? 'Series' : item.title ? 'Movie' : 'Series')).toLowerCase();
   const contentType = rawContentType === 'tv' || rawContentType === 'series'
@@ -56,10 +55,7 @@ export const ContentCard = React.forwardRef(function ContentCard({ item, status 
           className="cardImg fadeImg"
           loading="lazy"
           decoding="async"
-          onError={() => {
-            setImgFailed(true);
-            onImageError?.();
-          }}
+          onError={() => onImageError?.()}
         />
         {status?.watched ? (
           <span className="card-status-watched absolute right-2 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-full shadow-[0_8px_18px_rgba(0,0,0,0.28)]">

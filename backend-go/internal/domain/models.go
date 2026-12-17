@@ -28,6 +28,8 @@ type User struct {
 	Collections          []UserCollection `bson:"collections" json:"collections"`
 	FavoritePeople       []any            `bson:"favoritePeople" json:"favoritePeople"`
 	FavoritePeoplePublic bool             `bson:"favoritePeoplePublic,omitempty" json:"favoritePeoplePublic,omitempty"`
+	FavoriteLists        []any            `bson:"favoriteLists,omitempty" json:"favoriteLists,omitempty"`
+	FavoriteListsPublic  bool             `bson:"favoriteListsPublic,omitempty" json:"favoriteListsPublic,omitempty"`
 	Followers            []string         `bson:"followers" json:"followers"`
 	Following            []string         `bson:"following" json:"following"`
 	WatchProgress        []map[string]any `bson:"watchProgress,omitempty" json:"watchProgress,omitempty"`

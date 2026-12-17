@@ -35,6 +35,9 @@ type CollectionRepository interface {
 	AddFavoritePerson(ctx context.Context, userID string, person any) error
 	RemoveFavoritePerson(ctx context.Context, userID string, personID int) error
 	SetFavoritePrivacy(ctx context.Context, userID string, isPublic bool) error
+	AddFavoriteList(ctx context.Context, userID string, list any) error
+	RemoveFavoriteList(ctx context.Context, userID, key string) error
+	SetFavoriteListsPrivacy(ctx context.Context, userID string, isPublic bool) error
 	GetPublishedCollections(ctx context.Context) ([]map[string]any, error)
 }
 
@@ -405,6 +408,48 @@ func (r *mongoCollectionRepo) SetFavoritePrivacy(ctx context.Context, userID str
 		"$set": bson.M{
 			"favoritePeoplePublic": isPublic,
 			"updatedAt":            time.Now(),
+		},
+	})
+	return err
+}
+
+func (r *mongoCollectionRepo) userFilter(userID string) bson.M {
+	if objID, ok := parseObjectIDOrUsername(userID); ok {
+		return bson.M{"_id": objID}
+	}
+	return bson.M{"username": userID}
+}
+
+func (r *mongoCollectionRepo) AddFavoriteList(ctx context.Context, userID string, list any) error {
+	coll := r.db.Collection(mongodb.CollectionUsers)
+	filter := r.userFilter(userID)
+	if item, ok := list.(map[string]any); ok {
+		if key, _ := item["key"].(string); key != "" {
+			_, _ = coll.UpdateOne(ctx, filter, bson.M{"$pull": bson.M{"favoriteLists": bson.M{"key": key}}})
+		}
+	}
+	_, err := coll.UpdateOne(ctx, filter, bson.M{
+		"$addToSet": bson.M{"favoriteLists": list},
+		"$set":      bson.M{"updatedAt": time.Now()},
+	})
+	return err
+}
+
+func (r *mongoCollectionRepo) RemoveFavoriteList(ctx context.Context, userID, key string) error {
+	coll := r.db.Collection(mongodb.CollectionUsers)
+	_, err := coll.UpdateOne(ctx, r.userFilter(userID), bson.M{
+		"$pull": bson.M{"favoriteLists": bson.M{"key": key}},
+		"$set":  bson.M{"updatedAt": time.Now()},
+	})
+	return err
+}
+
+func (r *mongoCollectionRepo) SetFavoriteListsPrivacy(ctx context.Context, userID string, isPublic bool) error {
+	coll := r.db.Collection(mongodb.CollectionUsers)
+	_, err := coll.UpdateOne(ctx, r.userFilter(userID), bson.M{
+		"$set": bson.M{
+			"favoriteListsPublic": isPublic,
+			"updatedAt":           time.Now(),
 		},
 	})
 	return err

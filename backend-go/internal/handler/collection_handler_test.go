@@ -82,6 +82,18 @@ func (m *mockCollectionRepo) SetFavoritePrivacy(ctx context.Context, userID stri
 	return nil
 }
 
+func (m *mockCollectionRepo) AddFavoriteList(ctx context.Context, userID string, list any) error {
+	return nil
+}
+
+func (m *mockCollectionRepo) RemoveFavoriteList(ctx context.Context, userID, key string) error {
+	return nil
+}
+
+func (m *mockCollectionRepo) SetFavoriteListsPrivacy(ctx context.Context, userID string, isPublic bool) error {
+	return nil
+}
+
 func (m *mockCollectionRepo) GetPublishedCollections(ctx context.Context) ([]map[string]any, error) {
 	return []map[string]any{
 		{"username": "testuser", "collection": map[string]any{"name": "Best Sci-Fi"}},

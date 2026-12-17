@@ -55,6 +55,23 @@ export function collectionDetailPath(entry) {
   return `/user/${encodeURIComponent(entry.username)}/collection/${name}`;
 }
 
+/** Stable id for saving a list, across TMDB, Letterboxd, and Soulstash users. */
+export function favoriteListKey(entry) {
+  if (!entry) return '';
+  if (isLetterboxdSource(entry)) {
+    const owner = entry.owner || entry.collection?.owner || '';
+    const slug = entry.listSlug || entry.collection?.listSlug || '';
+    return owner && slug ? `lb:${owner}:${slug}` : '';
+  }
+  if (isTmdbSource(entry)) {
+    const id = entry.tmdbId || entry.collection?.tmdbId || entry.id || '';
+    return id ? `tmdb:${id}` : '';
+  }
+  const username = entry.username || '';
+  const name = entry.name || entry.collection?.name || '';
+  return username && name ? `user:${username}:${name}` : '';
+}
+
 /** Profile link target, or null when the publisher has no profile (TMDB / Letterboxd). */
 export function publisherProfilePath(entry) {
   if (isTmdbSource(entry) || isLetterboxdSource(entry)) return null;

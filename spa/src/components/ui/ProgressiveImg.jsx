@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { imageUrl } from '../../utils/formatters.js';
 
 /**
@@ -26,6 +26,34 @@ export function ProgressiveImg({
 
   const [src, setSrc] = useState(shouldProgressive ? lqSrc : hqSrc);
   const [hqLoaded, setHqLoaded] = useState(!shouldProgressive);
+  const imgRef = useRef(null);
+  const retriesRef = useRef(0);
+
+  useEffect(() => {
+    retriesRef.current = 0;
+  }, [hqSrc]);
+
+  useEffect(() => {
+    const node = imgRef.current;
+    if (!node || !hqSrc) return undefined;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      node.loading = 'eager';
+      if ('fetchPriority' in node) node.fetchPriority = 'high';
+      window.setTimeout(() => {
+        if (!node.isConnected || (node.complete && node.naturalWidth > 0)) return;
+        if (retriesRef.current >= 2) return;
+        retriesRef.current += 1;
+        const retrySrc = retriesRef.current === 1
+          ? hqSrc
+          : hqSrc.replace(/\/t\/p\/w\d+\//, '/t/p/original/');
+        setSrc(retrySrc);
+        setHqLoaded(true);
+      }, 900);
+    }, { rootMargin: '240px' });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hqSrc]);
 
   useEffect(() => {
     if (!hqSrc) {
@@ -66,15 +94,22 @@ export function ProgressiveImg({
 
   return (
     <img
+      ref={imgRef}
       src={src || fallback}
       alt={alt}
       loading={loading}
       decoding={decoding}
       className={`${className} transition-[filter] duration-300 ${hqLoaded ? '' : 'blur-[1.5px]'}`}
       onError={(e) => {
-        if (src !== hqSrc && hqSrc) {
-          setSrc(hqSrc);
-          return;
+        if (retriesRef.current < 2 && hqSrc) {
+          retriesRef.current += 1;
+          const next = retriesRef.current === 1
+            ? hqSrc
+            : hqSrc.replace(/\/t\/p\/w\d+\//, '/t/p/original/');
+          if (!e.currentTarget.src.includes(next)) {
+            setSrc(next);
+            return;
+          }
         }
         if (fallback && e.currentTarget.src !== fallback) {
           e.currentTarget.src = fallback;

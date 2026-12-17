@@ -116,13 +116,8 @@ export function DetailHero({
   const landscapePath = content?.backdrop_path || backdrops?.[0]?.file_path;
   const posterPath = content?.poster_path || posters?.[0]?.file_path;
 
-  // Desktop keeps the landscape still. Phones use the vertical poster.
-  // The settings switch turns both off and leaves a black background.
-  const bgPath = plainBackground
-    ? ''
-    : isDesktop
-      ? (landscapePath || posterPath)
-      : (posterPath || landscapePath);
+  // The settings switch only turns off the page-wide tint. The backdrop itself keeps rotating.
+  const bgPath = plainBackground ? '' : (isDesktop ? (landscapePath || posterPath) : (posterPath || landscapePath));
 
   const backgroundUrl = bgPath ? imageUrl(bgPath, isDesktop ? 'w1280' : 'w780') : '';
   const sampleUrl = bgPath ? `${imageUrl(bgPath, 'w92')}?tint=1` : '';
@@ -182,19 +177,10 @@ export function DetailHero({
     : FALLBACK_AVATAR;
 
   return (
-    <section className="relative w-full max-w-full overflow-hidden bg-transparent sm:rounded-[28px] sm:border sm:border-white/10">
+    <section className="detail-hero-bleed relative w-full overflow-hidden bg-transparent sm:max-w-full sm:rounded-[28px] sm:border sm:border-white/10">
       {/* ── Backdrop image + play button. Inline playback fills this card. ── */}
       <div id="detail-hero-player-host" className="detail-hero-backdrop detail-backdrop-artwork relative aspect-[1.6/1] sm:aspect-[2.1/1] lg:aspect-[2.68/1] w-full overflow-hidden bg-black">
-        {plainBackground ? null : !isDesktop && posterPath ? (
-          <img
-            src={imageUrl(posterPath, 'w780')}
-            alt={title}
-            fetchPriority="high"
-            decoding="sync"
-            className="absolute inset-0 h-full w-full object-cover object-top"
-            onError={(e) => { e.currentTarget.src = FALLBACK_AVATAR; }}
-          />
-        ) : hasBackdrops ? (
+        {hasBackdrops ? (
           backdrops.map((backdrop, index) => {
             const isCurrent = index === currentBackdropIndex;
             return (

@@ -89,6 +89,34 @@ export function UserProfilePage() {
     }
   });
 
+  const favoriteListsPrivacyMutation = useMutation({
+    mutationFn: (isPublic) => apiFetch('/api/user/favorite-lists/privacy', {
+      method: 'POST',
+      body: JSON.stringify({ isPublic })
+    }),
+    onSuccess: (_response, isPublic) => {
+      queryClient.setQueryData(['profile', username, isAdminView, auth.isLoggedIn ? auth.username : null], (current) => current ? {
+        ...current,
+        user: { ...current.user, favoriteListsPublic: isPublic === true }
+      } : current);
+      toast(isPublic ? 'Favorite lists are now public' : 'Favorite lists are now private', 'success');
+    },
+    onError: (err) => toast(err.message, 'error')
+  });
+
+  const removeFavoriteListMutation = useMutation({
+    mutationFn: (key) => apiFetch('/api/user/favorite-lists/remove', {
+      method: 'POST',
+      body: JSON.stringify({ key })
+    }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['profile'] });
+      queryClient.invalidateQueries({ queryKey: ['favorite-lists'] });
+      toast('Removed from favorite lists');
+    },
+    onError: (err) => toast(err.message, 'error')
+  });
+
   const favoritePrivacyMutation = useMutation({
     mutationFn: (isPublic) => apiFetch('/api/user/favorites/privacy', {
       method: 'POST',
@@ -157,6 +185,7 @@ export function UserProfilePage() {
   const isFollowing = Boolean(profilePayload.isFollowing);
   const isFollowedBy = Boolean(profilePayload.isFollowedBy);
   const favoritePeople = Array.isArray(user.favoritePeople) ? user.favoritePeople : [];
+  const favoriteLists = Array.isArray(user.favoriteLists) ? user.favoriteLists : [];
 
   const rawCollections = isOwner && Array.isArray(liveUserCollections) && liveUserCollections.length
     ? liveUserCollections
@@ -170,6 +199,7 @@ export function UserProfilePage() {
   const watchlist = collections.find((collection) => collection.name === 'Watchlist');
   const customCollections = collections.filter((collection) => !['Watched', 'Watchlist'].includes(collection.name));
   const showFavorites = isOwner || favoritePeople.length;
+  const showFavoriteLists = isOwner || (user.favoriteListsPublic === true && favoriteLists.length > 0);
 
   return (
     <div className="space-y-7">
@@ -409,6 +439,51 @@ export function UserProfilePage() {
             </div>
           ) : (
             <p className="text-sm text-[#9f9f9f]">No favorite people added yet.</p>
+          )}
+        </section>
+      ) : null}
+
+      {showFavoriteLists ? (
+        <section className="rounded-[28px] bg-[rgba(255,255,255,0.02)] p-5 md:p-6">
+          <div className="mb-5 flex items-center justify-between gap-4">
+            <SectionHeader title="Favorite Lists" />
+            {isOwner ? (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={user.favoriteListsPublic === true}
+                disabled={favoriteListsPrivacyMutation.isPending}
+                onClick={() => favoriteListsPrivacyMutation.mutate(user.favoriteListsPublic !== true)}
+                className={`inline-flex items-center gap-2 rounded-full border px-3 py-2 text-xs font-medium transition-colors disabled:opacity-60 ${user.favoriteListsPublic === true ? 'border-[#64FFDA]/40 bg-[#64FFDA]/10 text-[#b9fff1]' : 'border-white/10 bg-white/[0.06] text-[#b7b7b7]'}`}
+              >
+                <span className={`h-2.5 w-2.5 rounded-full ${user.favoriteListsPublic === true ? 'bg-[#64FFDA]' : 'bg-[#777]'}`}></span>
+                {user.favoriteListsPublic === true ? 'Public' : 'Private'}
+              </button>
+            ) : null}
+          </div>
+          {favoriteLists.length ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {favoriteLists.map((list) => (
+                <div key={list.key} className="flex items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.03] p-2">
+                  <button type="button" className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => list.path && navigate(list.path)}>
+                    <div className="h-16 w-12 shrink-0 overflow-hidden rounded-lg bg-white/5">
+                      {list.poster ? <img src={imageUrl(list.poster, 'w185')} alt="" className="h-full w-full object-cover" /> : null}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-white">{list.name}</div>
+                      <div className="text-xs text-white/45">{list.source === 'tmdb' ? 'TMDB' : list.source === 'letterboxd' ? 'Letterboxd' : (list.username || 'List')}</div>
+                    </div>
+                  </button>
+                  {isOwner ? (
+                    <button type="button" aria-label="Remove favorite list" className="inline-flex h-8 w-8 items-center justify-center rounded-full text-white/70 hover:text-white" onClick={() => removeFavoriteListMutation.mutate(list.key)}>
+                      <i className="fas fa-times text-xs" />
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm text-[#9f9f9f]">No favorite lists yet.</p>
           )}
         </section>
       ) : null}
