@@ -121,7 +121,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const [menuBtnVisible, setMenuBtnVisible] = useState(true);
   const [menuWakeTick, setMenuWakeTick] = useState(0);
   const [showMenuHint, setShowMenuHint] = useState(true);
-  const [isUnifiedFs, setIsUnifiedFs] = useState(false);
+  const [isUnifiedFs, setIsUnifiedFs] = useState(() => (
+    typeof document !== 'undefined' && Boolean(document.fullscreenElement || document.webkitFullscreenElement)
+  ));
   const [playerDisplayMode, setPlayerDisplayMode] = useState(3);
   const [isStreamLoading, setIsStreamLoading] = useState(true);
   const [isDirectVideoPlaying, setIsDirectVideoPlaying] = useState(false);
@@ -599,6 +601,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         exitPlayerFullscreen({ fromSystem: true });
       }
     };
+    onFsChange();
     document.addEventListener('fullscreenchange', onFsChange);
     document.addEventListener('webkitfullscreenchange', onFsChange);
     return () => {
@@ -2525,7 +2528,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           {/* Bottom Bar */}
           <div className="pointer-events-none bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 pb-5 pt-12 sm:px-6">
             <div className="pointer-events-auto flex items-center gap-2">
-              <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain">
+              <div
+                className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain hide-scrollbar"
+                onWheel={(e) => {
+                  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                    e.currentTarget.scrollLeft += e.deltaY;
+                  }
+                }}
+              >
                 {quickSources.map((source) => {
                   const isActive = Boolean(activeUrl && source.url && activeUrl === source.url);
                   return (
