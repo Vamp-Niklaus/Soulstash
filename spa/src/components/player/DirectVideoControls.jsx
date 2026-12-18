@@ -105,7 +105,7 @@ function bufferedEndAt(el) {
   return 0;
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, lockObjectFit = false }) {
+export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false }) {
   const [snap, setSnap] = useState({ paused: true, time: 0, duration: 0, buffered: 0, seeking: false, waiting: false, volume: 1, muted: false, rate: 1, loop: false });
   const [scrub, setScrub] = useState(null);
   const [hoverSeek, setHoverSeek] = useState(null);
@@ -130,9 +130,15 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   const autoNextRef = useRef(autoNext);
   const onNextRef = useRef(onNextEpisode);
   const onHideChromeRef = useRef(onHideChrome);
+  const onShownChangeRef = useRef(onShownChange);
   autoNextRef.current = autoNext;
   onNextRef.current = onNextEpisode;
   onHideChromeRef.current = onHideChrome;
+  onShownChangeRef.current = onShownChange;
+
+  useEffect(() => {
+    onShownChangeRef.current?.(shown);
+  }, [shown]);
 
   const wake = () => {
     setVisible(true);

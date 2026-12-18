@@ -118,6 +118,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [nativeChrome, setNativeChrome] = useState(false);
+  const [directControlsShown, setDirectControlsShown] = useState(false);
+  const [embedChromeVisible, setEmbedChromeVisible] = useState(false);
+  const embedChromeTimerRef = useRef(0);
   const [menuBtnVisible, setMenuBtnVisible] = useState(true);
   const [menuWakeTick, setMenuWakeTick] = useState(0);
   const [showMenuHint, setShowMenuHint] = useState(true);
@@ -224,8 +227,26 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const hideMenuBtnRef = useRef(false);
   menuOpenRef.current = menuOpen;
   nativeChromeRef.current = nativeChrome;
+  const showEmbedChrome = useCallback((ms = 3000) => {
+    setEmbedChromeVisible(true);
+    window.clearTimeout(embedChromeTimerRef.current);
+    embedChromeTimerRef.current = window.setTimeout(() => {
+      setEmbedChromeVisible(false);
+    }, ms);
+  }, []);
+
+  useEffect(() => () => {
+    window.clearTimeout(embedChromeTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    setEmbedChromeVisible(false);
+    setDirectControlsShown(false);
+    window.clearTimeout(embedChromeTimerRef.current);
+  }, [activeUrl, iframeReloadKey]);
+
   const gestures = usePlayerGestures({
-    enabled: presentation === 'fullscreen' && !isTv && !menuOpen,
+    enabled: presentation === 'fullscreen' && !isTv && !menuOpen && !nativeChrome && !directControlsShown && !embedChromeVisible,
     videoRef: directVideoRef,
     boxRef: mediaAreaRef,
     passClickRef,
@@ -250,6 +271,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       }
       wakeMenuBtn();
       if (directPlaybackRef.current) setNativeChrome(true);
+      else showEmbedChrome(3000);
     }
   });
   const gestureOn = presentation === 'fullscreen' && !isTv;
@@ -2302,6 +2324,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 controlChrome={Capacitor.isNativePlatform() && gestureOn}
                 chromeOpen={nativeChrome}
                 onHideChrome={() => setNativeChrome(false)}
+                onShownChange={setDirectControlsShown}
                 lockObjectFit={gestures.fitMode !== 'normal'}
               />
             </div>
@@ -2403,7 +2426,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               <div
                 data-gesture-surface="true"
                 className="absolute inset-0 z-10"
-                style={{ touchAction: 'none', pointerEvents: 'auto' }}
+                style={{ touchAction: 'none', pointerEvents: embedChromeVisible || menuOpen ? 'none' : 'auto' }}
                 {...gestures.bind}
               />
             )}

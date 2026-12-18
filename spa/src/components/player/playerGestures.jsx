@@ -203,6 +203,13 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
   };
 
   useEffect(() => {
+    if (!enabled) {
+      pinch.current = null;
+      swipeChanged.current = false;
+    }
+  }, [enabled]);
+
+  useEffect(() => {
     setFitMode('normal');
     setFitScale({ fit: 1, x: 1, y: 1, measured: false });
     clearTouches();
@@ -433,7 +440,7 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
           const surface = event.currentTarget;
           const x = event.clientX;
           const y = event.clientY;
-          const restore = () => { surface.style.pointerEvents = 'auto'; };
+          const restore = () => { surface.style.pointerEvents = ''; };
           window.setTimeout(() => {
             surface.style.pointerEvents = 'none';
             if (!native) {
