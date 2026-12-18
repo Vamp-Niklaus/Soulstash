@@ -778,8 +778,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       } else if (!fullscreenElement && playerDisplayModeRef.current === 3) {
         setSourcesExpanded(false);
         updatePlayerDisplayMode(2);
-        console.info('[Soulstash Player Focus] fullscreen exited; returning to mode 2 and focusing Size');
-        focusSizeControl();
+        if (isTv) {
+          console.info('[Soulstash Player Focus] fullscreen exited; returning to mode 2 and focusing Size');
+          focusSizeControl();
+        }
       }
     };
     document.addEventListener('fullscreenchange', handleFs);
@@ -2281,10 +2283,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 isTv={isTv}
                 title={request?.seriesTitle || request?.title || ''}
                 onToggleFullscreen={inlineOpen ? enterPlayerFullscreen : (inlineCapableRef.current ? exitPlayerFullscreen : toggleUnifiedFs)}
-                fullscreenActive={!inlineOpen}
+                fullscreenActive={inlineCapableRef.current ? !inlineOpen : isUnifiedFs}
                 onNextEpisode={canShowNextEpisode ? handleNextEpisodeClick : undefined}
-                gestureBind={gestureOn ? gestures.bind : null}
-                controlChrome={gestureOn}
+                gestureBind={Capacitor.isNativePlatform() && gestureOn ? gestures.bind : null}
+                controlChrome={Capacitor.isNativePlatform() && gestureOn}
                 chromeOpen={nativeChrome}
                 lockObjectFit={gestures.fitMode !== 'normal'}
               />
@@ -2374,13 +2376,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               }}
               className={`h-full w-full border-0 bg-black ${activeSource?.id?.includes('cinesu') ? 'cine-crop-iframe' : ''}`}
               style={{ backgroundColor: 'black' }}
-              // Omit fullscreen from iframe allow so the source's own fullscreen button cannot hijack Top Layer and hide our Menu.
-              allow="autoplay *; encrypted-media *; picture-in-picture *; display-capture *"
+              // Omit fullscreen on Android APK so the source's own fullscreen button cannot hijack Top Layer and hide our Menu; allow true fullscreen on web.
+              allow={Capacitor.isNativePlatform()
+                ? 'autoplay *; encrypted-media *; picture-in-picture *; display-capture *'
+                : 'autoplay *; fullscreen *; encrypted-media *; picture-in-picture *; display-capture *'}
+              allowFullScreen={!Capacitor.isNativePlatform()}
               referrerPolicy={activeUrl.includes('youtube.com') || activeUrl.includes('youtube-nocookie.com') || activeUrl.includes('kartoons') ? 'strict-origin-when-cross-origin' : 'no-referrer'}
               title="Soulstash Player"
             />
             </div>
-            {gestureOn && (
+            {gestureOn && Capacitor.isNativePlatform() && (
               <div
                 data-gesture-surface="true"
                 className="absolute inset-0 z-10"
@@ -2391,6 +2396,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           </div>
         )}
       </div>
+
+      {!Capacitor.isNativePlatform() && !isTv && !menuOpen && !menuBtnVisible && (
+        <div
+          aria-hidden="true"
+          className="absolute left-0 top-0 z-20 h-20 w-40 bg-transparent"
+          onMouseEnter={wakeMenuBtn}
+          onMouseMove={wakeMenuBtn}
+          onTouchStart={wakeMenuBtn}
+        />
+      )}
 
       {isTv && !menuOpen && !menuBtnVisible && (
         <div
@@ -2498,7 +2513,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             </div>
           </div>
 
-          <div className="min-h-16 flex-1" />
+          <div
+            className="min-h-16 flex-1 pointer-events-auto"
+            onClick={() => {
+              hideMenuBtnRef.current = true;
+              setSourcesExpanded(false);
+              setMenuOpen(false);
+            }}
+          />
 
           {/* Bottom Bar */}
           <div className="pointer-events-none bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 pb-5 pt-12 sm:px-6">
@@ -2553,11 +2575,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                     else if (inlineOpen) enterPlayerFullscreen();
                     else exitPlayerFullscreen();
                   }}
-                  aria-label={inlineOpen ? 'Full screen' : 'Exit full screen'}
-                  title={inlineOpen ? 'Full screen' : 'Exit full screen'}
+                  aria-label={(!inlineCapableRef.current ? isUnifiedFs : !inlineOpen) ? 'Exit full screen' : 'Full screen'}
+                  title={(!inlineCapableRef.current ? isUnifiedFs : !inlineOpen) ? 'Exit full screen' : 'Full screen'}
                   className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
                 >
-                  <i className={`fas ${inlineOpen ? 'fa-expand' : 'fa-compress'} text-sm`} />
+                  <i className={`fas ${(!inlineCapableRef.current ? isUnifiedFs : !inlineOpen) ? 'fa-compress' : 'fa-expand'} text-sm`} />
                 </button>
               )}
             </div>
