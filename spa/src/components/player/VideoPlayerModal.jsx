@@ -82,6 +82,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const auth = useAuthSession();
   const [devMode] = useDeveloperMode();
   const devCaptureActive = isNativeApk() && auth.isLoggedIn && auth.user?.admin === true && devMode;
+  const [devDumpStatus, setDevDumpStatus] = useState(null);
+  const devDumpStatusTimerRef = useRef(0);
   const devPostMessagesRef = useRef([]);
   const devUiEventsRef = useRef([]);
   const devFlushingRef = useRef(false);
@@ -1675,17 +1677,28 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     list.push({ ts: Date.now(), type, detail: detail ? safeSerializeDevValue(detail, 400) : undefined });
   }, [devCaptureActive]);
 
+  const showDevDumpStatus = useCallback((text, tone = 'info', ms = 4000) => {
+    setDevDumpStatus({ text, tone });
+    window.clearTimeout(devDumpStatusTimerRef.current);
+    devDumpStatusTimerRef.current = window.setTimeout(() => setDevDumpStatus(null), ms);
+  }, []);
+
+  useEffect(() => () => {
+    window.clearTimeout(devDumpStatusTimerRef.current);
+  }, []);
+
   const flushDeveloperLog = useCallback(async (reason = 'manual', overrideSource = null, overrideUrl = '') => {
     if (!devCaptureActive || devFlushingRef.current) return false;
     const src = overrideSource || activeSource;
     const url = overrideUrl || activeUrl || '';
     devFlushingRef.current = true;
+    if (reason === 'manual') showDevDumpStatus('Sending...', 'info', 10000);
     try {
       const { networkEvents, consoleEvents } = await drainNativeSnifferLogs();
       const postMessages = devPostMessagesRef.current.splice(0, devPostMessagesRef.current.length);
       const uiEvents = devUiEventsRef.current.splice(0, devUiEventsRef.current.length);
       if (!networkEvents.length && !consoleEvents.length && !postMessages.length && !uiEvents.length) {
-        if (reason === 'manual') toast('No developer logs captured yet', 'info');
+        if (reason === 'manual') showDevDumpStatus('No logs yet', 'info', 3000);
         return false;
       }
       await uploadDeveloperLog({
@@ -1706,15 +1719,20 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         postMessages,
         uiEvents
       });
-      if (reason === 'manual') toast(`Sent ${networkEvents.length} net / ${postMessages.length} msg logs`);
+      if (reason === 'manual') {
+        showDevDumpStatus(`Sent ${networkEvents.length}n/${postMessages.length}m`, 'ok', 4000);
+      }
       return true;
     } catch (err) {
-      if (reason === 'manual') toast(`Log upload failed: ${err?.message || 'error'}`, 'error');
+      if (reason === 'manual') {
+        const msg = String(err?.status || '') + (err?.message ? ` ${err.message}` : '');
+        showDevDumpStatus(`Err: ${msg.trim().slice(0, 48) || 'failed'}`, 'err', 6000);
+      }
       return false;
     } finally {
       devFlushingRef.current = false;
     }
-  }, [devCaptureActive, activeSource, activeUrl, request]);
+  }, [devCaptureActive, activeSource, activeUrl, request, showDevDumpStatus]);
 
   const flushDevLogRef = useRef(flushDeveloperLog);
   flushDevLogRef.current = flushDeveloperLog;
@@ -2565,10 +2583,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             data-player-action="true"
             onClick={() => flushDeveloperLog('manual')}
             aria-label="Send developer log dump"
-            className="flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-black/80 px-3 py-1.5 text-[11px] font-semibold text-amber-200 shadow-lg backdrop-blur-sm hover:bg-amber-500/20"
+            className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm ${
+              devDumpStatus?.tone === 'err'
+                ? 'border-red-400/70 bg-red-950/90 text-red-200'
+                : devDumpStatus?.tone === 'ok'
+                  ? 'border-emerald-400/70 bg-emerald-950/90 text-emerald-200'
+                  : 'border-amber-400/50 bg-black/80 text-amber-200 hover:bg-amber-500/20'
+            }`}
           >
-            <i className="fas fa-bug text-[10px]" />
-            <span>Send Dump</span>
+            <i className={`fas ${devDumpStatus?.tone === 'ok' ? 'fa-check' : devDumpStatus?.tone === 'err' ? 'fa-exclamation-triangle' : 'fa-bug'} text-[10px]`} />
+            <span className="max-w-44 truncate">{devDumpStatus?.text || 'Send Dump'}</span>
           </button>
         </div>
       )}

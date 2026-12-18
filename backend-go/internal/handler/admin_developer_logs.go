@@ -77,8 +77,8 @@ func (h *AdminHandler) PostDeveloperLog(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var body developerLogPayload
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid developer log payload")
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 5<<20)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid developer log payload: "+err.Error())
 		return
 	}
 
