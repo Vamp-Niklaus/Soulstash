@@ -1,0 +1,83 @@
+import { useEffect, useState } from 'react';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { apiFetch } from '../api/client.js';
+
+const KEY = 'ss_dev_mode';
+const EVENT = 'ss-dev-mode';
+
+export const DevSniffer = registerPlugin('DevSniffer');
+
+export function isNativeApk() {
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  } catch {
+    return false;
+  }
+}
+
+export function isDeveloperModeEnabled() {
+  if (!isNativeApk()) return false;
+  try {
+    return localStorage.getItem(KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setDeveloperModeEnabled(on) {
+  if (!isNativeApk()) return;
+  const next = Boolean(on);
+  try {
+    localStorage.setItem(KEY, next ? '1' : '0');
+  } catch { /* ignore */ }
+  DevSniffer.setEnabled?.({ enabled: next }).catch(() => {});
+  window.dispatchEvent(new Event(EVENT));
+}
+
+export function useDeveloperMode() {
+  const [on, setOn] = useState(isDeveloperModeEnabled);
+  useEffect(() => {
+    const sync = () => setOn(isDeveloperModeEnabled());
+    window.addEventListener(EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+  return [on, setDeveloperModeEnabled];
+}
+
+export function safeSerializeDevValue(value, maxLen = 1200) {
+  try {
+    const raw = typeof value === 'string' ? value : JSON.stringify(value);
+    if (!raw) return '';
+    return raw.length > maxLen ? `${raw.slice(0, maxLen)}...` : raw;
+  } catch {
+    return String(value ?? '').slice(0, maxLen);
+  }
+}
+
+export async function drainNativeSnifferLogs() {
+  if (!isNativeApk()) return { networkEvents: [], consoleEvents: [] };
+  try {
+    const res = await DevSniffer.getLogs?.({ drain: true });
+    const events = Array.isArray(res?.events) ? res.events : [];
+    const networkEvents = [];
+    const consoleEvents = [];
+    for (const ev of events) {
+      if (ev?.kind === 'console') consoleEvents.push(ev);
+      else if (ev?.kind === 'network') networkEvents.push(ev);
+    }
+    return { networkEvents, consoleEvents };
+  } catch {
+    return { networkEvents: [], consoleEvents: [] };
+  }
+}
+
+export async function uploadDeveloperLog(payload) {
+  return apiFetch('/api/admin/developer-logs', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}

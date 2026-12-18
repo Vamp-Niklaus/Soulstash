@@ -440,7 +440,7 @@ export function usePlayerGestures({ enabled, videoRef, boxRef, passClickRef, res
           const surface = event.currentTarget;
           const x = event.clientX;
           const y = event.clientY;
-          const restore = () => { surface.style.pointerEvents = ''; };
+          const restore = () => { surface.style.pointerEvents = 'auto'; };
           window.setTimeout(() => {
             surface.style.pointerEvents = 'none';
             if (!native) {

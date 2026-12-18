@@ -10,6 +10,7 @@ import { toast } from '../../../utils/toast.js';
 import { usePlainBackground } from '../../../hooks/usePlainBackground.js';
 import { useThemeColor } from '../../../hooks/useThemeColor.js';
 import { useAuthSession } from '../../../hooks/useAuthSession.js';
+import { useDeveloperMode, isNativeApk } from '../../../utils/devMode.js';
 import { clearAuthSession } from '../../../api/client.js';
 
 import { ApkUpdater } from './UpdateNotificationModal.jsx';
@@ -53,6 +54,8 @@ export function SettingsModal({
   const auth = useAuthSession();
   const [plainBackground, setPlainBackground] = usePlainBackground();
   const [theme, setTheme] = useThemeColor();
+  const [devMode, setDevMode] = useDeveloperMode();
+  const canShowDevMode = isNativeApk() && auth.isLoggedIn && auth.user?.admin === true;
   const bundledVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'v4.2.20';
   const [apkDownloadInfo, setApkDownloadInfo] = useState(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -464,6 +467,28 @@ export function SettingsModal({
               </button>
             ) : null}
           </div>
+
+          {canShowDevMode ? (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/20 bg-amber-500/[0.06] px-3.5 py-2.5">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-amber-200">Developer Mode (APK)</div>
+                <div className="text-[10px] text-white/55">Captures stream URLs, subtitles, postMessage, and console logs to Admin Developer Logs.</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !devMode;
+                  setDevMode(next);
+                  toast(next ? 'Developer Mode enabled' : 'Developer Mode disabled');
+                }}
+                className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                  devMode ? 'bg-amber-400 text-black' : 'bg-white/10 text-white/70'
+                }`}
+              >
+                {devMode ? 'On' : 'Off'}
+              </button>
+            </div>
+          ) : null}
         </section>
 
         <div className="h-px bg-white/[0.07]" />

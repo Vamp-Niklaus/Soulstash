@@ -84,6 +84,12 @@ func (h *AdminHandler) RegisterRoutes(r chi.Router) {
 
 		admin.Get("/tmdb-collections/status", h.GetTMDBCollectionStatus)
 		admin.Post("/tmdb-collections/mark", h.MarkTMDBCollections)
+
+		// Developer Mode stream sniffer logs (admin + APK only)
+		admin.Post("/developer-logs", h.PostDeveloperLog)
+		admin.Get("/developer-logs", h.GetDeveloperLogs)
+		admin.Get("/developer-logs/{id}", h.GetDeveloperLogByID)
+		admin.Delete("/developer-logs/{id}", h.DeleteDeveloperLog)
 	})
 }
 
