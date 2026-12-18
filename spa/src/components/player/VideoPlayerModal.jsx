@@ -220,8 +220,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const passClickRef = useRef(false);
   const menuOpenRef = useRef(false);
   const directPlaybackRef = useRef(false);
+  const nativeChromeRef = useRef(false);
   const hideMenuBtnRef = useRef(false);
   menuOpenRef.current = menuOpen;
+  nativeChromeRef.current = nativeChrome;
   const gestures = usePlayerGestures({
     enabled: presentation === 'fullscreen' && !isTv && !menuOpen,
     videoRef: directVideoRef,
@@ -238,6 +240,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         hideMenuBtnRef.current = true;
         setSourcesExpanded(false);
         setMenuOpen(false);
+        return;
+      }
+      if (directPlaybackRef.current && nativeChromeRef.current) {
+        setNativeChrome(false);
+        hideMenuBtnRef.current = true;
+        setMenuBtnVisible(false);
         return;
       }
       wakeMenuBtn();
@@ -549,6 +557,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     } catch (_) {}
 
     setSourcesExpanded(false);
+    setNativeChrome(false);
     updatePlayerDisplayMode(1);
     setTvControlsVisible(true);
     if (tvHideTimerRef.current) clearTimeout(tvHideTimerRef.current);
@@ -825,6 +834,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       return '';
     });
     setSourcesExpanded(false);
+    setNativeChrome(false);
     updatePlayerDisplayMode(1);
     setHasManualSourceSelection(false);
     setSourceSignature('');
@@ -2291,6 +2301,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 gestureBind={Capacitor.isNativePlatform() && gestureOn ? gestures.bind : null}
                 controlChrome={Capacitor.isNativePlatform() && gestureOn}
                 chromeOpen={nativeChrome}
+                onHideChrome={() => setNativeChrome(false)}
                 lockObjectFit={gestures.fitMode !== 'normal'}
               />
             </div>

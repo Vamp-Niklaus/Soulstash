@@ -105,7 +105,7 @@ function bufferedEndAt(el) {
   return 0;
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, lockObjectFit = false }) {
+export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, lockObjectFit = false }) {
   const [snap, setSnap] = useState({ paused: true, time: 0, duration: 0, buffered: 0, seeking: false, waiting: false, volume: 1, muted: false, rate: 1, loop: false });
   const [scrub, setScrub] = useState(null);
   const [hoverSeek, setHoverSeek] = useState(null);
@@ -124,12 +124,15 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   // { side: 'back' | 'forward', total: seconds, id } while the double-tap seek badge is shown.
   const [seekFlash, setSeekFlash] = useState(null);
   const pointerTypeRef = useRef('mouse');
+  const wasVisibleOnDownRef = useRef(false);
   const tapRef = useRef({ at: 0, side: '', streak: false, total: 0, playTimer: 0, flashTimer: 0 });
   const overlayRef = useRef(null);
   const autoNextRef = useRef(autoNext);
   const onNextRef = useRef(onNextEpisode);
+  const onHideChromeRef = useRef(onHideChrome);
   autoNextRef.current = autoNext;
   onNextRef.current = onNextEpisode;
+  onHideChromeRef.current = onHideChrome;
 
   const wake = () => {
     setVisible(true);
@@ -275,16 +278,30 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   }, [controlChrome, chromeOpen]);
 
   useEffect(() => {
-    if (controlChrome) return undefined;
+    if (controlChrome) {
+      if (!chromeOpen || snap.paused || menu || draggingSeekRef.current) return undefined;
+      const t = window.setTimeout(() => {
+        if (!isTv && overlayRef.current?.contains(document.activeElement)) {
+          try { document.activeElement.blur(); } catch (_) {}
+        }
+        onHideChromeRef.current?.();
+      }, 2000);
+      return () => window.clearTimeout(t);
+    }
     if (snap.paused || menu) {
       setVisible(true);
       return undefined;
     }
+    if (draggingSeekRef.current) return undefined;
     const t = window.setTimeout(() => {
-      if (!overlayRef.current?.contains(document.activeElement)) setVisible(false);
+      if (isTv && overlayRef.current?.contains(document.activeElement)) return;
+      if (!isTv && overlayRef.current?.contains(document.activeElement)) {
+        try { document.activeElement.blur(); } catch (_) {}
+      }
+      setVisible(false);
     }, 2000);
     return () => window.clearTimeout(t);
-  }, [controlChrome, snap.paused, menu, wakeTick]);
+  }, [controlChrome, chromeOpen, snap.paused, menu, wakeTick, isTv]);
 
   const el = () => videoRef.current;
 
@@ -311,6 +328,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
 
   const draggingSeekRef = useRef(false);
   const handleSeekChange = (value) => {
+    setWakeTick((t) => t + 1);
     const n = Number(value) || 0;
     if (draggingSeekRef.current) {
       previewSeek(n);
@@ -325,6 +343,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   };
   const endSeekDrag = () => {
     draggingSeekRef.current = false;
+    setWakeTick((t) => t + 1);
     commitSeek();
   };
   const toggleMute = () => {
@@ -368,7 +387,10 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     if (controlChrome) return;
     if (e.target !== e.currentTarget) return;
     if (menu) { setMenu(null); return; }
-    if (pointerTypeRef.current !== 'touch') return;
+    if (pointerTypeRef.current !== 'touch') {
+      if (wasVisibleOnDownRef.current) setVisible(false);
+      return;
+    }
 
     const rect = e.currentTarget.getBoundingClientRect();
     const x = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
@@ -397,6 +419,11 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       return;
     }
     tap.streak = false;
+    if (wasVisibleOnDownRef.current) {
+      tap.playTimer = window.setTimeout(() => {
+        setVisible(false);
+      }, DOUBLE_TAP_MS);
+    }
   };
 
   const onOverlayKey = (e) => {
@@ -521,8 +548,10 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         if (gestureBind) gestureBind.onPointerMove(e);
         else wake();
       }}
+      onPointerDownCapture={() => setWakeTick((t) => t + 1)}
       onPointerDown={(e) => {
         pointerTypeRef.current = e.pointerType || 'mouse';
+        wasVisibleOnDownRef.current = visible;
         if (gestureBind) gestureBind.onPointerDown(e);
         else wake();
       }}
