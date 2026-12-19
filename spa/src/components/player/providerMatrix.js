@@ -309,7 +309,7 @@ export function friendlyServerLabel(urlOrHost) {
   if (s.includes('pwcloud')) return 'PWCloud';
   if (s.includes('goldenkite')) return 'GoldenKite';
   if (s.includes('warmsquare')) return 'WarmSquare';
-  if (s.includes('silverwave')) return 'SilverWave';
+  if (s.includes('silverwave') || s.includes('rozgarlelo') || s.includes('modiplay')) return 'SilverWave';
   if (s.includes('hakunaymatata')) return 'Atlas';
   if (s.includes('mortgagerefinance')) return 'Alpha';
   if (s.includes('img1.hscow')) return 'Beta';

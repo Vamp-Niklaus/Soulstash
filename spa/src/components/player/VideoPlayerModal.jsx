@@ -38,6 +38,7 @@ import { useStreamMatrix } from './useStreamMatrix.js';
 import { useBackgroundProber } from './useBackgroundProber.js';
 import { createProviderAdapter } from './providerFactory.js';
 import { UnifiedMatrixPanel } from './UnifiedMatrixPanel.jsx';
+import { getPrecisionSnapshot, recordServerOutcome } from './precisionMatrix.js';
 
 function computeInlineCapable() {
   return false;
@@ -1691,11 +1692,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const activeSource = displayedSources.find((source) => source.url === activeUrl) || defaultSource;
 
   const pushDevUiEvent = useCallback((type, detail = null) => {
-    if (!devCaptureActive) return;
+    if (!isBetaApk && !devCaptureActive) return;
     const list = devUiEventsRef.current;
     if (list.length >= 250) list.shift();
-    list.push({ ts: Date.now(), type, detail: detail ? safeSerializeDevValue(detail, 400) : undefined });
-  }, [devCaptureActive]);
+    list.push({ ts: Date.now(), type, detail: detail ? safeSerializeDevValue(detail, 600) : undefined });
+  }, [isBetaApk, devCaptureActive]);
 
   const showDevDumpStatus = useCallback((text, tone = 'info', ms = 4000) => {
     setDevDumpStatus({ text, tone });
@@ -1757,7 +1758,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             label: s.label,
             protocol: s.protocol,
             hasManifest: Boolean(s.manifestUrl)
-          }))
+          })),
+          precisionMatrix: getPrecisionSnapshot()
         },
         networkEvents,
         consoleEvents,
@@ -1961,6 +1963,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         : '';
       base.push({
         id,
+        providerId: pe.providerId,
         label: pe.serverLabel,
         meta: [pe.qualities?.[0] || pe.protocol?.toUpperCase(), langBadge].filter(Boolean).join(' · '),
         protocol: pe.protocol || 'hls',
@@ -1977,6 +1980,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     return (probedLanguages || []).map((lang) => ({
       code: lang.code,
       name: lang.name,
+      quality: lang.quality || '',
       sourceLabel: lang.bestEntry?.serverLabel || '',
       onSelect: () => {
         const target = lang.bestEntry;
@@ -1984,9 +1988,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         setPreferredAudioLang(String(lang.code || 'hi').toLowerCase());
         setActiveServerId(`probe-${target.providerId}-${target.serverId}`);
         setUnifiedError('');
-        setUnifiedOverrideUrl(target.proxiedUrl || target.manifestUrl);
+        setUnifiedOverrideUrl(lang.playUrl || target.proxiedUrl || target.manifestUrl);
         pushDevUiEvent('cross_source_lang_switch', {
           lang: lang.code,
+          quality: lang.quality || '',
           server: target.serverLabel,
           provider: target.providerId
         });
@@ -2052,10 +2057,17 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     if (unifiedOverrideRef.current) {
       const failedUrl = unifiedOverrideRef.current;
       failedUnifiedUrlsRef.current.add(failedUrl);
+      const curSrv = mergedUnifiedServers.find((s) => s.id === activeServerId) || providerAdapter.activeServer;
+      recordServerOutcome(
+        curSrv?.providerId || providerAdapter.providerId,
+        curSrv?.label || curSrv?.id || 'main',
+        false,
+        reason
+      );
       pushDevUiEvent('unified_error', {
         reason: String(reason || 'unknown'),
-        provider: providerAdapter.providerId,
-        server: providerAdapter.activeServer?.id || '',
+        provider: curSrv?.providerId || providerAdapter.providerId,
+        server: curSrv?.label || providerAdapter.activeServer?.id || '',
         url: failedUrl
       });
       // In Production Mode, automatically fall forward to the next verified working server
@@ -2659,6 +2671,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onPlaying={(e) => {
                   setIsStreamLoading(false);
                   setIsDirectVideoPlaying(true);
+                  if (unifiedOverrideRef.current) {
+                    const curSrv = mergedUnifiedServers.find((s) => s.id === activeServerId) || providerAdapter.activeServer;
+                    recordServerOutcome(
+                      curSrv?.providerId || providerAdapter.providerId,
+                      curSrv?.label || curSrv?.id || 'main',
+                      true
+                    );
+                  }
                   const log = playLogRef.current;
                   if (log && !log.logged) {
                     log.logged = true;

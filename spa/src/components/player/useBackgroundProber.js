@@ -1,17 +1,14 @@
-// Dual-Engine Background Stream Extractor & Language Prober (Beta.8).
+// Dual-Engine Background Stream Extractor & N-Dimensional Matrix Builder (Beta.9).
 //
-// Engine 1 (Direct API, ~0.3s, zero WebView):
-//   - VIDOUT: fetches orion / bigbang / hls / kisskh directly from raw.githubusercontent.com/Watchout2025/api
+// Model per (source, server):
+//   source | server | languages: [{ code, name, quality, url, proxiedUrl, protocol }] | qualities: []
 //
-// Engine 2 (Native Headless Top-Level WebView Extractor — Cloudstream / Aniyomi pattern):
-//   - Runs the ACTIVE provider FIRST (so VidBolt immediately discovers ALL 4 servers:
-//     Orion/Cymru, Atlas MP4, Comet, Quantum without manual clicking!), then crawls all
-//     remaining high-value sources (VidRift, Vidly, Filmu, VidNest, vidfast, Cineverse, etc.).
-//   - Because each provider loads as a TOP-LEVEL WebView document, Cloudflare passes naturally
-//     and Same-Origin Policy never blocks calling /api/resolve or /api/source!
-//
-// Every discovered HLS manifest is parsed via LocalStreamProxy to extract exact audio languages
-// (Hindi, English, Tamil, Telugu, ...) and resolutions (4K, 1080p, 720p, 480p), cached for 6h.
+// Key Beta.9 fixes from Home Alone screenshots & coredump:
+//   - NEVER creates fake servers named "English", "Hindi", "Portuguese (BR)", "Spanish (LatAm)", "Tamil"!
+//     Those are grouped as audio variants under their real server (e.g. VidBolt · Atlas).
+//   - Normalizes "हिन्दी" / "hin" / "hi" -> { code: 'hi', name: 'Hindi' }.
+//   - Ranks servers by Precision Matrix reliability score (localStorage ok/fail win-rate).
+//   - Emits full crawler endpoint logs (res.logs) straight into the local coredump file.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -26,6 +23,7 @@ import {
   buildNoRefProxyUrl,
   parseHlsMasterMetadata
 } from './useStreamMatrix.js';
+import { getServerReliability, isLanguageLabel, normalizeLanguage } from './precisionMatrix.js';
 
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const PROBE_START_DELAY_MS = 1000;
@@ -37,7 +35,7 @@ function cacheKeyForRequest(request) {
   const type = request.mediaType || (request.seasonNumber ? 'tv' : 'movie');
   const s = Number(request.seasonNumber || 0) || 0;
   const e = Number(request.episodeNumber || 0) || 0;
-  return `ss_extract_v2:${type}:${id}:${s}:${e}`;
+  return `ss_extract_v3:${type}:${id}:${s}:${e}`;
 }
 
 function readCache(key) {
@@ -57,7 +55,7 @@ function readCache(key) {
 function writeCache(key, entries) {
   if (!key) return;
   try {
-    localStorage.setItem(key, JSON.stringify({ ts: Date.now(), entries: entries.slice(0, 32) }));
+    localStorage.setItem(key, JSON.stringify({ ts: Date.now(), entries: entries.slice(0, 24) }));
   } catch { /* ignore quota */ }
 }
 
@@ -80,7 +78,6 @@ async function fetchManifestMeta(proxiedUrl) {
   }
 }
 
-/** Engine 1: VIDOUT direct GitHub API (zero Cloudflare, returns 4 servers in ~0.3s!) */
 async function extractVidoutDirect(request) {
   const tmdbId = request?.tmdbId;
   if (!tmdbId) return [];
@@ -130,6 +127,13 @@ function niceCapitalize(str) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+function qualityScore(q) {
+  const s = String(q || '').toUpperCase();
+  if (s.includes('4K') || s.includes('2160')) return 2160;
+  const m = s.match(/(\d{3,4})/);
+  return m ? Number(m[1]) : 0;
+}
+
 export function useBackgroundProber({ request, sources = [], activeUrl = '', enabled = true, onProbeEvent = null }) {
   const cKey = useMemo(() => cacheKeyForRequest(request), [request]);
   const [probedEntries, setProbedEntries] = useState(() => readCache(cKey));
@@ -138,7 +142,6 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
   const onProbeEventRef = useRef(onProbeEvent);
   onProbeEventRef.current = onProbeEvent;
 
-  // Reset per title/episode
   useEffect(() => {
     const cached = readCache(cKey);
     setProbedEntries(cached);
@@ -146,8 +149,6 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
     setProbeStatus({ active: false, currentLabel: '', done: 0, total: 0 });
   }, [cKey]);
 
-  // Build ordered queue: ACTIVE provider FIRST (to unlock all its internal servers!),
-  // then remaining unique high-value sources.
   const queueSignature = useMemo(() => {
     if (!enabled || !isNativeApk() || !activeUrl || !Array.isArray(sources) || !sources.length) return '';
     return `${cKey}|${activeUrl}|${sources.length}`;
@@ -165,11 +166,28 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
         for (const item of newItems) {
           const k = `${item.providerId}:${item.serverId}`;
           const prevItem = map.get(k);
-          if (!prevItem || (item.languages?.length || 0) >= (prevItem.languages?.length || 0)) {
+          if (!prevItem) {
             map.set(k, item);
+          } else {
+            // Merge language variants & qualities cleanly under the same (provider, server)
+            const langMap = new Map((prevItem.languages || []).map((l) => [`${l.code}:${l.quality || ''}`, l]));
+            for (const l of (item.languages || [])) {
+              langMap.set(`${l.code}:${l.quality || ''}`, l);
+            }
+            const qualSet = new Set([...(prevItem.qualities || []), ...(item.qualities || [])].filter(Boolean));
+            map.set(k, {
+              ...prevItem,
+              ...item,
+              languages: Array.from(langMap.values()),
+              qualities: Array.from(qualSet).sort((a, b) => qualityScore(b) - qualityScore(a))
+            });
           }
         }
-        const next = Array.from(map.values());
+        const next = Array.from(map.values()).sort((a, b) => {
+          const rDiff = getServerReliability(b.providerId, b.serverLabel) - getServerReliability(a.providerId, a.serverLabel);
+          if (Math.abs(rDiff) > 0.05) return rDiff;
+          return qualityScore(b.qualities?.[0]) - qualityScore(a.qualities?.[0]);
+        });
         writeCache(cKey, next);
         return next;
       });
@@ -179,7 +197,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
       await warmLocalProxyBaseUrl().catch(() => {});
       if (cancelled) return;
 
-      // 1) Engine 1: VIDOUT direct GitHub API (~0.3s, runs immediately in parallel!)
+      // Engine 1: VIDOUT direct GitHub API (~0.3s)
       if (!doneProvidersRef.current.has('vidout')) {
         doneProvidersRef.current.add('vidout');
         extractVidoutDirect(request).then(async (items) => {
@@ -187,13 +205,20 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
           onProbeEventRef.current?.({ type: 'extract_direct_hit', provider: 'vidout', count: items.length });
           const enriched = await Promise.all(items.map(async (it) => {
             const meta = await fetchManifestMeta(it.proxiedUrl);
-            return { ...it, ...meta, probedAt: Date.now() };
+            const langs = (meta.languages || []).map((l) => ({
+              ...normalizeLanguage(l.code, l.name),
+              quality: meta.qualities?.[0] || 'HLS',
+              url: it.manifestUrl,
+              proxiedUrl: it.proxiedUrl,
+              protocol: 'hls'
+            }));
+            return { ...it, ...meta, languages: langs, probedAt: Date.now() };
           }));
           mergeEntries(enriched);
         }).catch(() => {});
       }
 
-      // 2) Build native headless WebView extraction queue — ACTIVE provider FIRST!
+      // Engine 2: HeadlessExtractor (ACTIVE provider first, then remaining sources)
       const seen = new Set();
       const ordered = [];
       const activeCfg = resolveProviderConfig(activeUrl);
@@ -245,14 +270,17 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
             provider: cfg.id,
             count: streams.length,
             note: res?.note || '',
-            ms: res?.elapsedMs || 0
+            ms: res?.elapsedMs || 0,
+            logs: Array.isArray(res?.logs) ? res.logs.slice(0, 12) : []
           });
 
           if (streams.length) {
-            const mapped = await Promise.all(streams.map(async (st) => {
+            // Group streams by REAL server name (never by language name!)
+            const grouped = new Map();
+            for (const st of streams) {
               const rawUrl = String(st.url || '');
               const proto = st.protocol || (/\.mpd/i.test(rawUrl) ? 'dash' : /\.mp4/i.test(rawUrl) ? 'mp4' : 'hls');
-              if (proto === 'dash') return null; // skip DASH inside HLS player for now
+              if (proto === 'dash') continue;
               const isNoRef = Boolean(st.noReferer) || (proto === 'mp4' && /hakunaymatata/i.test(rawUrl));
               const headers = isNoRef ? {} : {
                 referer: st.referer || cfg.requiredHeaders?.referer || '',
@@ -261,33 +289,83 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
               const proxiedUrl = proto === 'mp4'
                 ? buildNoRefProxyUrl(rawUrl)
                 : buildNativeProxyUrl(rawUrl, headers);
+
               const matched = matchServerForUrl(cfg, rawUrl);
-              const srvLabel = st.serverLabel
-                ? niceCapitalize(st.serverLabel)
+              const candidateSrv = String(st.serverLabel || '').trim();
+              const rawLabel = (candidateSrv && !isLanguageLabel(candidateSrv))
+                ? niceCapitalize(candidateSrv)
                 : (matched?.label || friendlyServerLabel(rawUrl));
+              const srvLabel = /rozgarlelo|modiplay/i.test(rawLabel) ? 'SilverWave' : rawLabel;
               const srvId = `${cfg.id}-${srvLabel.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'main'}`;
-              const meta = proto === 'hls'
-                ? await fetchManifestMeta(proxiedUrl)
-                : {
-                    languages: st.language ? [{ code: String(st.language).toLowerCase(), name: niceCapitalize(st.language) }] : [],
-                    qualities: [st.quality || 'MP4'],
-                    hasSubtitles: false
-                  };
-              return {
-                sourceUrl: source.url,
-                sourceLabel: source.label || cfg.label,
-                providerId: cfg.id,
-                serverId: srvId,
-                serverLabel: srvLabel,
-                protocol: proto,
-                manifestUrl: rawUrl,
-                proxiedUrl,
-                headers,
-                ...meta,
-                probedAt: Date.now()
-              };
+
+              const langCandidate = st.language || (isLanguageLabel(candidateSrv) ? candidateSrv : '');
+              const normLang = langCandidate ? normalizeLanguage(langCandidate, langCandidate) : null;
+              const qualStr = st.quality ? String(st.quality).trim() : (proto === 'mp4' ? 'MP4' : '');
+
+              let entry = grouped.get(srvId);
+              if (!entry) {
+                entry = {
+                  sourceUrl: source.url,
+                  sourceLabel: source.label || cfg.label,
+                  providerId: cfg.id,
+                  serverId: srvId,
+                  serverLabel: srvLabel,
+                  protocol: proto,
+                  manifestUrl: rawUrl,
+                  proxiedUrl,
+                  headers,
+                  languages: [],
+                  qualities: [],
+                  hasSubtitles: false,
+                  probedAt: Date.now()
+                };
+                grouped.set(srvId, entry);
+              }
+              if (qualStr && !entry.qualities.includes(qualStr)) entry.qualities.push(qualStr);
+              if (normLang) {
+                const lKey = `${normLang.code}:${qualStr}`;
+                if (!entry.languages.some((x) => `${x.code}:${x.quality || ''}` === lKey)) {
+                  entry.languages.push({
+                    ...normLang,
+                    quality: qualStr || proto.toUpperCase(),
+                    url: rawUrl,
+                    proxiedUrl,
+                    protocol: proto
+                  });
+                }
+              }
+            }
+
+            // Enrich HLS servers with #EXTM3U metadata
+            const enrichedList = await Promise.all(Array.from(grouped.values()).map(async (entry) => {
+              if (entry.protocol === 'hls') {
+                const meta = await fetchManifestMeta(entry.proxiedUrl);
+                if (meta.qualities?.length) {
+                  entry.qualities = Array.from(new Set([...meta.qualities, ...entry.qualities]))
+                    .sort((a, b) => qualityScore(b) - qualityScore(a));
+                }
+                if (meta.languages?.length) {
+                  const bestQ = entry.qualities?.[0] || 'HLS';
+                  for (const l of meta.languages) {
+                    const nl = normalizeLanguage(l.code, l.name);
+                    if (!entry.languages.some((x) => x.code === nl.code && x.quality === bestQ)) {
+                      entry.languages.push({
+                        ...nl,
+                        quality: bestQ,
+                        url: entry.manifestUrl,
+                        proxiedUrl: entry.proxiedUrl,
+                        protocol: 'hls'
+                      });
+                    }
+                  }
+                }
+                entry.hasSubtitles = Boolean(meta.hasSubtitles);
+              } else {
+                entry.qualities.sort((a, b) => qualityScore(b) - qualityScore(a));
+              }
+              return entry;
             }));
-            mergeEntries(mapped.filter(Boolean));
+            mergeEntries(enrichedList);
           }
         } catch (err) {
           onProbeEventRef.current?.({ type: 'extract_err', provider: cfg.id, err: String(err?.message || err) });
@@ -311,22 +389,34 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
     };
   }, [queueSignature, cKey, enabled]);
 
-  // Aggregate unique languages across all discovered sources (Hindi first, English second)
+  // Flatten all unique (langCode, quality, serverLabel) options across all probed sources.
+  // Sorted: Hindi first -> English second -> alphabetical, and highest quality first within each language!
   const probedLanguages = useMemo(() => {
     const map = new Map();
     for (const entry of probedEntries) {
       for (const lang of (entry.languages || [])) {
-        const key = (lang.code || lang.name || '').toLowerCase();
-        if (!key) continue;
+        const nl = normalizeLanguage(lang.code, lang.name);
+        const qual = lang.quality || entry.qualities?.[0] || entry.protocol?.toUpperCase() || '';
+        const key = `${nl.code}:${qual}:${entry.serverLabel}`;
         if (!map.has(key)) {
-          map.set(key, { code: lang.code, name: lang.name, bestEntry: entry });
+          map.set(key, {
+            code: nl.code,
+            name: nl.name,
+            quality: qual,
+            bestEntry: entry,
+            playUrl: lang.proxiedUrl || entry.proxiedUrl || entry.manifestUrl
+          });
         }
       }
     }
     const list = Array.from(map.values());
     list.sort((a, b) => {
-      const rank = (x) => (/\b(hi|hin|hindi)\b/.test(`${x.code} ${x.name}`.toLowerCase()) ? 0 : /\b(en|eng|english)\b/.test(`${x.code} ${x.name}`.toLowerCase()) ? 1 : 2);
-      return rank(a) - rank(b) || a.name.localeCompare(b.name);
+      const rank = (x) => (x.code === 'hi' ? 0 : x.code === 'en' ? 1 : 2);
+      const rDiff = rank(a) - rank(b);
+      if (rDiff !== 0) return rDiff;
+      const nDiff = a.name.localeCompare(b.name);
+      if (nDiff !== 0) return nDiff;
+      return qualityScore(b.quality) - qualityScore(a.quality);
     });
     return list;
   }, [probedEntries]);
@@ -335,6 +425,6 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
     probedEntries,
     probedLanguages,
     probeStatus,
-    probeIframeUrl: '' // No longer needs a hacky visible/hidden DOM iframe!
+    probeIframeUrl: ''
   };
 }

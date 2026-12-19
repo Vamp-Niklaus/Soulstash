@@ -107,6 +107,8 @@ function bufferedEndAt(el) {
 
 export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, extraLanguages = [], onOpenExternal = null }) {
   const [screenLocked, setScreenLocked] = useState(false);
+  const [seenServerCount, setSeenServerCount] = useState(servers.length);
+  const hasNewServer = servers.length > seenServerCount;
   const [snap, setSnap] = useState({ paused: true, time: 0, duration: 0, buffered: 0, seeking: false, waiting: false, volume: 1, muted: false, rate: 1, loop: false });
   const [scrub, setScrub] = useState(null);
   const [hoverSeek, setHoverSeek] = useState(null);
@@ -495,25 +497,16 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       items: (() => {
         const localItems = audioTracks.map((t, i) => ({
           label: t.name || t.lang || `Audio ${i + 1}`,
+          value: currentLevel ? levelLabel(currentLevel) : 'Active',
           active: hls?.audioTrack === i,
           onSelect: () => { if (hls) hls.audioTrack = i; }
         }));
-        const localNorms = new Set(audioTracks.map((t) => `${t.lang || ''} ${t.name || ''}`.toLowerCase()));
-        const remoteItems = (extraLanguages || [])
-          .filter((lang) => {
-            const c = String(lang.code || '').toLowerCase();
-            const n = String(lang.name || '').toLowerCase();
-            for (const existing of localNorms) {
-              if ((c && existing.includes(c)) || (n && existing.includes(n))) return false;
-            }
-            return true;
-          })
-          .map((lang) => ({
-            label: lang.name,
-            value: lang.sourceLabel || '',
-            active: false,
-            onSelect: () => { lang.onSelect?.(); }
-          }));
+        const remoteItems = (extraLanguages || []).map((lang) => ({
+          label: lang.name,
+          value: [lang.quality, lang.sourceLabel].filter(Boolean).join(' · '),
+          active: false,
+          onSelect: () => { lang.onSelect?.(); }
+        }));
         return [...localItems, ...remoteItems];
       })()
     },
@@ -681,13 +674,14 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
               title={`Server (${servers.find((s) => s.id === activeServerId)?.label || servers[0]?.label || 'Default'})`}
               aria-label="Servers"
               aria-expanded={menu === 'servers'}
-              onClick={() => setMenu(menu === 'servers' ? null : 'servers')}
+              onClick={() => {
+                setSeenServerCount(servers.length);
+                setMenu(menu === 'servers' ? null : 'servers');
+              }}
             >
               <i className="fas fa-server text-sm sm:text-base text-white" />
-              {servers.length > 1 && (
-                <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-emerald-500 px-1 text-[9px] font-bold leading-none text-black">
-                  {servers.length}
-                </span>
+              {hasNewServer && (
+                <span className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-black/70" aria-label="New server available" />
               )}
             </button>
           )}
