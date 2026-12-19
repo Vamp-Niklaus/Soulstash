@@ -13,28 +13,22 @@ import { useAuthSession } from '../../../hooks/useAuthSession.js';
 import { useDeveloperMode, isNativeApk } from '../../../utils/devMode.js';
 import { clearAuthSession } from '../../../api/client.js';
 
-import { ApkUpdater } from './UpdateNotificationModal.jsx';
-
-function compareVersions(left, right) {
-  const parse = (value) => (String(value || '').match(/\d+(?:\.\d+)*/)?.[0] || '').split('.').map((part) => Number(part) || 0);
-  const a = parse(left);
-  const b = parse(right);
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0) ? 1 : -1;
-  }
-  return 0;
-}
+import { ApkUpdater, compareVersions } from './UpdateNotificationModal.jsx';
 
 async function fetchLatestPublishedRelease(repository, assetExtension = '') {
-  const response = await fetch(`https://api.github.com/repos/Vamp-Niklaus/${repository}/releases?per_page=20`, {
+  const response = await fetch(`https://api.github.com/repos/Vamp-Niklaus/${repository}/releases?per_page=30`, {
     headers: { Accept: 'application/vnd.github.v3+json' }
   });
   if (!response.ok) throw new Error(`Release lookup failed (${response.status})`);
   const releases = await response.json();
   if (!Array.isArray(releases)) return null;
-  const published = releases.filter((release) => !release.draft && !release.prerelease);
-  if (!assetExtension) return published[0] || null;
-  return published.find((release) =>
+  // Beta channel: only look at prereleases tagged beta-v*
+  const betaReleases = releases.filter((release) =>
+    !release.draft && release.prerelease && String(release.tag_name || '').startsWith('beta-v')
+  );
+  betaReleases.sort((a, b) => compareVersions(b.tag_name, a.tag_name));
+  if (!assetExtension) return betaReleases[0] || null;
+  return betaReleases.find((release) =>
     Array.isArray(release.assets) && release.assets.some((asset) => asset.name?.toLowerCase().endsWith(assetExtension))
   ) || null;
 }

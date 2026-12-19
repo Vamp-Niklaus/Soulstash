@@ -12,16 +12,26 @@ const REPO = 'Vamp-Niklaus/Soulstash';
 export const ApkUpdater = registerPlugin('ApkUpdater');
 
 export function compareVersions(left, right) {
-  const parse = (v) => (String(v || '').match(/\d+(?:\.\d+)*/)?.[0] || '').split('.').map((n) => Number(n) || 0);
+  const parse = (v) => {
+    const s = String(v || '').trim().replace(/^(?:beta-)?v/i, '');
+    const [core, pre = ''] = s.split('-', 2);
+    const nums = core.split('.').map((n) => Number(n) || 0);
+    const betaMatch = pre.match(/(\d+)/);
+    return { nums, pre: pre.toLowerCase(), beta: betaMatch ? Number(betaMatch[1]) : 0 };
+  };
   const a = parse(left);
   const b = parse(right);
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const aVal = a[i] || 0;
-    const bVal = b[i] || 0;
+  for (let i = 0; i < Math.max(a.nums.length, b.nums.length); i++) {
+    const aVal = a.nums[i] || 0;
+    const bVal = b.nums[i] || 0;
     if (aVal > bVal) return 1;
     if (aVal < bVal) return -1;
   }
-  return 0;
+  if (a.pre === b.pre) return 0;
+  if (!a.pre) return 1;
+  if (!b.pre) return -1;
+  if (a.beta !== b.beta) return a.beta > b.beta ? 1 : -1;
+  return a.pre.localeCompare(b.pre);
 }
 
 export function isNewerVersion(remote, current) {
@@ -108,15 +118,17 @@ export function UpdateNotificationModal() {
   // Silent background check: updates the local storage table for the next app launch
   const runSilentUpdateCheck = async (currentVer) => {
     try {
-      const response = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=5`, {
+      const response = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`, {
         headers: { Accept: 'application/vnd.github.v3+json' }
       });
       if (!response.ok) return;
       const releases = await response.json();
       if (!Array.isArray(releases) || !releases.length) return;
 
-      const published = releases.filter((r) => !r.draft && !r.prerelease);
-      const latest = published[0];
+      // Beta channel: only notify for prereleases tagged beta-v*
+      const betaReleases = releases.filter((r) => !r.draft && r.prerelease && String(r.tag_name || '').startsWith('beta-v'));
+      betaReleases.sort((a, b) => compareVersions(b.tag_name, a.tag_name));
+      const latest = betaReleases[0];
       if (!latest) return;
 
       const latestTag = latest.tag_name || latest.name || '';

@@ -1,6 +1,6 @@
 {
-  "appId": "app.soul.soulstash",
-  "appName": "Soulstash",
+  "appId": "app.soul.soulstash.beta",
+  "appName": "Soulstash Beta",
   "webDir": "spa/dist",
   "backgroundColor": "#090a0c",
   "overrideUserAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
