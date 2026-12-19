@@ -106,10 +106,31 @@ function bufferedEndAt(el) {
   return 0;
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, extraLanguages = [], onOpenExternal = null }) {
+const FAV_SOURCES_KEY = 'ss_fav_sources_v1';
+function readFavSources() {
+  try {
+    const raw = localStorage.getItem(FAV_SOURCES_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], onOpenExternal = null }) {
   const [screenLocked, setScreenLocked] = useState(false);
   const [seenServerCount, setSeenServerCount] = useState(servers.length);
+  const [favSources, setFavSources] = useState(readFavSources);
   const hasNewServer = servers.length > seenServerCount;
+  const toggleFavSource = (key) => {
+    setFavSources((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      try { localStorage.setItem(FAV_SOURCES_KEY, JSON.stringify(Array.from(next))); } catch {}
+      return next;
+    });
+  };
   const [snap, setSnap] = useState({ paused: true, time: 0, duration: 0, buffered: 0, seeking: false, waiting: false, volume: 1, muted: false, rate: 1, loop: false });
   const [scrub, setScrub] = useState(null);
   const [hoverSeek, setHoverSeek] = useState(null);
@@ -554,12 +575,61 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     },
     servers: {
       title: 'Servers',
-      items: servers.map((srv) => ({
-        label: srv.label,
-        value: srv.meta || (srv.protocol ? srv.protocol.toUpperCase() : ''),
-        active: srv.id === activeServerId,
-        onSelect: () => { onSelectServer?.(srv.id); }
-      }))
+      items: (() => {
+        const activeList = servers.filter((s) => !s.isOther);
+        const otherList = servers.filter((s) => s.isOther);
+        const mapItem = (srv) => ({
+          id: srv.id,
+          label: srv.label,
+          value: srv.meta || (srv.protocol ? srv.protocol.toUpperCase() : ''),
+          active: srv.id === activeServerId,
+          onSelect: () => { onSelectServer?.(srv.id); }
+        });
+        const out = [];
+        if (activeList.length) {
+          out.push({ type: 'header', id: 'hdr-active', label: activeList[0]?.sectionLabel || 'Current Source' });
+          out.push(...activeList.map(mapItem));
+        }
+        if (otherList.length) {
+          out.push({ type: 'header', id: 'hdr-other', label: 'Other Sources' });
+          out.push(...otherList.map(mapItem));
+        }
+        return out;
+      })()
+    },
+    sources: {
+      title: 'Sources',
+      items: (() => {
+        if (!sourceGroups) return [];
+        const sections = [
+          ['hindi', 'Hindi'],
+          ['dubbed', 'Dubbed'],
+          ['subbed', 'Subbed / Original']
+        ];
+        const out = [];
+        for (const [key, titleText] of sections) {
+          const list = Array.isArray(sourceGroups[key]) ? sourceGroups[key] : [];
+          if (!list.length) continue;
+          const sorted = [...list].sort((a, b) => {
+            const af = favSources.has(a.id || a.label) ? 1 : 0;
+            const bf = favSources.has(b.id || b.label) ? 1 : 0;
+            return bf - af;
+          });
+          out.push({ type: 'header', id: `src-hdr-${key}`, label: titleText });
+          for (const src of sorted) {
+            const favKey = src.id || src.label;
+            out.push({
+              id: `src-${key}-${src.url}`,
+              label: src.label || 'Source',
+              active: src.url === activeSourceUrl,
+              fav: favSources.has(favKey),
+              onToggleFav: () => toggleFavSource(favKey),
+              onSelect: () => { onSelectSource?.(src, key); }
+            });
+          }
+        }
+        return out;
+      })()
     },
     settings: {
       title: 'Settings',
@@ -716,6 +786,18 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
               )}
             </button>
           )}
+          {sourceGroups && (
+            <button
+              type="button"
+              className={TOP_ICON_BTN}
+              title="Sources"
+              aria-label="Sources"
+              aria-expanded={menu === 'sources'}
+              onClick={() => setMenu(menu === 'sources' ? null : 'sources')}
+            >
+              <i className="fas fa-layer-group text-sm sm:text-base text-white" />
+            </button>
+          )}
           <button
             type="button"
             className={TOP_ICON_BTN}
@@ -738,36 +820,63 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         </div>
       </div>
 
-      {/* Kartoons frosted popup menu */}
+      {/* Kartoons frosted popup menu (key={menu} prevents stale DOM rows when switching menus!) */}
       {openMenu && (
         <div
+          key={menu}
           data-direct-menu="true"
-          className="absolute right-2.5 top-10 sm:right-4 sm:top-12 z-30 max-h-[180px] sm:max-h-[250px] w-44 sm:w-60 overflow-y-auto rounded-[6px] p-1.5 sm:p-2.5 text-xs sm:text-sm text-white shadow-[0_4px_12px_rgba(0,0,0,0.25)]"
-          style={{ backgroundColor: 'rgba(25, 25, 25, 0.85)', backdropFilter: 'blur(10px)' }}
+          className="absolute right-2.5 top-10 sm:right-4 sm:top-12 z-30 max-h-[200px] sm:max-h-[280px] w-48 sm:w-64 overflow-y-auto rounded-[6px] p-1.5 sm:p-2.5 text-xs sm:text-sm text-white shadow-[0_4px_12px_rgba(0,0,0,0.25)]"
+          style={{ backgroundColor: 'rgba(25, 25, 25, 0.9)', backdropFilter: 'blur(10px)' }}
         >
           <div className="px-2 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-white/60">
             {openMenu.title}
           </div>
           {openMenu.items.length === 0 ? (
             <div className="px-2 py-2 text-xs text-white/60">Not available for this stream</div>
-          ) : openMenu.items.map((item) => (
-            <button
-              key={item.label}
-              data-active={item.active ? 'true' : undefined}
-              type="button"
-              onClick={() => {
-                item.onSelect();
-                if (!item.keepOpen) setMenu(null);
-              }}
-              className="flex w-full items-center justify-between rounded-[6px] px-2 py-1.5 sm:py-2 text-left transition-all hover:bg-white/15 hover:translate-x-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]"
-            >
-              <span className={item.active ? 'font-bold text-[#3b82f6]' : 'text-white'}>{item.label}</span>
-              {item.value !== undefined ? (
-                <span className="text-[11px] text-[#3b82f6] font-semibold">{item.value}</span>
-              ) : (
-                item.active && <img src={KARTOONS_ICONS.check} alt="selected" className="h-3.5 w-3.5 object-contain" />
-              )}
-            </button>
+          ) : openMenu.items.map((item, idx) => (
+            item.type === 'header' ? (
+              <div
+                key={item.id || `hdr-${idx}`}
+                className="px-2 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-white/45 border-t border-white/10 first:border-t-0 first:pt-0"
+              >
+                {item.label}
+              </div>
+            ) : (
+              <div
+                key={`${menu}:${item.id || item.label}:${item.value || ''}:${idx}`}
+                className="flex items-center gap-1"
+              >
+                <button
+                  data-active={item.active ? 'true' : undefined}
+                  type="button"
+                  onClick={() => {
+                    item.onSelect();
+                    if (!item.keepOpen) setMenu(null);
+                  }}
+                  className="flex flex-1 min-w-0 items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 sm:py-2 text-left transition-all hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]"
+                >
+                  <span className={`truncate ${item.active ? 'font-bold text-[#3b82f6]' : 'text-white'}`}>{item.label}</span>
+                  {item.value !== undefined ? (
+                    <span className="shrink-0 text-[10px] text-[#3b82f6] font-semibold">{item.value}</span>
+                  ) : (
+                    item.active && <img src={KARTOONS_ICONS.check} alt="selected" className="h-3.5 w-3.5 shrink-0 object-contain" />
+                  )}
+                </button>
+                {item.onToggleFav && (
+                  <button
+                    type="button"
+                    aria-label={item.fav ? 'Remove favorite source' : 'Favorite source'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      item.onToggleFav();
+                    }}
+                    className={`shrink-0 rounded p-1.5 text-[11px] hover:bg-white/10 ${item.fav ? 'text-amber-400' : 'text-white/35'}`}
+                  >
+                    <i className={`${item.fav ? 'fas' : 'far'} fa-star`} />
+                  </button>
+                )}
+              </div>
+            )
           ))}
         </div>
       )}

@@ -1956,10 +1956,21 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     }
   }, [activeUrl, request]);
 
-  // Merge active provider servers + cross-source extracted servers (strictly deduplicated by URL & label+protocol)
+  // Grouped sources for the new Unified Sources button (Hindi / Dubbed / Subbed)
+  const unifiedSourceGroups = useMemo(() => ({
+    hindi: availableHindi.filter((s) => s.url),
+    dubbed: availableDubbed.filter((s) => s.url),
+    subbed: availableSubbed.filter((s) => s.url)
+  }), [availableHindi, availableDubbed, availableSubbed]);
+
+  // Merge active provider servers (top section) + other sources' servers ("Other Sources" below)
   const mergedUnifiedServers = useMemo(() => {
+    const activeProvLabel = providerAdapter.providerLabel || 'Current Source';
     const base = (providerAdapter.servers || []).map((s) => ({
       ...s,
+      providerId: providerAdapter.providerId,
+      sectionLabel: activeProvLabel,
+      isOther: false,
       meta: s.protocol ? s.protocol.toUpperCase() : ''
     }));
     const seenKeys = new Set(base.map((s) => `${(s.label || '').toLowerCase()}:${(s.protocol || 'hls').toLowerCase()}`));
@@ -1974,9 +1985,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       const langBadge = pe.languages?.length
         ? pe.languages.slice(0, 3).map((l) => (l.code || l.name).toUpperCase().slice(0, 2)).join('/')
         : '';
+      const isSameProvider = pe.providerId === providerAdapter.providerId;
       base.push({
         id,
         providerId: pe.providerId,
+        sectionLabel: isSameProvider ? activeProvLabel : 'Other Sources',
+        isOther: !isSameProvider,
         label: pe.serverLabel,
         meta: [pe.qualities?.[0] || pe.protocol?.toUpperCase(), langBadge].filter(Boolean).join(' · '),
         protocol: pe.protocol || 'hls',
@@ -1987,7 +2001,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       });
     }
     return base;
-  }, [providerAdapter.servers, probedEntries]);
+  }, [providerAdapter.servers, providerAdapter.providerId, providerAdapter.providerLabel, probedEntries]);
 
   const extraUnifiedLanguages = useMemo(() => {
     return (probedLanguages || []).map((lang) => ({
@@ -2809,6 +2823,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 servers={unifiedOverrideUrl ? mergedUnifiedServers : []}
                 activeServerId={activeServerId || providerAdapter.activeServer?.id || null}
                 onSelectServer={handleSelectMatrixServer}
+                sourceGroups={unifiedOverrideUrl ? unifiedSourceGroups : null}
+                activeSourceUrl={activeUrl}
+                onSelectSource={(src, grp) => {
+                  if (grp) setSelectedGroup(grp);
+                  setUnifiedOverrideUrl('');
+                  setUnifiedError('');
+                  handleSelectSource(src);
+                }}
                 extraLanguages={unifiedOverrideUrl ? extraUnifiedLanguages : []}
                 onOpenExternal={isBetaApk ? handleOpenExternalPlayer : null}
               />

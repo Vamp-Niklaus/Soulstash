@@ -23,10 +23,10 @@ import {
   buildNoRefProxyUrl,
   parseHlsMasterMetadata
 } from './useStreamMatrix.js';
-import { getServerReliability, isLanguageLabel, normalizeLanguage } from './precisionMatrix.js';
+import { getServerReliability, isLanguageLabel, normalizeLanguage, recordServerOutcome } from './precisionMatrix.js';
 
-const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const PROBE_START_DELAY_MS = 1000;
+const CACHE_TTL_MS = 30 * 60 * 1000; // 30m TTL so signed stream tokens (t=...) don't go stale
+const PROBE_START_DELAY_MS = 2200; // avoid colliding with the visible iframe's initial Cloudflare/resolve burst
 
 function cacheKeyForRequest(request) {
   if (!request) return '';
@@ -265,13 +265,28 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
           });
           if (cancelled) break;
           const streams = Array.isArray(res?.streams) ? res.streams : [];
+          const logs = Array.isArray(res?.logs) ? res.logs : [];
+          // Record extractor failures (403, 429, timeout) into Precision Matrix so it isn't blind!
+          if (streams.length === 0) {
+            const logStr = logs.join(' ');
+            const failTag = /http=429/i.test(logStr)
+              ? 'rate-429'
+              : /http=403/i.test(logStr)
+                ? 'blocked-403'
+                : res?.note === 'timeout'
+                  ? 'timeout'
+                  : 'no-stream';
+            recordServerOutcome(cfg.id, '_extractor', false, failTag);
+          } else {
+            recordServerOutcome(cfg.id, '_extractor', true);
+          }
           onProbeEventRef.current?.({
             type: 'extract_done',
             provider: cfg.id,
             count: streams.length,
             note: res?.note || '',
             ms: res?.elapsedMs || 0,
-            logs: Array.isArray(res?.logs) ? res.logs.slice(0, 12) : []
+            logs: logs.slice(0, 16)
           });
 
           if (streams.length) {

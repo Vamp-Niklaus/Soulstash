@@ -114,6 +114,38 @@ public class HeadlessExtractor {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (!active || url == null || "about:blank".equals(url)) return;
+                // Hook fetch early so we capture the page's OWN default /api/resolve or /api/source call & headers!
+                String earlyHook = "(function(){"
+                    + "if(window.__ssHooked) return; window.__ssHooked=1;"
+                    + "window.__ssDefaultResolveDone=false; window.__ssDiscoveredServers=[];"
+                    + "var _f=window.fetch;"
+                    + "window.fetch=function(u,opts){"
+                    + "  var us=typeof u==='string'?u:(u&&u.url)||'';"
+                    + "  if(/\\/api\\/(resolve|source|sources|b\\/)/i.test(us)){"
+                    + "    try{ var hk=opts&&opts.headers?Object.keys(opts.headers instanceof Headers?Object.fromEntries(opts.headers.entries()):opts.headers).join(','):''; if(window.SoulstashExtractor) SoulstashExtractor.onLog('hook_req:'+us.slice(0,100)+'|hdrs='+hk); }catch(e){}"
+                    + "  }"
+                    + "  return _f.apply(this,arguments).then(function(r){"
+                    + "    if(/\\/api\\/(resolve|source|sources|b\\/)/i.test(us)){"
+                    + "      if(window.SoulstashExtractor) SoulstashExtractor.onLog('hook_res:'+us.slice(0,90)+'|http='+r.status);"
+                    + "      if(r.ok && /\\/api\\/resolve/i.test(us)) window.__ssDefaultResolveDone=true;"
+                    + "      r.clone().json().then(function(j){"
+                    + "        if(j && typeof j==='object'){"
+                    + "          if(window.SoulstashExtractor) try{ SoulstashExtractor.onLog('hook_keys:'+Object.keys(j).join(',').slice(0,120)); }catch(e){}"
+                    + "          if(Array.isArray(j.servers)) window.__ssDiscoveredServers=j.servers.map(function(s){return typeof s==='string'?s:(s&&(s.id||s.value||s.name))||'';}).filter(Boolean);"
+                    + "        }"
+                    + "        if(window.__ssCollect) window.__ssCollect(j,'','','',0);"
+                    + "      }).catch(function(){});"
+                    + "    }"
+                    + "    return r;"
+                    + "  });"
+                    + "};"
+                    + "})();";
+                try { view.evaluateJavascript(earlyHook, null); } catch (Exception ignored) {}
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 if (!active || url == null || "about:blank".equals(url)) return;
                 final int gen = activeGen;
@@ -169,7 +201,15 @@ public class HeadlessExtractor {
 
             timeoutRunnable = () -> {
                 if (activeGen == gen && active) {
-                    finishJob(gen, true, "timeout");
+                    // Capture rich diagnostics before tearing down (fixes empty logs: [] on timeouts!)
+                    if (webView != null) {
+                        String diagJs = "(function(){try{"
+                            + "var cn=(document.cookie||'').split(';').map(function(s){return s.trim().split('=')[0];}).filter(Boolean).join(',');"
+                            + "SoulstashExtractor.onLog('timeout_diag:title='+(document.title||'').slice(0,50)+'|rs='+document.readyState+'|cookies='+cn+'|url='+location.href.slice(0,90));"
+                            + "}catch(e){}})();";
+                        try { webView.evaluateJavascript(diagJs, null); } catch (Exception ignored) {}
+                    }
+                    mainHandler.postDelayed(() -> finishJob(gen, true, "timeout"), 250);
                 }
             };
             mainHandler.postDelayed(timeoutRunnable, clampedTimeout);
@@ -331,37 +371,64 @@ public class HeadlessExtractor {
 
         if (provider.contains("vidbolt")) {
             return "(function(){" + commonWait
-                + "waitCF(function(){"
+                + "window.__ssCollect=collectUrls;"
+                + "var waited=0;"
+                + "function waitReady(cb){"
+                + "  var t=(document.title||'').toLowerCase();"
+                + "  var cfBlock=(t.indexOf('just a moment')>=0||t.indexOf('attention required')>=0||t.indexOf('cloudflare')>=0);"
+                + "  var hasClearance=(document.cookie||'').indexOf('cf_clearance')>=0;"
+                + "  if((cfBlock || (!window.__ssDefaultResolveDone && !hasClearance && waited<8)) && waited<14){"
+                + "    waited++; setTimeout(function(){ waitReady(cb); }, 550); return;"
+                + "  }"
+                + "  SoulstashExtractor.onLog('vidbolt:ready:waited='+waited+':cf='+hasClearance+':def='+window.__ssDefaultResolveDone);"
+                + "  cb();"
+                + "}"
+                + "waitReady(function(){"
                 + "  var m=location.pathname.match(/\\/(movie|tv)\\/(\\d+)(?:\\/(\\d+)\\/(\\d+))?/i);"
                 + "  if(!m){ SoulstashExtractor.onLog('vidbolt:no-path-match:'+location.pathname); SoulstashExtractor.onDone('vidbolt-no-match'); return; }"
                 + "  var type=m[1].toLowerCase()==='tv'?'tv':'movie';"
                 + "  var id=m[2];"
                 + "  var qs='type='+type+'&id='+id+(m[3]?'&s='+m[3]+'&e='+m[4]:'');"
-                + "  var servers=['orion','atlas','comet','quantum'];"
-                + "  var left=servers.length;"
-                + "  function doneOne(){ left--; if(left<=0) SoulstashExtractor.onDone('vidbolt-all'); }"
+                + "  var discovered=(window.__ssDiscoveredServers||[]).filter(Boolean);"
+                + "  var base=['atlas','orion','comet','quantum'];"
+                + "  var seen={}; var servers=[];"
+                + "  discovered.concat(base).forEach(function(s){ var k=String(s).toLowerCase(); if(!seen[k]){ seen[k]=1; servers.push(k); } });"
+                + "  SoulstashExtractor.onLog('vidbolt:queue='+servers.join(','));"
+                + "  var idx=0;"
+                + "  function nextServer(){"
+                + "    if(idx>=servers.length){ SoulstashExtractor.onDone('vidbolt-seq-done'); return; }"
+                + "    var srv=servers[idx++];"
+                + "    tryServer(srv, 1);"
+                + "  }"
                 + "  function tryServer(srv, attempt){"
-                + "    fetch('/api/resolve?'+qs+'&only='+srv,{credentials:'include'})"
+                + "    fetch('/api/resolve?'+qs+'&only='+encodeURIComponent(srv),{credentials:'include'})"
                 + "      .then(function(r){"
-                + "        SoulstashExtractor.onLog('vidbolt:'+srv+':a'+attempt+':http='+r.status);"
+                + "        var ra=r.headers.get('retry-after');"
+                + "        SoulstashExtractor.onLog('vidbolt:'+srv+':a'+attempt+':http='+r.status+(ra?':ra='+ra:''));"
+                + "        if(r.status===403||r.status===429){"
+                + "          if(attempt<2){"
+                + "            var waitMs=(ra&&!isNaN(Number(ra))?Math.min(Number(ra)*1000,4500):(r.status===429?3500:1800))+Math.floor(Math.random()*450);"
+                + "            setTimeout(function(){ tryServer(srv, attempt+1); }, waitMs);"
+                + "            return { __retry: true };"
+                + "          }"
+                + "          return null;"
+                + "        }"
                 + "        return r.ok ? r.json() : null;"
                 + "      })"
                 + "      .then(function(j){"
-                + "        var found=false;"
+                + "        if(j && j.__retry) return;"
                 + "        if(j){"
-                + "          try{ var s=JSON.stringify(j); found=/https?:\\/\\/[^\"']+\\.(m3u8|mp4|mpd)/i.test(s); SoulstashExtractor.onLog('vidbolt:'+srv+':a'+attempt+':found='+found+':keys='+Object.keys(j).join(',')); }catch(e){}"
+                + "          try{ SoulstashExtractor.onLog('vidbolt:'+srv+':keys='+Object.keys(j).join(',').slice(0,80)); }catch(e){}"
                 + "          collectUrls(j, srv, '', '', 0);"
                 + "        }"
-                + "        if(!found && attempt<3){ setTimeout(function(){ tryServer(srv, attempt+1); }, 650*attempt); }"
-                + "        else { doneOne(); }"
+                + "        setTimeout(nextServer, 1200 + Math.floor(Math.random()*400));"
                 + "      })"
                 + "      .catch(function(e){"
                 + "        SoulstashExtractor.onLog('vidbolt:'+srv+':a'+attempt+':err='+(e&&e.message||e));"
-                + "        if(attempt<3){ setTimeout(function(){ tryServer(srv, attempt+1); }, 650*attempt); }"
-                + "        else { doneOne(); }"
+                + "        setTimeout(nextServer, 1000);"
                 + "      });"
                 + "  }"
-                + "  servers.forEach(function(srv){ tryServer(srv, 1); });"
+                + "  nextServer();"
                 + "});"
                 + "})();";
         }
@@ -405,19 +472,22 @@ public class HeadlessExtractor {
 
         // Generic JSON/fetch interceptor for Vidly, Filmu, VidNest, vidfast, Cineverse, VidLink
         return "(function(){" + commonWait
-            + "var origFetch=window.fetch;"
-            + "window.fetch=function(u,opts){"
-            + "  var us=typeof u==='string'?u:(u&&u.url)||'';"
-            + "  return origFetch.apply(this,arguments).then(function(r){"
-            + "    try{"
-            + "      if(/\\/api\\/(source|sources|resolve|b\\/)/i.test(us)){"
-            + "        SoulstashExtractor.onLog('api:'+us.slice(0,120)+':http='+r.status);"
-            + "        r.clone().json().then(function(j){ collectUrls(j, '', '', '', 0); }).catch(function(){});"
-            + "      }"
-            + "    }catch(e){}"
-            + "    return r;"
-            + "  });"
-            + "};"
+            + "window.__ssCollect=collectUrls;"
+            + "if(!window.__ssHooked){"
+            + "  var origFetch=window.fetch;"
+            + "  window.fetch=function(u,opts){"
+            + "    var us=typeof u==='string'?u:(u&&u.url)||'';"
+            + "    return origFetch.apply(this,arguments).then(function(r){"
+            + "      try{"
+            + "        if(/\\/api\\/(source|sources|resolve|b\\/)/i.test(us)){"
+            + "          SoulstashExtractor.onLog('api:'+us.slice(0,120)+':http='+r.status);"
+            + "          r.clone().json().then(function(j){ collectUrls(j, '', '', '', 0); }).catch(function(){});"
+            + "        }"
+            + "      }catch(e){}"
+            + "      return r;"
+            + "    });"
+            + "  };"
+            + "}"
             + "})();";
     }
 
