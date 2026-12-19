@@ -29,6 +29,7 @@ import {
   isNativeApk,
   safeSerializeDevValue,
   uploadDeveloperLog,
+  useBetaProductionMode,
   useDeveloperMode
 } from '../../utils/devMode.js';
 import { useStreamMatrix } from './useStreamMatrix.js';
@@ -85,7 +86,9 @@ import { loadHlsJs, startHlsSession, safePlay } from './hlsSession.js';
 export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpisode }) {
   const auth = useAuthSession();
   const [devMode] = useDeveloperMode();
+  const [prodMode] = useBetaProductionMode();
   const isBetaApk = isNativeApk();
+  const autoUnifiedDoneForUrlRef = useRef('');
   const devCaptureActive = isBetaApk && auth.isLoggedIn && auth.user?.admin === true && devMode;
   const canUploadMongoDump = isBetaApk && auth.isLoggedIn && auth.user?.admin === true;
   const [unifiedOverrideUrl, setUnifiedOverrideUrl] = useState('');
@@ -1882,6 +1885,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     setUnifiedOverrideUrl('');
     setUnifiedError('');
     setActiveServerId(null);
+    autoUnifiedDoneForUrlRef.current = '';
   }, [activeUrl]);
 
   const effectiveUrl = unifiedOverrideUrl || activeUrl;
@@ -1906,7 +1910,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     setActiveServerId(srvId);
     setUnifiedError('');
     const srv = providerAdapter.servers?.find((s) => s.id === srvId);
-    if (unifiedOverrideUrl && srv?.manifestUrl && (srv.protocol === 'hls' || /\.m3u8|\/v\/main\/|\/vd\/|\/vdb\//i.test(srv.manifestUrl))) {
+    if (unifiedOverrideUrl && srv?.manifestUrl && (srv.protocol === 'hls' || srv.protocol === 'mp4' || /\.m3u8|\.mp4|\/v\/main\/|\/vd\/|\/vdb\//i.test(srv.manifestUrl))) {
       setUnifiedOverrideUrl(srv.proxiedUrl || srv.manifestUrl);
     }
   }, [providerAdapter.servers, unifiedOverrideUrl]);
@@ -1924,6 +1928,22 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       showDevDumpStatus('Press play first', 'info', 2500);
     }
   }, [unifiedOverrideUrl, providerAdapter, pushDevUiEvent, showDevDumpStatus]);
+  // In Production Mode (Beta Settings toggle), automatically enter the clean Kartoons Unified UI
+  // as soon as a playable master HLS / MP4 manifest is captured for the active source.
+  useEffect(() => {
+    if (!prodMode || !activeUrl || isDirectMediaUrl(activeUrl)) return;
+    if (unifiedOverrideUrl || unifiedError) return;
+    if (autoUnifiedDoneForUrlRef.current === activeUrl) return;
+    if (providerAdapter.canTakeover && providerAdapter.takeoverUrl) {
+      autoUnifiedDoneForUrlRef.current = activeUrl;
+      setUnifiedOverrideUrl(providerAdapter.takeoverUrl);
+      pushDevUiEvent('prod_auto_unified', {
+        provider: providerAdapter.providerId,
+        server: providerAdapter.activeServer?.id || ''
+      });
+    }
+  }, [prodMode, activeUrl, unifiedOverrideUrl, unifiedError, providerAdapter.canTakeover, providerAdapter.takeoverUrl, providerAdapter.providerId, providerAdapter.activeServer, pushDevUiEvent]);
+
   directPlaybackRef.current = canUseVideoJs;
   passClickRef.current = Boolean(effectiveUrl) && !canUseVideoJs && !menuOpen && !matrixOpen;
 
@@ -2020,7 +2040,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     const video = directVideoRef.current;
     if (!video) return undefined;
     const url = effectiveUrl;
-    const isHls = Boolean(unifiedOverrideUrl) || /\.m3u8(\?|$)/i.test(url) || url.includes('/playlist/') || url.includes('workers.dev') || hlsForcedUrl === url;
+    const isDirectMp4 = /\.mp4(\?|$)/i.test(url) && !url.includes('__soulstash_proxy__');
+    const isHls = !isDirectMp4 && (Boolean(unifiedOverrideUrl) || /\.m3u8(\?|$)/i.test(url) || url.includes('/playlist/') || url.includes('workers.dev') || hlsForcedUrl === url);
 
     setIsStreamLoading(true);
     playLogRef.current = { url, t: performance.now(), logged: false };
@@ -2062,6 +2083,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         isTv,
         resumeRef: resumeAfterRetryRef,
         hlsRef: hlsInstanceRef,
+        preferredLang: 'hi',
         onManifest: () => setVerifiedUrls((prev) => (prev.has(url) ? prev : new Set(prev).add(url))),
         onBuffered: () => setIsStreamLoading(false),
         onEscalate: () => {
@@ -2744,7 +2766,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       )}
 
       {/* Watching: small floating Menu button in top-left (positioned below stream title/year, auto-hides after 2s) */}
-      {(devCaptureActive || isBetaApk) && !menuOpen && (
+      {!prodMode && (devCaptureActive || isBetaApk) && !menuOpen && (
         <div
           className="absolute right-3 z-20 flex items-center gap-1.5"
           style={{ top: inlineOpen ? '8px' : (isAndroid ? '48px' : '56px') }}

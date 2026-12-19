@@ -105,6 +105,40 @@ export async function getCoreDumpFileInfo() {
   }
 }
 
+const PROD_MODE_KEY = 'ss_beta_production_mode';
+const PROD_MODE_EVENT = 'ss-beta-prod-mode';
+
+export function isBetaProductionModeEnabled() {
+  if (!isNativeApk()) return false;
+  try {
+    return localStorage.getItem(PROD_MODE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setBetaProductionModeEnabled(on) {
+  if (!isNativeApk()) return;
+  try {
+    localStorage.setItem(PROD_MODE_KEY, on ? '1' : '0');
+  } catch { /* ignore */ }
+  window.dispatchEvent(new Event(PROD_MODE_EVENT));
+}
+
+export function useBetaProductionMode() {
+  const [on, setOn] = useState(isBetaProductionModeEnabled);
+  useEffect(() => {
+    const sync = () => setOn(isBetaProductionModeEnabled());
+    window.addEventListener(PROD_MODE_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(PROD_MODE_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+  return [on, setBetaProductionModeEnabled];
+}
+
 export async function exportAndClearCoreDumps() {
   if (!isNativeApk()) throw new Error('Only available in Android APK');
   return DevSniffer.exportAndClearDumps();

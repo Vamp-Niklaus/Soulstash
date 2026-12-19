@@ -10,7 +10,7 @@ import { toast } from '../../../utils/toast.js';
 import { usePlainBackground } from '../../../hooks/usePlainBackground.js';
 import { useThemeColor } from '../../../hooks/useThemeColor.js';
 import { useAuthSession } from '../../../hooks/useAuthSession.js';
-import { useDeveloperMode, isNativeApk, getCoreDumpFileInfo, exportAndClearCoreDumps } from '../../../utils/devMode.js';
+import { useDeveloperMode, useBetaProductionMode, isNativeApk, getCoreDumpFileInfo, exportAndClearCoreDumps } from '../../../utils/devMode.js';
 import { clearAuthSession } from '../../../api/client.js';
 
 import { ApkUpdater, compareVersions } from './UpdateNotificationModal.jsx';
@@ -49,6 +49,7 @@ export function SettingsModal({
   const [plainBackground, setPlainBackground] = usePlainBackground();
   const [theme, setTheme] = useThemeColor();
   const [devMode, setDevMode] = useDeveloperMode();
+  const [prodMode, setProdMode] = useBetaProductionMode();
   const canShowDevMode = isNativeApk() && auth.isLoggedIn && auth.user?.admin === true;
   const [dumpInfo, setDumpInfo] = useState({ bytes: 0, count: 0 });
   const [exportingDump, setExportingDump] = useState(false);
@@ -491,6 +492,28 @@ export function SettingsModal({
                 }`}
               >
                 {devMode ? 'On' : 'Off'}
+              </button>
+            </div>
+          ) : null}
+
+          {isNativeApk() ? (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/20 bg-emerald-500/[0.06] px-3.5 py-2.5">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-emerald-200">Production Mode (Unified UI)</div>
+                <div className="text-[10px] text-white/55">Hides Matrix/Dump buttons and auto-switches streams into the clean Kartoons Unified Player with Hindi-first audio.</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !prodMode;
+                  setProdMode(next);
+                  toast(next ? 'Production Mode enabled' : 'Testing Mode enabled');
+                }}
+                className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                  prodMode ? 'bg-emerald-400 text-black' : 'bg-white/10 text-white/70'
+                }`}
+              >
+                {prodMode ? 'On' : 'Off'}
               </button>
             </div>
           ) : null}

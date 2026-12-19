@@ -46,6 +46,21 @@ export function parseTelemetryMessage(providerConfig, rawData) {
     };
   }
 
+  // VidRift dialect: { type: 'vidrift:providers'|'vidrift:state', providers?, ... }
+  if (rawData.type === 'vidrift:providers' && Array.isArray(rawData.providers)) {
+    return {
+      event: 'servers',
+      servers: rawData.providers
+    };
+  }
+  if (rawData.type === 'vidrift:state') {
+    return {
+      event: rawData.paused ? 'pause' : 'play',
+      currentTime: Number.isFinite(rawData.currentTime) ? rawData.currentTime : undefined,
+      duration: Number.isFinite(rawData.duration) ? rawData.duration : undefined
+    };
+  }
+
   return null;
 }
 
@@ -79,7 +94,7 @@ export function createProviderAdapter({ source, isDirect = false, matrixState = 
 
   const canTakeover = Boolean(
     activeServer?.manifestUrl &&
-    (activeServer.protocol === 'hls' || /\.m3u8/i.test(activeServer.manifestUrl) || /\/v\/main\/|\/vd\/|\/vdb\//i.test(activeServer.manifestUrl))
+    (activeServer.protocol === 'hls' || activeServer.protocol === 'mp4' || /\.m3u8|\.mp4|\/v\/main\/|\/vd\/|\/vdb\//i.test(activeServer.manifestUrl))
   );
 
   // Use proxiedUrl on Android APK so native shouldInterceptRequest injects Referer/Origin + CORS!

@@ -1,13 +1,12 @@
 // Live N-Dimensional Stream Matrix hook.
 //
-// Listens to captured network events from the native Android WebView (DevSnifferPlugin)
-// for the currently loaded stream, classifies them cleanly using PROVIDER_MATRIX:
-//   - Distinguishes master playlists (priority 1) vs video variants (2) vs DASH (3)
-//   - Separates audio playlists and subtitle VTT/SRT tracks (never inflates server count!)
-//   - Groups servers cleanly by known server ID / hostname so e.g. VidBolt shows 1-2 real servers
-//     instead of 16 manifests / 7 servers.
-//   - Provides buildNativeProxyUrl() so Android WebView fetches manifests + segments with
-//     the required Referer / Origin headers and CORS enabled.
+// Key upgrade in Beta.4 (from real VidBolt / VidRift / Vidly / Filmu / VIDOUT coredumps):
+//   1) SYNTHESIZE .../v/main/master.m3u8 automatically whenever ANY /v/main/(video|audio|subs)/...
+//      URL is captured! Verified HTTP 200 on api.vidbolt.cymru with Hindi/English/Tamil/Telugu/etc.
+//      audio + 480p/720p/1080p video + subtitles!
+//   2) Also capture direct .mp4 files (e.g. VidBolt Atlas on bcdnt.hakunaymatata.com) as playable servers.
+//   3) Respect server priority (so working Alpha/Cymru/Rousav/Nexora/PWCloud beat flaky img.rousav.tech).
+//   4) Deduplicate subtitles cleanly & give every server a friendly human label.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DevSniffer, isNativeApk } from '../../utils/devMode.js';
@@ -29,14 +28,27 @@ export function buildNativeProxyUrl(targetUrl, headers = {}) {
   return `https://${NATIVE_PROXY_HOST}/?${params.toString()}`;
 }
 
+/**
+ * Derive .../v/main/master.m3u8 from any captured variant/audio/subs sub-playlist URL.
+ * Works for VidBolt (api.vidbolt.cymru), Vidly/Filmu (api.rousav.tech), and VidRift (api.nexora*.top).
+ */
+export function synthesizeMasterManifestUrl(url) {
+  const s = String(url || '');
+  const m = s.match(/^(https?:\/\/[^?]+?\/v\/main\/)(?:video|audio|subs)\//i);
+  if (m) return `${m[1]}master.m3u8`;
+  return null;
+}
+
 function cleanSubtitleLabel(url, index) {
   try {
     const u = new URL(url);
+    const name = u.pathname.split('/').pop() || '';
+    const suffixMatch = name.match(/_(eng|hin|spa|fre|ger|ita|por|rus|zho|ara|kor|jpn|tel|kan|mal|tam)\./i);
+    if (suffixMatch) return suffixMatch[1].toUpperCase();
     const parts = u.pathname.split('/').filter(Boolean);
-    const langHint = parts.find((p) => /^(en|hi|es|fr|de|ja|ko|pt|ru|ar|it|tr|id|th|vi|zh)(-|$)/i.test(p));
+    const langHint = parts.find((p) => /^(en|hi|es|fr|de|ja|ko|pt|ru|ar|it|tr|id|th|vi|zh|ta|te|ml|kn)(-|$)/i.test(p));
     if (langHint) return langHint.toUpperCase();
-    const file = parts[parts.length - 1] || '';
-    if (file && file.length <= 28) return file;
+    if (name && name.length <= 24) return name;
   } catch (_) {}
   return `Subtitle ${index + 1}`;
 }
@@ -53,10 +65,11 @@ function normalizeDedupePath(url) {
 function scoreManifestUrl(url) {
   const lower = String(url || '').toLowerCase();
   if (lower.includes('/subs/') || lower.includes('/audio/') || lower.includes('thumbs')) return 0;
-  if (lower.includes('master.m3u8') || lower.includes('master.txt') || lower.includes('/master')) return 100;
+  if (lower.includes('master.m3u8') || lower.includes('master.txt') || lower.includes('/master')) return 120;
   if (lower.includes('playlist.m3u8') || lower.includes('index.m3u8')) return 85;
   if (lower.includes('.m3u8')) return 70;
   if (lower.includes('/v/main/video') || lower.includes('/vd/') || lower.includes('/vdb/')) return 60;
+  if (lower.includes('.mp4')) return 55;
   if (lower.includes('.mpd')) return 40;
   return 20;
 }
@@ -88,6 +101,26 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
     if (!enabled || !sourceKey || !isNativeApk()) return undefined;
     let cancelled = false;
 
+    const addManifestCandidate = (bucket, url, headers, ts) => {
+      const dedupeKey = normalizeDedupePath(url);
+      const score = scoreManifestUrl(url);
+      if (score <= 0) return;
+      const matchedServer = matchServerForUrl(providerConfig, url);
+      const proto = /\.mpd(\?|$)/i.test(url) ? 'dash' : /\.mp4(\?|$)/i.test(url) ? 'mp4' : 'hls';
+      bucket.push({
+        url,
+        dedupeKey,
+        score,
+        serverPriority: matchedServer?.priority ?? 60,
+        serverId: matchedServer?.id || 'default',
+        serverLabel: matchedServer?.label || providerConfig.label,
+        protocol: proto,
+        headers,
+        proxiedUrl: proto === 'hls' ? buildNativeProxyUrl(url, headers) : url,
+        ts
+      });
+    };
+
     const ingest = (events) => {
       if (!Array.isArray(events) || !events.length) return;
       const newManifests = [];
@@ -99,13 +132,29 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
         if (!ev || ev.kind !== 'network' || !ev.url) continue;
         const url = String(ev.url);
         if (url.includes(NATIVE_PROXY_HOST)) continue;
-        // Skip internal Soulstash backend calls
         if (/soulstash-light-backend|soulstash-backend|tmdb-proxy|thumbs\.vtt|\/thumbs\//i.test(url)) continue;
 
         const dedupeKey = normalizeDedupePath(url);
         if (seenPathsRef.current.has(dedupeKey)) continue;
 
         const lower = url.toLowerCase();
+        const headers = ev.headers || {};
+        const resolvedHeaders = {
+          referer: headers.referer || providerConfig.requiredHeaders?.referer || '',
+          origin: headers.origin || providerConfig.requiredHeaders?.origin || ''
+        };
+
+        // ALWAYS synthesize .../v/main/master.m3u8 if we see ANY sub-playlist (video/audio/subs)
+        // This is what unlocks Hindi/English/Tamil/Telugu audio on VidBolt!
+        const synthMaster = synthesizeMasterManifestUrl(url);
+        if (synthMaster) {
+          const synthKey = normalizeDedupePath(synthMaster);
+          if (!seenPathsRef.current.has(synthKey)) {
+            seenPathsRef.current.add(synthKey);
+            addManifestCandidate(newManifests, synthMaster, resolvedHeaders, ev.ts || Date.now());
+          }
+        }
+
         const isAudioTrack = lower.includes('/audio/') || /audio.*\.m3u8/i.test(url);
         const isSubtitle =
           !isAudioTrack && (
@@ -114,55 +163,42 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
             providerConfig.subtitlePatterns.some((re) => re.test(url)) ||
             /\.vtt(\?|$)|\.srt(\?|$)|\.ass(\?|$)/i.test(url)
           );
+        const isDirectMp4 =
+          !isSubtitle && !isAudioTrack &&
+          /\.mp4(\?|$)/i.test(url) &&
+          !/init-.*\.mp4|\/init\.mp4/i.test(url) &&
+          ((providerConfig.mediaPatterns || []).some((re) => re.test(url)) || /hakunaymatata\.com/i.test(url));
         const isManifest =
-          !isSubtitle && !isAudioTrack && (
+          !isSubtitle && !isAudioTrack && !isDirectMp4 && (
             ev.tag === 'manifest' ||
             providerConfig.manifestPatterns.some((re) => re.test(url)) ||
             /\.m3u8(\?|$)|\.mpd(\?|$)|master\.txt/i.test(url)
           );
         const isApi =
-          !isManifest && !isSubtitle && !isAudioTrack &&
+          !isManifest && !isDirectMp4 && !isSubtitle && !isAudioTrack &&
           providerConfig.serverApiPatterns.some((re) => re.test(url));
 
-        if (!isManifest && !isAudioTrack && !isSubtitle && !isApi) continue;
+        if (!isManifest && !isDirectMp4 && !isAudioTrack && !isSubtitle && !isApi) continue;
 
         seenPathsRef.current.add(dedupeKey);
-        const headers = ev.headers || {};
-        const resolvedHeaders = {
-          referer: headers.referer || providerConfig.requiredHeaders?.referer || '',
-          origin: headers.origin || providerConfig.requiredHeaders?.origin || ''
-        };
 
         if (isAudioTrack) {
           newAudios.push({
             url,
-            label: dedupeKey.split('/').slice(-2).join('/') || 'Audio',
+            label: dedupeKey.split('/').slice(-2, -1)[0]?.toUpperCase() || 'Audio',
             headers: resolvedHeaders,
             ts: ev.ts || Date.now()
           });
         } else if (isSubtitle) {
           newSubtitles.push({
             url,
-            proxiedUrl: /\.vtt(\?|$)|\.srt(\?|$)/i.test(url) ? buildNativeProxyUrl(url, resolvedHeaders) : '',
+            proxiedUrl: /\.vtt(\?|$)/i.test(url) ? buildNativeProxyUrl(url, resolvedHeaders) : '',
             label: cleanSubtitleLabel(url, seenPathsRef.current.size),
             headers: resolvedHeaders,
             ts: ev.ts || Date.now()
           });
-        } else if (isManifest) {
-          const score = scoreManifestUrl(url);
-          if (score <= 0) continue;
-          const matchedServer = matchServerForUrl(providerConfig, url);
-          newManifests.push({
-            url,
-            dedupeKey,
-            score,
-            serverId: matchedServer?.id || 'default',
-            serverLabel: matchedServer?.label || providerConfig.label,
-            protocol: /\.mpd/i.test(url) ? 'dash' : 'hls',
-            headers: resolvedHeaders,
-            proxiedUrl: /\.mpd/i.test(url) ? url : buildNativeProxyUrl(url, resolvedHeaders),
-            ts: ev.ts || Date.now()
-          });
+        } else if (isManifest || isDirectMp4) {
+          addManifestCandidate(newManifests, url, resolvedHeaders, ev.ts || Date.now());
         } else if (isApi) {
           newApis.push({ url, ts: ev.ts || Date.now() });
         }
@@ -186,17 +222,22 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
             const existing = map.get(m.serverId) || {
               id: m.serverId,
               label: m.serverLabel,
+              priority: m.serverPriority,
               protocol: m.protocol,
               manifestUrl: m.url,
               proxiedUrl: m.proxiedUrl,
               manifestScore: m.score,
               headers: m.headers,
-              supports: { quality: true, audio: providerConfig.capabilities?.audio ?? false, subtitle: true },
+              supports: {
+                quality: m.protocol === 'hls',
+                audio: m.protocol === 'hls' && (providerConfig.capabilities?.audio ?? false),
+                subtitle: true
+              },
               qualities: [],
               audios: [],
               subtitles: []
             };
-            // Always prefer higher-scoring master/playlist manifest over variant sub-playlists!
+            // Always prefer higher-scoring master/playlist manifest (e.g. synthesized master.m3u8!)
             if (!existing.manifestUrl || m.score > (existing.manifestScore || 0)) {
               existing.manifestUrl = m.url;
               existing.proxiedUrl = m.proxiedUrl;
@@ -204,16 +245,31 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
               existing.protocol = m.protocol;
               existing.headers = m.headers;
             }
+            existing.priority = Math.max(existing.priority || 0, m.serverPriority || 0);
             map.set(m.serverId, existing);
           }
-          return Array.from(map.values()).sort((a, b) => (b.manifestScore || 0) - (a.manifestScore || 0));
+          return Array.from(map.values()).sort((a, b) => {
+            const pDiff = (b.priority || 0) - (a.priority || 0);
+            if (pDiff !== 0) return pDiff;
+            return (b.manifestScore || 0) - (a.manifestScore || 0);
+          });
         });
       }
       if (newAudios.length) {
         setAudios((prev) => [...prev, ...newAudios].slice(-12));
       }
       if (newSubtitles.length) {
-        setSubtitles((prev) => [...prev, ...newSubtitles].slice(-16));
+        setSubtitles((prev) => {
+          const seen = new Set(prev.map((s) => s.label));
+          const merged = [...prev];
+          for (const s of newSubtitles) {
+            if (!seen.has(s.label)) {
+              seen.add(s.label);
+              merged.push(s);
+            }
+          }
+          return merged.slice(-16);
+        });
       }
       if (newApis.length) {
         setServerApis((prev) => [...prev, ...newApis].slice(-10));
@@ -231,7 +287,7 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
     };
 
     poll();
-    const timer = window.setInterval(poll, 1500);
+    const timer = window.setInterval(poll, 1200);
     return () => {
       cancelled = true;
       window.clearInterval(timer);

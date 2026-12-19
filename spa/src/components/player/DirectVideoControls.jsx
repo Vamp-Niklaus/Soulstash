@@ -627,6 +627,18 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           >
             <img src={KARTOONS_ICONS.list} alt="quality" className="h-5 w-5 sm:h-6 sm:w-6 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
           </button>
+          {servers.length > 0 && (
+            <button
+              type="button"
+              className={TOP_ICON_BTN}
+              title={`Server (${servers.find((s) => s.id === activeServerId)?.label || servers[0]?.label || 'Default'})`}
+              aria-label="Servers"
+              aria-expanded={menu === 'servers'}
+              onClick={() => setMenu(menu === 'servers' ? null : 'servers')}
+            >
+              <i className="fas fa-server text-sm sm:text-base text-white" />
+            </button>
+          )}
           <button
             type="button"
             className={TOP_ICON_BTN}

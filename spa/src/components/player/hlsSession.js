@@ -215,6 +215,7 @@ export function startHlsSession({
   isTv = false,
   resumeRef = null,
   hlsRef = null,
+  preferredLang = 'hi',
   onManifest,
   onBuffered,
   onEscalate
@@ -283,10 +284,34 @@ export function startHlsSession({
       if (hlsRef) hlsRef.current = hls;
       video.__hls = hls; // lets seek helpers read the playlist duration without prop drilling
 
+      let pickedInitialAudio = false;
+      const tryPickPreferredAudio = () => {
+        if (pickedInitialAudio || !hls.audioTracks || hls.audioTracks.length === 0) return;
+        pickedInitialAudio = true;
+        const tracks = hls.audioTracks;
+        const norm = (t) => `${t?.lang || ''} ${t?.name || ''}`.toLowerCase();
+        const matchLang = (code) => {
+          if (code === 'hi') return tracks.findIndex((t) => /\b(hi|hin|hindi)\b/.test(norm(t)));
+          if (code === 'en') return tracks.findIndex((t) => /\b(en|eng|english)\b/.test(norm(t)));
+          return tracks.findIndex((t) => norm(t).includes(code));
+        };
+        let targetIdx = preferredLang ? matchLang(String(preferredLang).toLowerCase()) : -1;
+        if (targetIdx < 0 && preferredLang !== 'en') targetIdx = matchLang('en');
+        if (targetIdx >= 0 && hls.audioTrack !== targetIdx) {
+          console.info('[Soulstash Player] Auto-selecting audio track:', tracks[targetIdx]?.name || tracks[targetIdx]?.lang);
+          hls.audioTrack = targetIdx;
+        }
+      };
+
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (engine !== hls) return;
+        tryPickPreferredAudio();
         onManifest?.();
         safePlay(video);
+      });
+      hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
+        if (engine !== hls) return;
+        tryPickPreferredAudio();
       });
       hls.on(Hls.Events.FRAG_BUFFERED, () => {
         if (engine !== hls) return;

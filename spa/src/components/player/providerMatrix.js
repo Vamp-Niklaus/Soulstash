@@ -1,28 +1,27 @@
-// N-Dimensional Provider Knowledge Matrix (auto-curated from 78 MongoDB developer_logs dumps).
+// N-Dimensional Provider Knowledge Matrix (curated from 78 MongoDB dumps + Beta.3 coredump).
 //
 // Shape:
 //   providerId -> {
-//     id, label,
+//     id, label, priority,
+//     captcha?,
 //     embedHosts: string[],
 //     manifestPatterns: RegExp[],
+//     mediaPatterns?: RegExp[],
 //     subtitlePatterns: RegExp[],
 //     serverApiPatterns: RegExp[],
 //     requiredHeaders: { referer?: string, origin?: string },
 //     protocol: 'hls' | 'dash' | 'mp4' | 'embed',
-//     telemetryDialect: 'simple' | 'player_event' | 'vidly_event' | 'none',
-//     knownServers: Array<{ id, label, matchPattern?: RegExp, protocol?: string, supports?: { quality, audio, subtitle } }>,
+//     telemetryDialect: 'simple' | 'player_event' | 'vidly_event' | 'vidrift' | 'none',
+//     knownServers: Array<{ id, label, priority?, matchPattern?: RegExp, protocol?: string, supports?: { quality, audio, subtitle } }>,
 //     externalSubtitles: string[],
 //     capabilities: { play, pause, seek, quality, audio, subtitle, speed, aspect, servers }
 //   }
-//
-// As new dumps are analyzed or new servers are discovered at runtime, add/update entries here.
-// providerFactory.js consumes this file dynamically to bind the Kartoons-style Unified UI
-// to whichever stream + server is currently active.
 
 export const PROVIDER_MATRIX = {
   kartoons: {
     id: 'kartoons',
     label: 'Kartoons',
+    priority: 100,
     embedHosts: ['kartoons.me', 'kartoons.to'],
     manifestPatterns: [/\.m3u8/i, /master\.txt/i],
     subtitlePatterns: [/\.vtt/i, /\.srt/i],
@@ -31,7 +30,7 @@ export const PROVIDER_MATRIX = {
     protocol: 'hls',
     telemetryDialect: 'none',
     knownServers: [
-      { id: 'kartoons-main', label: 'Kartoons HLS', protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } }
+      { id: 'kartoons-main', label: 'Kartoons', priority: 100, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } }
     ],
     externalSubtitles: [],
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }
@@ -40,24 +39,47 @@ export const PROVIDER_MATRIX = {
   vidbolt: {
     id: 'vidbolt',
     label: 'VidBolt',
+    priority: 95,
     embedHosts: ['vidbolt.xyz'],
     manifestPatterns: [/api\.vidbolt\.cymru\/p\/.*\/(master|video|playlist)/i, /\.m3u8/i],
+    mediaPatterns: [/bcdnt\.hakunaymatata\.com\/.*\.mp4/i, /hakunaymatata\.com\/.*\.mp4/i],
     subtitlePatterns: [/api\.thesubtitledb\.org\/v1\//i, /img\.vidbolt\.cymru\/.*\/subs\/.*\.vtt/i, /api\.vidbolt\.cymru\/.*\/subs\//i, /\.vtt/i, /\.srt/i],
     serverApiPatterns: [/vidbolt\.xyz\/api\/resolve/i, /vidbolt\.xyz\/api\/skip/i],
     requiredHeaders: { referer: 'https://vidbolt.xyz/', origin: 'https://vidbolt.xyz' },
     protocol: 'hls',
     telemetryDialect: 'simple',
     knownServers: [
-      { id: 'vidbolt-cymru', label: 'Cymru HLS', matchPattern: /api\.vidbolt\.cymru/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
-      { id: 'vidbolt-default', label: 'VidBolt Default', protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } }
+      { id: 'vidbolt-cymru', label: 'Cymru', priority: 100, matchPattern: /api\.vidbolt\.cymru/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'vidbolt-atlas', label: 'Atlas', priority: 70, matchPattern: /hakunaymatata\.com/i, protocol: 'mp4', supports: { quality: false, audio: false, subtitle: true } }
     ],
     externalSubtitles: ['https://api.thesubtitledb.org/v1/by-tmdb/{type}/{tmdbId}'],
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }
+  },
+
+  vidrift: {
+    id: 'vidrift',
+    label: 'VidRift',
+    priority: 90,
+    embedHosts: ['embed.vidrift.net', 'vidrift.net'],
+    manifestPatterns: [/api\.nexora\d*\.top\/p\/.*\/(master|video|playlist)/i, /\.m3u8/i],
+    subtitlePatterns: [/img\.cloudnest\d*\.top\/.*\/subs\/.*\.vtt/i, /\/subs\/.*\.vtt/i, /\.vtt/i, /\.srt/i],
+    serverApiPatterns: [/embed\.vidrift\.net\/api\/source\//i],
+    requiredHeaders: { referer: 'https://embed.vidrift.net/', origin: 'https://embed.vidrift.net' },
+    protocol: 'hls',
+    telemetryDialect: 'vidrift',
+    knownServers: [
+      { id: 'vidrift-nexora', label: 'Nexora', priority: 95, matchPattern: /nexora\d*\.top/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'vidrift-orion', label: 'Orion', priority: 60, matchPattern: /provider=orion/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'vidrift-polaris', label: 'Polaris', priority: 65, matchPattern: /provider=polaris/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } }
+    ],
+    externalSubtitles: [],
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }
   },
 
   vidly: {
     id: 'vidly',
     label: 'Vidly',
+    priority: 88,
     embedHosts: ['vidly.pro'],
     manifestPatterns: [/api\.rousav\.tech\/p\/.*\/(master|video|playlist)/i, /\.m3u8/i],
     subtitlePatterns: [/simp\.rousav\.tech\/.*\/subs\/.*\.vtt/i, /api\.rousav\.tech\/.*\/subs\//i, /\.vtt/i, /\.srt/i],
@@ -66,7 +88,7 @@ export const PROVIDER_MATRIX = {
     protocol: 'hls',
     telemetryDialect: 'vidly_event',
     knownServers: [
-      { id: 'rousav-main', label: 'Rousav HLS', matchPattern: /api\.rousav\.tech/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } }
+      { id: 'rousav-main', label: 'Rousav', priority: 100, matchPattern: /api\.rousav\.tech/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } }
     ],
     externalSubtitles: [],
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }
@@ -75,54 +97,94 @@ export const PROVIDER_MATRIX = {
   filmu: {
     id: 'filmu',
     label: 'Filmu',
-    embedHosts: ['embed.filmu.in', 'vidly.pro'],
-    manifestPatterns: [/api\.rousav\.tech\/p\/.*\/(master|video|playlist)/i, /\.m3u8/i],
+    priority: 86,
+    embedHosts: ['embed.filmu.in', 'vidly.pro', 'vidfast.vc'],
+    manifestPatterns: [/api\.rousav\.tech\/p\/.*\/(master|video|playlist)/i, /moon\.goldenkite\.top\/vd/i, /\.m3u8/i],
     subtitlePatterns: [/simp\.rousav\.tech\/.*\/subs\/.*\.vtt/i, /api\.rousav\.tech\/.*\/subs\//i, /\.vtt/i, /\.srt/i],
     serverApiPatterns: [/vidly\.pro\/api\/sources/i, /vidly\.pro\/api\/thumbs/i],
     requiredHeaders: { referer: 'https://vidly.pro/', origin: 'https://vidly.pro' },
     protocol: 'hls',
     telemetryDialect: 'vidly_event',
     knownServers: [
-      { id: 'rousav-main', label: 'Rousav HLS', matchPattern: /api\.rousav\.tech/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } }
+      { id: 'rousav-main', label: 'Rousav', priority: 100, matchPattern: /api\.rousav\.tech/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'goldenkite', label: 'GoldenKite', priority: 70, matchPattern: /moon\.goldenkite\.top/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
     ],
     externalSubtitles: [],
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }
   },
 
-  vidout: {
-    id: 'vidout',
-    label: 'VIDOUT',
-    embedHosts: ['vidout.pages.dev', 'vidy.st'],
-    manifestPatterns: [/moon\.goldenkite\.top\/vd/i, /sun\d*\.warmsquare\.top/i, /\.m3u8/i],
+  vidnest: {
+    id: 'vidnest',
+    label: 'VidNest',
+    priority: 82,
+    embedHosts: ['vidnest.fun'],
+    manifestPatterns: [/pwcloud\.animanga\.fun\/hls\//i, /\.m3u8/i, /\.mpd/i],
     subtitlePatterns: [/\.vtt/i, /\.srt/i],
-    serverApiPatterns: [/raw\.githubusercontent\.com\/Watchout2025\/api\//i],
-    requiredHeaders: { referer: 'https://vidout.pages.dev/', origin: 'https://vidout.pages.dev' },
+    serverApiPatterns: [/vidnest\./i],
+    requiredHeaders: { referer: 'https://vidnest.fun/', origin: 'https://vidnest.fun' },
     protocol: 'hls',
-    telemetryDialect: 'none',
+    telemetryDialect: 'player_event',
     knownServers: [
-      { id: 'goldenkite', label: 'GoldenKite', matchPattern: /moon\.goldenkite\.top/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
-      { id: 'warmsquare', label: 'WarmSquare', matchPattern: /warmsquare\.top/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
-      { id: 'orion', label: 'Orion', matchPattern: /\/orion\//i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
-      { id: 'bigbang', label: 'BigBang', matchPattern: /\/bigbang\//i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
-      { id: 'kisskh', label: 'KissKH', matchPattern: /\/kisskh\//i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
+      { id: 'pwcloud', label: 'PWCloud', priority: 95, matchPattern: /pwcloud\.animanga\.fun/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } }
     ],
     externalSubtitles: [],
-    capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }
   },
 
   vidfast: {
     id: 'vidfast',
     label: 'vidfast',
-    embedHosts: ['vidfast.pro'],
+    priority: 80,
+    embedHosts: ['vidfast.pro', 'vidfast.vc'],
     manifestPatterns: [/moon\.goldenkite\.top\/vd/i, /sun\d*\.warmsquare\.top/i, /\.m3u8/i],
     subtitlePatterns: [/\.vtt/i, /\.srt/i],
-    serverApiPatterns: [/vidfast\.pro\/api\//i],
-    requiredHeaders: { referer: 'https://vidfast.pro/', origin: 'https://vidfast.pro' },
+    serverApiPatterns: [/vidfast\.(pro|vc)\/api\//i],
+    requiredHeaders: { referer: 'https://vidfast.vc/', origin: 'https://vidfast.vc' },
     protocol: 'hls',
     telemetryDialect: 'player_event',
     knownServers: [
-      { id: 'goldenkite', label: 'GoldenKite', matchPattern: /moon\.goldenkite\.top/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
-      { id: 'warmsquare', label: 'WarmSquare', matchPattern: /warmsquare\.top/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
+      { id: 'goldenkite', label: 'GoldenKite', priority: 85, matchPattern: /moon\.goldenkite\.top/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
+      { id: 'warmsquare', label: 'WarmSquare', priority: 80, matchPattern: /warmsquare\.top/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
+    ],
+    externalSubtitles: [],
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
+  },
+
+  cineverse: {
+    id: 'cineverse',
+    label: 'Cineverse',
+    priority: 75,
+    embedHosts: ['rozgarlelo.modiplay.xyz', 'modiplay.xyz', 'cineverse.'],
+    manifestPatterns: [/silverwavegroup\.space\/.*master\.txt/i, /master\.txt/i, /\.m3u8/i],
+    subtitlePatterns: [/subtitle_fetch\.php/i, /\.vtt/i, /\.srt/i],
+    serverApiPatterns: [/vsembed\.com\/api\//i],
+    requiredHeaders: { referer: 'https://rozgarlelo.modiplay.xyz/', origin: 'https://rozgarlelo.modiplay.xyz' },
+    protocol: 'hls',
+    telemetryDialect: 'none',
+    knownServers: [
+      { id: 'silverwave', label: 'SilverWave', priority: 85, matchPattern: /silverwavegroup\.space/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
+    ],
+    externalSubtitles: [],
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
+  },
+
+  vidout: {
+    id: 'vidout',
+    label: 'VIDOUT',
+    priority: 72,
+    embedHosts: ['vidout.pages.dev', 'vidy.st'],
+    manifestPatterns: [/mortgagerefinance\.cfd/i, /darkbright\d*\.top/i, /sooplive\.com/i, /img1\.hscow\.com/i, /moon\.goldenkite\.top\/vd/i, /\.m3u8/i, /master\.txt/i],
+    subtitlePatterns: [/acek-cdn\.com\/vtt\//i, /dramiyos-cdn\.com\/vtt\//i, /subtitles\.vidy\.st/i, /\.vtt/i, /\.srt/i],
+    serverApiPatterns: [/raw\.githubusercontent\.com\/Watchout2025\/api\//i],
+    requiredHeaders: { referer: 'https://vidout.pages.dev/', origin: 'https://vidout.pages.dev' },
+    protocol: 'hls',
+    telemetryDialect: 'none',
+    knownServers: [
+      { id: 'vidout-refinance', label: 'Alpha', priority: 90, matchPattern: /mortgagerefinance\.cfd/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
+      { id: 'vidout-img1', label: 'Beta', priority: 82, matchPattern: /img1\.hscow\.com/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
+      { id: 'vidout-maple', label: 'Maple', priority: 78, matchPattern: /darkbright\d*\.top/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
+      { id: 'vidout-soop', label: 'Gamma', priority: 70, matchPattern: /sooplive\.com/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
+      { id: 'vidout-rousav-img', label: 'Mirror', priority: 20, matchPattern: /img\.rousav\.tech/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: false } }
     ],
     externalSubtitles: [],
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
@@ -131,6 +193,7 @@ export const PROVIDER_MATRIX = {
   vidlink: {
     id: 'vidlink',
     label: 'VidLink',
+    priority: 68,
     embedHosts: ['vidlink.pro'],
     manifestPatterns: [/\.mpd/i, /\.m3u8/i],
     subtitlePatterns: [/cacdn\.hakunaymatata\.com\/subtitle\//i, /\.srt/i, /\.vtt/i],
@@ -139,9 +202,9 @@ export const PROVIDER_MATRIX = {
     protocol: 'dash',
     telemetryDialect: 'player_event',
     knownServers: [
-      { id: 'flooderrr-dash', label: 'Flooderrr DASH', matchPattern: /flooderrr\.store/i, protocol: 'dash', supports: { quality: true, audio: true, subtitle: true } },
-      { id: 'mercury', label: 'Mercury', matchPattern: /\/mercury/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
-      { id: 'venus', label: 'Venus', matchPattern: /\/venus/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
+      { id: 'flooderrr-dash', label: 'Flooderrr DASH', priority: 40, matchPattern: /flooderrr\.store/i, protocol: 'dash', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'mercury', label: 'Mercury', priority: 70, matchPattern: /\/mercury/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
+      { id: 'venus', label: 'Venus', priority: 65, matchPattern: /\/venus/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
     ],
     externalSubtitles: [],
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }
@@ -150,6 +213,7 @@ export const PROVIDER_MATRIX = {
   vidsrc_pm: {
     id: 'vidsrc_pm',
     label: 'VidSrc PM',
+    priority: 60,
     embedHosts: ['vidsrc.pm', 'vidprime.top'],
     manifestPatterns: [/\.m3u8/i, /\.mpd/i],
     subtitlePatterns: [/rest\.opensubtitles\.org\//i, /\.vtt/i, /\.srt/i],
@@ -158,30 +222,34 @@ export const PROVIDER_MATRIX = {
     protocol: 'embed',
     telemetryDialect: 'none',
     knownServers: [
-      { id: 'vidora', label: 'Vidora', matchPattern: /\/vidora\//i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
+      { id: 'vidora', label: 'Vidora', priority: 60, matchPattern: /\/vidora\//i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
     ],
     externalSubtitles: [],
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
   },
 
-  vidnest: {
-    id: 'vidnest',
-    label: 'VidNest',
-    embedHosts: ['vidnest.fun'],
-    manifestPatterns: [/\.m3u8/i, /\.mpd/i],
-    subtitlePatterns: [/\.vtt/i, /\.srt/i],
-    serverApiPatterns: [/vidnest\./i],
-    requiredHeaders: {},
-    protocol: 'embed',
-    telemetryDialect: 'player_event',
-    knownServers: [],
+  framextv: {
+    id: 'framextv',
+    label: 'FrameXTV',
+    priority: 50,
+    embedHosts: ['framextv.cc', 'vidly.pro'],
+    manifestPatterns: [/api\.rousav\.tech\/p\/.*\/(master|video|playlist)/i, /\.m3u8/i],
+    subtitlePatterns: [/simp\.rousav\.tech\/.*\/subs\/.*\.vtt/i, /\.vtt/i, /\.srt/i],
+    serverApiPatterns: [/vidly\.pro\/api\/sources/i],
+    requiredHeaders: { referer: 'https://vidly.pro/', origin: 'https://vidly.pro' },
+    protocol: 'hls',
+    telemetryDialect: 'vidly_event',
+    knownServers: [
+      { id: 'rousav-main', label: 'Rousav', priority: 95, matchPattern: /api\.rousav\.tech/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } }
+    ],
     externalSubtitles: [],
-    capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: false }
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }
   },
 
   '2embed': {
     id: '2embed',
     label: '2Embed',
+    priority: 30,
     embedHosts: ['2embed.cc', 'www.2embed.cc'],
     manifestPatterns: [/moon\.goldenkite\.top\/vd/i, /\.m3u8/i],
     subtitlePatterns: [/\.vtt/i, /\.srt/i],
@@ -190,7 +258,7 @@ export const PROVIDER_MATRIX = {
     protocol: 'hls',
     telemetryDialect: 'none',
     knownServers: [
-      { id: 'goldenkite', label: 'GoldenKite', matchPattern: /moon\.goldenkite\.top/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
+      { id: 'goldenkite', label: 'GoldenKite', priority: 60, matchPattern: /moon\.goldenkite\.top/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
     ],
     externalSubtitles: [],
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
@@ -199,6 +267,8 @@ export const PROVIDER_MATRIX = {
   autoembed: {
     id: 'autoembed',
     label: 'AutoEmbed',
+    priority: 10,
+    captcha: true,
     embedHosts: ['autoembed.co', 'autoembed.me', 'player.autoembed.me'],
     manifestPatterns: [/\.m3u8/i, /\.mpd/i],
     subtitlePatterns: [/\.vtt/i, /\.srt/i],
@@ -211,26 +281,13 @@ export const PROVIDER_MATRIX = {
     capabilities: { play: false, pause: false, seek: false, quality: false, audio: false, subtitle: false, speed: false, aspect: false, servers: false }
   },
 
-  framextv: {
-    id: 'framextv',
-    label: 'FrameXTV',
-    embedHosts: ['framextv.cc'],
-    manifestPatterns: [/\.m3u8/i, /\.mpd/i],
-    subtitlePatterns: [/\.vtt/i, /\.srt/i],
-    serverApiPatterns: [],
-    requiredHeaders: { referer: 'https://framextv.cc/', origin: 'https://framextv.cc' },
-    protocol: 'embed',
-    telemetryDialect: 'none',
-    knownServers: [],
-    externalSubtitles: [],
-    capabilities: { play: false, pause: false, seek: false, quality: false, audio: false, subtitle: false, speed: false, aspect: false, servers: false }
-  },
-
   generic: {
     id: 'generic',
     label: 'Stream',
+    priority: 5,
     embedHosts: [],
     manifestPatterns: [/\.m3u8/i, /\.mpd/i, /master\.txt/i],
+    mediaPatterns: [/\.mp4(\?|$)/i],
     subtitlePatterns: [/\.vtt/i, /\.srt/i, /\.ass/i],
     serverApiPatterns: [],
     requiredHeaders: {},
@@ -241,6 +298,31 @@ export const PROVIDER_MATRIX = {
     capabilities: { play: false, pause: false, seek: false, quality: false, audio: false, subtitle: false, speed: false, aspect: false, servers: false }
   }
 };
+
+/** Generate a clean, user-friendly server name instead of raw random CDN hostnames. */
+export function friendlyServerLabel(urlOrHost) {
+  const s = String(urlOrHost || '').toLowerCase();
+  if (s.includes('vidbolt.cymru')) return 'Cymru';
+  if (s.includes('api.rousav.tech')) return 'Rousav';
+  if (s.includes('img.rousav.tech')) return 'Mirror';
+  if (s.includes('nexora')) return 'Nexora';
+  if (s.includes('pwcloud')) return 'PWCloud';
+  if (s.includes('goldenkite')) return 'GoldenKite';
+  if (s.includes('warmsquare')) return 'WarmSquare';
+  if (s.includes('silverwave')) return 'SilverWave';
+  if (s.includes('hakunaymatata')) return 'Atlas';
+  if (s.includes('mortgagerefinance')) return 'Alpha';
+  if (s.includes('img1.hscow')) return 'Beta';
+  if (s.includes('darkbright')) return 'Maple';
+  if (s.includes('sooplive')) return 'Gamma';
+  if (s.includes('flooderrr')) return 'Flooderrr';
+  try {
+    const host = new URL(urlOrHost).hostname.replace(/^www\./, '').replace(/^api\./, '');
+    const core = host.split('.')[0];
+    if (core && core.length <= 14) return core.charAt(0).toUpperCase() + core.slice(1);
+  } catch (_) {}
+  return 'Server';
+}
 
 /** Resolve a provider config from a source object or URL. */
 export function resolveProviderConfig(sourceOrUrl) {
@@ -282,10 +364,16 @@ export function matchServerForUrl(providerConfig, url) {
   } catch (_) {
     host = 'captured';
   }
+  const proto = /\.mpd(\?|$)/i.test(u) ? 'dash' : /\.mp4(\?|$)/i.test(u) ? 'mp4' : 'hls';
   return {
     id: `srv-${host.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`,
-    label: host.replace(/^www\./, ''),
-    protocol: /\.mpd/i.test(u) ? 'dash' : 'hls',
-    supports: { quality: true, audio: providerConfig.capabilities?.audio ?? false, subtitle: true }
+    label: friendlyServerLabel(u),
+    priority: proto === 'hls' ? 65 : proto === 'mp4' ? 55 : 30,
+    protocol: proto,
+    supports: {
+      quality: proto === 'hls',
+      audio: proto === 'hls' && (providerConfig.capabilities?.audio ?? false),
+      subtitle: true
+    }
   };
 }
