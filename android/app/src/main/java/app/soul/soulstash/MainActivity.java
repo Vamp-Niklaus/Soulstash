@@ -16,10 +16,8 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.webkit.ConsoleMessage;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.content.Intent;
 import android.net.Uri;
@@ -28,13 +26,6 @@ import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.BridgeWebViewClient;
-import com.getcapacitor.JSObject;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Deque;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
 
 public class MainActivity extends BridgeActivity {
     private View customView;
@@ -42,9 +33,6 @@ public class MainActivity extends BridgeActivity {
     private float currentScale = 1.0f;
     private boolean playerImmersive = false;
     private OrientationEventListener orientationListener;
-    private volatile boolean devSnifferEnabled = false;
-    private static final int MAX_DEV_SNIFFER_EVENTS = 600;
-    private final Deque<JSObject> devSnifferEvents = new ArrayDeque<>();
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -53,7 +41,6 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NativeTapPlugin.class);
         registerPlugin(ApkUpdaterPlugin.class);
         registerPlugin(LbChallengePlugin.class);
-        registerPlugin(DevSnifferPlugin.class);
 
         super.onCreate(savedInstanceState);
 
@@ -273,21 +260,6 @@ public class MainActivity extends BridgeActivity {
                 }
 
                 @Override
-                public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
-                    if (devSnifferEnabled && consoleMessage != null) {
-                        JSObject event = new JSObject();
-                        event.put("kind", "console");
-                        event.put("ts", System.currentTimeMillis());
-                        event.put("level", consoleMessage.messageLevel() != null ? consoleMessage.messageLevel().name() : "LOG");
-                        event.put("message", truncateDevValue(consoleMessage.message(), 800));
-                        event.put("sourceId", truncateDevValue(consoleMessage.sourceId(), 300));
-                        event.put("lineNumber", consoleMessage.lineNumber());
-                        recordDevSnifferEvent(event);
-                    }
-                    return super.onConsoleMessage(consoleMessage);
-                }
-
-                @Override
                 public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
                     // Embedded players open popups and new tabs for ads and external links. Never create the
                     // window, so nothing is handed to Capacitor (which would open the browser).
@@ -317,14 +289,6 @@ public class MainActivity extends BridgeActivity {
             //  - Embedded frames (players): http/https pages load inside the frame itself, including redirects
             //    and link clicks. Other schemes (intent:, market:, mailto:, tel:, app deep links) are dropped.
             this.bridge.getWebView().setWebViewClient(new BridgeWebViewClient(this.bridge) {
-                @Override
-                public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                    if (devSnifferEnabled && request != null && request.getUrl() != null) {
-                        recordDevNetworkRequest(request);
-                    }
-                    return super.shouldInterceptRequest(view, request);
-                }
-
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                     Uri uri = request.getUrl();
@@ -358,100 +322,6 @@ public class MainActivity extends BridgeActivity {
                 }
             });
         }
-    }
-
-    public void setDevSnifferEnabled(boolean enabled) {
-        this.devSnifferEnabled = enabled;
-        if (!enabled) {
-            clearDevSnifferEvents();
-        }
-    }
-
-    public List<JSObject> getDevSnifferEvents(boolean drain) {
-        synchronized (devSnifferEvents) {
-            List<JSObject> out = new ArrayList<>(devSnifferEvents);
-            if (drain) {
-                devSnifferEvents.clear();
-            }
-            return out;
-        }
-    }
-
-    public void clearDevSnifferEvents() {
-        synchronized (devSnifferEvents) {
-            devSnifferEvents.clear();
-        }
-    }
-
-    private void recordDevSnifferEvent(JSObject event) {
-        synchronized (devSnifferEvents) {
-            while (devSnifferEvents.size() >= MAX_DEV_SNIFFER_EVENTS) {
-                devSnifferEvents.removeFirst();
-            }
-            devSnifferEvents.addLast(event);
-        }
-    }
-
-    private void recordDevNetworkRequest(WebResourceRequest request) {
-        String url = request.getUrl().toString();
-        String lower = url.toLowerCase(Locale.ROOT);
-        // Skip noisy app-local static assets and images/fonts so the buffer focuses on streams, subtitles, and API calls.
-        if (lower.startsWith("data:") || lower.startsWith("blob:")
-                || lower.startsWith("https://image.tmdb.org/")
-                || lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
-                || lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".svg")
-                || lower.endsWith(".woff") || lower.endsWith(".woff2") || lower.endsWith(".ttf")
-                || lower.endsWith(".css")) {
-            return;
-        }
-        String tag = classifyDevUrl(lower);
-        JSObject event = new JSObject();
-        event.put("kind", "network");
-        event.put("ts", System.currentTimeMillis());
-        event.put("method", request.getMethod() != null ? request.getMethod() : "GET");
-        event.put("url", truncateDevValue(url, 1200));
-        event.put("isMainFrame", request.isForMainFrame());
-        event.put("tag", tag);
-
-        Map<String, String> headers = request.getRequestHeaders();
-        if (headers != null && !headers.isEmpty()) {
-            JSObject capturedHeaders = new JSObject();
-            for (Map.Entry<String, String> entry : headers.entrySet()) {
-                String k = entry.getKey() == null ? "" : entry.getKey().toLowerCase(Locale.ROOT);
-                if (k.equals("referer") || k.equals("origin") || k.equals("accept") || k.equals("range") || k.equals("content-type")) {
-                    capturedHeaders.put(k, truncateDevValue(entry.getValue(), 400));
-                }
-            }
-            if (capturedHeaders.length() > 0) {
-                event.put("headers", capturedHeaders);
-            }
-        }
-        recordDevSnifferEvent(event);
-    }
-
-    private static String classifyDevUrl(String lowerUrl) {
-        if (lowerUrl.contains(".m3u8") || lowerUrl.contains(".mpd") || lowerUrl.contains("master.txt") || lowerUrl.contains("/playlist")) {
-            return "manifest";
-        }
-        if (lowerUrl.contains(".vtt") || lowerUrl.contains(".srt") || lowerUrl.contains(".ass") || lowerUrl.contains("subtitle") || lowerUrl.contains("caption")) {
-            return "subtitle";
-        }
-        if (lowerUrl.contains(".mp4") || lowerUrl.contains(".mkv") || lowerUrl.contains(".webm") || lowerUrl.contains(".m4s") || lowerUrl.contains(".ts?")) {
-            return "media";
-        }
-        if (lowerUrl.contains("/api/") || lowerUrl.contains("graphql") || lowerUrl.contains(".json") || lowerUrl.contains("source") || lowerUrl.contains("stream") || lowerUrl.contains("server")) {
-            return "api";
-        }
-        if (lowerUrl.endsWith(".js") || lowerUrl.contains(".js?")) {
-            return "script";
-        }
-        return "other";
-    }
-
-    private static String truncateDevValue(String value, int maxLen) {
-        if (value == null) return "";
-        if (value.length() <= maxLen) return value;
-        return value.substring(0, maxLen) + "...";
     }
 
     // Pages that belong to the app itself. Everything else is never opened outside the app.

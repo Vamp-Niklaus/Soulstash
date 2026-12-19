@@ -20,16 +20,7 @@ import {
 } from '../../api/kartoons.js';
 import { findKartoonsMatch } from '../../utils/kartoonsSearch.js';
 import { useAppLayoutMode } from '../../hooks/useAppLayoutMode.js';
-import { useAuthSession } from '../../hooks/useAuthSession.js';
 import { restoreAppOrientation } from '../../utils/rotation.js';
-import {
-  DevSniffer,
-  drainNativeSnifferLogs,
-  isNativeApk,
-  safeSerializeDevValue,
-  uploadDeveloperLog,
-  useDeveloperMode
-} from '../../utils/devMode.js';
 
 function computeInlineCapable() {
   return false;
@@ -79,14 +70,6 @@ import { saveWatchProgress, removeWatchProgress, advanceToNextEpisodeOrRemove, g
 import { loadHlsJs, startHlsSession, safePlay } from './hlsSession.js';
 
 export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpisode }) {
-  const auth = useAuthSession();
-  const [devMode] = useDeveloperMode();
-  const devCaptureActive = isNativeApk() && auth.isLoggedIn && auth.user?.admin === true && devMode;
-  const [devDumpStatus, setDevDumpStatus] = useState(null);
-  const devDumpStatusTimerRef = useRef(0);
-  const devPostMessagesRef = useRef([]);
-  const devUiEventsRef = useRef([]);
-  const devFlushingRef = useRef(false);
   const isValidRequest = Boolean(request?.tmdbId || request?.kartoonsSlug || request?.kartoonsEpisodeId);
   const initialAnimeCache = useMemo(() => getCachedAnimeIds(request), [request]);
   const [selectedGroup, setSelectedGroup] = useState(request?.isTrailer ? 'subbed' : 'hindi');
@@ -274,7 +257,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       if (directPlaybackRef.current) setNativeChrome(true);
     }
   });
-  const gestureOn = presentation === 'fullscreen' && !isTv;
+  const gestureOn = false;
 
   const [tvControlsVisible, setTvControlsVisible] = useState(true);
   const tvHideTimerRef = useRef(null);
@@ -1670,120 +1653,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     displayedSources[0];
   const activeSource = displayedSources.find((source) => source.url === activeUrl) || defaultSource;
 
-  const pushDevUiEvent = useCallback((type, detail = null) => {
-    if (!devCaptureActive) return;
-    const list = devUiEventsRef.current;
-    if (list.length >= 250) list.shift();
-    list.push({ ts: Date.now(), type, detail: detail ? safeSerializeDevValue(detail, 400) : undefined });
-  }, [devCaptureActive]);
-
-  const showDevDumpStatus = useCallback((text, tone = 'info', ms = 4000) => {
-    setDevDumpStatus({ text, tone });
-    window.clearTimeout(devDumpStatusTimerRef.current);
-    devDumpStatusTimerRef.current = window.setTimeout(() => setDevDumpStatus(null), ms);
-  }, []);
-
-  useEffect(() => () => {
-    window.clearTimeout(devDumpStatusTimerRef.current);
-  }, []);
-
-  const flushDeveloperLog = useCallback(async (reason = 'manual', overrideSource = null, overrideUrl = '') => {
-    if (!devCaptureActive || devFlushingRef.current) return false;
-    const src = overrideSource || activeSource;
-    const url = overrideUrl || activeUrl || '';
-    devFlushingRef.current = true;
-    if (reason === 'manual') showDevDumpStatus('Sending...', 'info', 10000);
-    try {
-      const { networkEvents, consoleEvents } = await drainNativeSnifferLogs();
-      const postMessages = devPostMessagesRef.current.splice(0, devPostMessagesRef.current.length);
-      const uiEvents = devUiEventsRef.current.splice(0, devUiEventsRef.current.length);
-      if (!networkEvents.length && !consoleEvents.length && !postMessages.length && !uiEvents.length) {
-        if (reason === 'manual') showDevDumpStatus('No logs yet', 'info', 3000);
-        return false;
-      }
-      await uploadDeveloperLog({
-        provider: src?.label || src?.id || 'unknown',
-        sourceId: src?.id || '',
-        streamUrl: url,
-        mediaTitle: request?.seriesTitle || request?.title || '',
-        mediaType: request?.mediaType || '',
-        tmdbId: String(request?.tmdbId || request?.kartoonsSlug || ''),
-        season: Number(request?.seasonNumber || 0) || 0,
-        episode: Number(request?.episodeNumber || 0) || 0,
-        reason,
-        appVersion: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '',
-        platform: Capacitor.getPlatform(),
-        viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 },
-        networkEvents,
-        consoleEvents,
-        postMessages,
-        uiEvents
-      });
-      if (reason === 'manual') {
-        showDevDumpStatus(`Sent ${networkEvents.length}n/${postMessages.length}m`, 'ok', 4000);
-      }
-      return true;
-    } catch (err) {
-      if (reason === 'manual') {
-        const msg = String(err?.status || '') + (err?.message ? ` ${err.message}` : '');
-        showDevDumpStatus(`Err: ${msg.trim().slice(0, 48) || 'failed'}`, 'err', 6000);
-      }
-      return false;
-    } finally {
-      devFlushingRef.current = false;
-    }
-  }, [devCaptureActive, activeSource, activeUrl, request, showDevDumpStatus]);
-
-  const flushDevLogRef = useRef(flushDeveloperLog);
-  flushDevLogRef.current = flushDeveloperLog;
-  const prevDevSourceRef = useRef({ source: null, url: '' });
-
-  useEffect(() => {
-    if (!devCaptureActive) {
-      DevSniffer.setEnabled?.({ enabled: false }).catch(() => {});
-      return undefined;
-    }
-    DevSniffer.clearLogs?.().catch(() => {});
-    DevSniffer.setEnabled?.({ enabled: true }).catch(() => {});
-    devPostMessagesRef.current = [];
-    devUiEventsRef.current = [];
-    const onMsg = (event) => {
-      const list = devPostMessagesRef.current;
-      if (list.length >= 250) list.shift();
-      list.push({
-        ts: Date.now(),
-        origin: event?.origin || '',
-        data: safeSerializeDevValue(event?.data, 800)
-      });
-    };
-    window.addEventListener('message', onMsg);
-    return () => {
-      window.removeEventListener('message', onMsg);
-      flushDevLogRef.current?.('close', prevDevSourceRef.current.source, prevDevSourceRef.current.url);
-      DevSniffer.setEnabled?.({ enabled: false }).catch(() => {});
-    };
-  }, [devCaptureActive]);
-
-  useEffect(() => {
-    if (!devCaptureActive) return;
-    const prev = prevDevSourceRef.current;
-    if (prev.url && prev.url !== activeUrl) {
-      flushDevLogRef.current?.('source_switch', prev.source, prev.url);
-    }
-    prevDevSourceRef.current = { source: activeSource, url: activeUrl };
-    if (activeUrl) {
-      pushDevUiEvent('source_selected', { provider: activeSource?.label || '', url: activeUrl });
-    }
-  }, [devCaptureActive, activeUrl, activeSource, pushDevUiEvent]);
-
-  useEffect(() => {
-    pushDevUiEvent('menu_toggle', { open: menuOpen });
-  }, [menuOpen, pushDevUiEvent]);
-
-  useEffect(() => {
-    pushDevUiEvent('direct_controls', { shown: directControlsShown, nativeChrome });
-  }, [directControlsShown, nativeChrome, pushDevUiEvent]);
-
   // Confirm active playback after a few seconds without failure so auto-selected streams
   // are remembered per item and counted once per session without crediting broken sources.
   useEffect(() => {
@@ -2434,8 +2303,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onToggleFullscreen={inlineOpen ? enterPlayerFullscreen : (inlineCapableRef.current ? exitPlayerFullscreen : toggleUnifiedFs)}
                 fullscreenActive={inlineCapableRef.current ? !inlineOpen : isUnifiedFs}
                 onNextEpisode={canShowNextEpisode ? handleNextEpisodeClick : undefined}
-                gestureBind={Capacitor.isNativePlatform() && gestureOn ? gestures.bind : null}
-                controlChrome={Capacitor.isNativePlatform() && gestureOn}
+                gestureBind={null}
+                controlChrome={false}
                 chromeOpen={nativeChrome}
                 onHideChrome={() => setNativeChrome(false)}
                 onShownChange={setDirectControlsShown}
@@ -2487,7 +2356,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               onLoad={() => {
                 focusZoneRef.current = 'playback';
                 console.log('[Soulstash Player Debug] Iframe loaded for URL:', activeUrl);
-                pushDevUiEvent('iframe_load', { url: activeUrl });
                 setIsStreamLoading(false);
                 setVerifiedUrls((prev) => new Set(prev).add(activeUrl));
 
@@ -2523,7 +2391,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               }}
               onError={(e) => {
                 console.log('[Soulstash Player Debug] Iframe error for URL:', activeUrl, e);
-                pushDevUiEvent('iframe_error', { url: activeUrl });
                 setIsStreamLoading(false);
                 handleIframeError(activeUrl);
               }}
@@ -2573,29 +2440,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       )}
 
       {/* Watching: small floating Menu button in top-left (positioned below stream title/year, auto-hides after 2s) */}
-      {devCaptureActive && !menuOpen && (
-        <div
-          className="absolute right-3 z-20 flex items-center gap-2"
-          style={{ top: inlineOpen ? '8px' : (isAndroid ? '48px' : '56px') }}
-        >
-          <button
-            type="button"
-            data-player-action="true"
-            onClick={() => flushDeveloperLog('manual')}
-            aria-label="Send developer log dump"
-            className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm ${
-              devDumpStatus?.tone === 'err'
-                ? 'border-red-400/70 bg-red-950/90 text-red-200'
-                : devDumpStatus?.tone === 'ok'
-                  ? 'border-emerald-400/70 bg-emerald-950/90 text-emerald-200'
-                  : 'border-amber-400/50 bg-black/80 text-amber-200 hover:bg-amber-500/20'
-            }`}
-          >
-            <i className={`fas ${devDumpStatus?.tone === 'ok' ? 'fa-check' : devDumpStatus?.tone === 'err' ? 'fa-exclamation-triangle' : 'fa-bug'} text-[10px]`} />
-            <span className="max-w-44 truncate">{devDumpStatus?.text || 'Send Dump'}</span>
-          </button>
-        </div>
-      )}
       {!menuOpen && (
         <div
           className={`absolute left-3 z-20 flex items-center gap-2 transition-opacity duration-300 ${
