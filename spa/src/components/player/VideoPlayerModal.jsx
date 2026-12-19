@@ -99,6 +99,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const [unifiedOverrideUrl, setUnifiedOverrideUrl] = useState('');
   const [unifiedError, setUnifiedError] = useState('');
   const [preferredAudioLang, setPreferredAudioLang] = useState('hi');
+  const preferredQualityRef = useRef(0);
+  const [prodWaitTimedOut, setProdWaitTimedOut] = useState(false);
   const [activeServerId, setActiveServerId] = useState(null);
   const [matrixOpen, setMatrixOpen] = useState(false);
   const [devDumpStatus, setDevDumpStatus] = useState(null);
@@ -266,7 +268,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, [activeUrl, iframeReloadKey]);
 
   const gestures = usePlayerGestures({
-    enabled: presentation === 'fullscreen' && !isTv && !menuOpen && !nativeChrome && !directControlsShown,
+    // Merge gestures seamlessly with Unified/Stremio controls (playerGestures already ignores touches on buttons/sliders/menus!).
+    enabled: presentation === 'fullscreen' && !isTv && !menuOpen,
     videoRef: directVideoRef,
     boxRef: mediaAreaRef,
     passClickRef,
@@ -1894,7 +1897,17 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     setActiveServerId(null);
     autoUnifiedDoneForUrlRef.current = '';
     failedUnifiedUrlsRef.current = new Set();
+    setProdWaitTimedOut(false);
   }, [activeUrl]);
+
+  // Safety timer so Production Mode reveals Native iframe if no direct HLS/MP4 is captured within 9s
+  useEffect(() => {
+    if (!prodMode || !activeUrl || unifiedOverrideUrl || isDirectMediaUrl(activeUrl)) {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setProdWaitTimedOut(true), 9000);
+    return () => window.clearTimeout(timer);
+  }, [prodMode, activeUrl, unifiedOverrideUrl]);
 
   const effectiveUrl = unifiedOverrideUrl || activeUrl;
   const canUseVideoJs = Boolean(unifiedOverrideUrl) || isDirectMediaUrl(activeUrl);
@@ -1986,6 +1999,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         const target = lang.bestEntry;
         if (!target) return;
         setPreferredAudioLang(String(lang.code || 'hi').toLowerCase());
+        const qm = String(lang.quality || '').match(/(\d{3,4})/);
+        if (qm) preferredQualityRef.current = Number(qm[1]);
         setActiveServerId(`probe-${target.providerId}-${target.serverId}`);
         setUnifiedError('');
         setUnifiedOverrideUrl(lang.playUrl || target.proxiedUrl || target.manifestUrl);
@@ -2070,7 +2085,32 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         server: curSrv?.label || providerAdapter.activeServer?.id || '',
         url: failedUrl
       });
-      // In Production Mode, automatically fall forward to the next verified working server
+      // Language + Quality-aware fallback:
+      // 1) First try another working server that ALSO offers preferredAudioLang (closest/highest quality!)
+      // 2) Only if none match preferredAudioLang, fall back to any other working server.
+      const qNum = (q) => {
+        const s = String(q || '').toUpperCase();
+        if (s.includes('4K') || s.includes('2160')) return 2160;
+        const m = s.match(/(\d{3,4})/);
+        return m ? Number(m[1]) : 0;
+      };
+      const wantLang = String(preferredAudioLang || 'hi').toLowerCase();
+      const wantQ = preferredQualityRef.current || 1080;
+      const langMatches = (probedLanguages || [])
+        .filter((l) => l.code === wantLang && l.playUrl && l.playUrl !== failedUrl && !failedUnifiedUrlsRef.current.has(l.playUrl))
+        .sort((a, b) => {
+          const da = Math.abs(qNum(a.quality) - wantQ);
+          const db = Math.abs(qNum(b.quality) - wantQ);
+          return da - db || qNum(b.quality) - qNum(a.quality);
+        });
+      if (langMatches.length > 0 && (prodMode || unifiedOverrideRef.current)) {
+        const pick = langMatches[0];
+        setActiveServerId(`probe-${pick.bestEntry?.providerId}-${pick.bestEntry?.serverId}`);
+        setUnifiedError('');
+        setUnifiedOverrideUrl(pick.playUrl);
+        pushDevUiEvent('lang_fallback', { lang: wantLang, quality: pick.quality, server: pick.bestEntry?.serverLabel });
+        return;
+      }
       if (prodMode) {
         const nextSrv = mergedUnifiedServers.find((s) => {
           const u = s.proxiedUrl || s.manifestUrl || '';
@@ -2859,7 +2899,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 handleIframeError(activeUrl);
               }}
               className={`h-full w-full border-0 bg-black ${activeSource?.id?.includes('cinesu') ? 'cine-crop-iframe' : ''}`}
-              style={{ backgroundColor: 'black' }}
+              style={{
+                backgroundColor: 'black',
+                opacity: (prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !prodWaitTimedOut) ? 0 : 1,
+                pointerEvents: (prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !prodWaitTimedOut) ? 'none' : 'auto'
+              }}
               // Omit fullscreen on Android APK so the source's own fullscreen button cannot hijack Top Layer and hide our Menu; allow true fullscreen on web.
               allow={Capacitor.isNativePlatform()
                 ? 'autoplay *; encrypted-media *; picture-in-picture *; display-capture *'
@@ -2868,6 +2912,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               referrerPolicy={activeUrl.includes('youtube.com') || activeUrl.includes('youtube-nocookie.com') || activeUrl.includes('kartoons') ? 'strict-origin-when-cross-origin' : 'no-referrer'}
               title="Soulstash Player"
             />
+            {prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !prodWaitTimedOut && (
+              <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black">
+                <img src="/kartoons-icons/running.gif" alt="Loading..." className="h-14 w-14 object-contain" />
+                <div className="text-xs font-medium tracking-widest text-white/60 uppercase">
+                  Finding best stream…
+                </div>
+              </div>
+            )}
             </div>
             {gestureOn && Capacitor.isNativePlatform() && (
               <div

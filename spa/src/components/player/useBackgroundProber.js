@@ -261,7 +261,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
             tmdbId: request?.tmdbId || '',
             season: Number(request?.seasonNumber || 0) || 0,
             episode: Number(request?.episodeNumber || 0) || 0,
-            timeoutMs: cfg.id === 'vidbolt' ? 12000 : 9000
+            timeoutMs: cfg.id === 'vidbolt' ? 15000 : 9500
           });
           if (cancelled) break;
           const streams = Array.isArray(res?.streams) ? res.streams : [];

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { handleDirectOverlayKey, seekVideo, changeVideoVolume } from './directOverlayNav.js';
 import { getMediaDuration, seekTo } from './hlsSession.js';
 import { applyPlayerPrefs, saveRatePref, saveVolumePref } from './playerPrefs.js';
+import { normalizeLanguage } from './precisionMatrix.js';
 import { Capacitor } from '@capacitor/core';
 
 const isNative = Capacitor.isNativePlatform();
@@ -495,19 +496,49 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     audio: {
       title: 'Audio',
       items: (() => {
-        const localItems = audioTracks.map((t, i) => ({
-          label: t.name || t.lang || `Audio ${i + 1}`,
-          value: currentLevel ? levelLabel(currentLevel) : 'Active',
-          active: hls?.audioTrack === i,
-          onSelect: () => { if (hls) hls.audioTrack = i; }
-        }));
-        const remoteItems = (extraLanguages || []).map((lang) => ({
-          label: lang.name,
-          value: [lang.quality, lang.sourceLabel].filter(Boolean).join(' · '),
-          active: false,
-          onSelect: () => { lang.onSelect?.(); }
-        }));
-        return [...localItems, ...remoteItems];
+        const qualNum = (q) => {
+          const s = String(q || '').toUpperCase();
+          if (s.includes('4K') || s.includes('2160')) return 2160;
+          const m = s.match(/(\d{3,4})/);
+          return m ? Number(m[1]) : 0;
+        };
+        const activeQual = currentLevel ? levelLabel(currentLevel) : '';
+        const localItems = audioTracks.map((t, i) => {
+          const nl = normalizeLanguage(t.lang, t.name);
+          return {
+            code: nl.code,
+            label: nl.name,
+            quality: activeQual,
+            value: activeQual ? `${activeQual} · Current` : 'Current',
+            active: hls?.audioTrack === i,
+            isLocal: true,
+            onSelect: () => { if (hls) hls.audioTrack = i; }
+          };
+        });
+        const remoteItems = (extraLanguages || []).map((lang) => {
+          const nl = normalizeLanguage(lang.code, lang.name);
+          return {
+            code: nl.code,
+            label: nl.name,
+            quality: lang.quality || '',
+            value: [lang.quality, lang.sourceLabel].filter(Boolean).join(' · '),
+            active: false,
+            isLocal: false,
+            onSelect: () => { lang.onSelect?.(); }
+          };
+        });
+        // Merge & group ALL Hindi together, ALL English together, then A-Z; highest quality first within each language!
+        return [...localItems, ...remoteItems].sort((a, b) => {
+          const rank = (x) => (x.code === 'hi' ? 0 : x.code === 'en' ? 1 : 2);
+          const rDiff = rank(a) - rank(b);
+          if (rDiff !== 0) return rDiff;
+          const nDiff = a.label.localeCompare(b.label);
+          if (nDiff !== 0) return nDiff;
+          if (a.active !== b.active) return a.active ? -1 : 1;
+          const qDiff = qualNum(b.quality) - qualNum(a.quality);
+          if (qDiff !== 0) return qDiff;
+          return a.isLocal === b.isLocal ? 0 : a.isLocal ? -1 : 1;
+        });
       })()
     },
     quality: {
