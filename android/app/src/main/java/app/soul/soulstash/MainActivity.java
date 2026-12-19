@@ -1,10 +1,14 @@
 package app.soul.soulstash;
 
 import android.os.Build;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.content.pm.ActivityInfo;
 import android.provider.Settings;
+import android.view.MotionEvent;
 import android.view.OrientationEventListener;
 import android.view.Surface;
 import androidx.core.view.WindowCompat;
@@ -32,6 +36,7 @@ public class MainActivity extends BridgeActivity {
     private WebChromeClient.CustomViewCallback customViewCallback;
     private float currentScale = 1.0f;
     private boolean playerImmersive = false;
+    private long lastTouchWakeMs = 0L;
     private OrientationEventListener orientationListener;
 
     @Override
@@ -43,6 +48,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LbChallengePlugin.class);
 
         super.onCreate(savedInstanceState);
+        clearStaleWebCacheOnAppUpdate();
 
         Window window = getWindow();
 
@@ -84,6 +90,41 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         });
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (event != null && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            long now = SystemClock.uptimeMillis();
+            if (playerImmersive && now - lastTouchWakeMs > 300L && this.bridge != null && this.bridge.getWebView() != null) {
+                lastTouchWakeMs = now;
+                final WebView webView = this.bridge.getWebView();
+                webView.post(() -> webView.evaluateJavascript(
+                    "window.dispatchEvent(new Event('soulstash:native-touch'));",
+                    null
+                ));
+            }
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    private void clearStaleWebCacheOnAppUpdate() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            long versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? info.getLongVersionCode()
+                : info.versionCode;
+            SharedPreferences prefs = getSharedPreferences("soulstash_app_prefs", MODE_PRIVATE);
+            long lastVersionCode = prefs.getLong("last_version_code", -1L);
+            if (lastVersionCode != versionCode) {
+                if (this.bridge != null && this.bridge.getWebView() != null) {
+                    this.bridge.getWebView().clearCache(true);
+                }
+                prefs.edit().putLong("last_version_code", versionCode).apply();
+            }
+        } catch (Exception ignored) {
+            // Never block app startup on cache housekeeping.
+        }
     }
 
     @Override

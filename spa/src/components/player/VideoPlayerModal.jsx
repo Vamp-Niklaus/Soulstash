@@ -662,11 +662,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     window.addEventListener('mousemove', onActivity, { passive: true });
     window.addEventListener('pointermove', onActivity, { passive: true });
     window.addEventListener('touchstart', onActivity, { passive: true });
+    window.addEventListener('soulstash:native-touch', onActivity, { passive: true });
     window.addEventListener('blur', onActivity, { passive: true });
     return () => {
       window.removeEventListener('mousemove', onActivity);
       window.removeEventListener('pointermove', onActivity);
       window.removeEventListener('touchstart', onActivity);
+      window.removeEventListener('soulstash:native-touch', onActivity);
       window.removeEventListener('blur', onActivity);
     };
   }, [menuOpen, wakeMenuBtn]);

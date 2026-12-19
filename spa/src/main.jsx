@@ -114,6 +114,18 @@ function RootApp() {
     // Hide splash screen only after the initial React tree has mounted
     if (Capacitor.isNativePlatform()) {
       SplashScreen.hide().catch(() => {});
+      // The APK ships fresh local assets inside assets/public, so remove any stale
+      // Service Worker / Cache Storage entries that can hold users on an old release.
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistrations()
+          .then((regs) => Promise.all(regs.map((reg) => reg.unregister())))
+          .catch(() => {});
+      }
+      if ('caches' in window) {
+        caches.keys()
+          .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+          .catch(() => {});
+      }
     }
   }, []);
 
