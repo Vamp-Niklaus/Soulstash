@@ -30,6 +30,9 @@ import {
   uploadDeveloperLog,
   useDeveloperMode
 } from '../../utils/devMode.js';
+import { useStreamMatrix } from './useStreamMatrix.js';
+import { createProviderAdapter } from './providerFactory.js';
+import { UnifiedMatrixPanel } from './UnifiedMatrixPanel.jsx';
 
 function computeInlineCapable() {
   return false;
@@ -82,6 +85,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const auth = useAuthSession();
   const [devMode] = useDeveloperMode();
   const devCaptureActive = isNativeApk() && auth.isLoggedIn && auth.user?.admin === true && devMode;
+  const [unifiedOverrideUrl, setUnifiedOverrideUrl] = useState('');
+  const [activeServerId, setActiveServerId] = useState(null);
+  const [matrixOpen, setMatrixOpen] = useState(false);
   const [devDumpStatus, setDevDumpStatus] = useState(null);
   const devDumpStatusTimerRef = useRef(0);
   const devPostMessagesRef = useRef([]);
@@ -1740,7 +1746,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
 
   useEffect(() => {
     if (!devCaptureActive) {
-      DevSniffer.setEnabled?.({ enabled: false }).catch(() => {});
+      // Keep DevSniffer active passively on Beta APK so useStreamMatrix captures live manifests & subtitles.
+      if (!isNativeApk()) {
+        DevSniffer.setEnabled?.({ enabled: false }).catch(() => {});
+      }
       return undefined;
     }
     DevSniffer.clearLogs?.().catch(() => {});
@@ -1760,7 +1769,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     return () => {
       window.removeEventListener('message', onMsg);
       flushDevLogRef.current?.('close', prevDevSourceRef.current.source, prevDevSourceRef.current.url);
-      DevSniffer.setEnabled?.({ enabled: false }).catch(() => {});
+      if (!isNativeApk()) {
+        DevSniffer.setEnabled?.({ enabled: false }).catch(() => {});
+      }
     };
   }, [devCaptureActive]);
 
@@ -1809,9 +1820,26 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     return () => window.clearTimeout(timer);
   }, [activeUrl, activeSource, request, failedUrls, isDirectVideoPlaying]);
 
-  const canUseVideoJs = isDirectMediaUrl(activeUrl);
+  // Reset Unified UI override & selected server whenever the base stream URL changes
+  useEffect(() => {
+    setUnifiedOverrideUrl('');
+    setActiveServerId(null);
+  }, [activeUrl]);
+
+  const effectiveUrl = unifiedOverrideUrl || activeUrl;
+  const canUseVideoJs = Boolean(unifiedOverrideUrl) || isDirectMediaUrl(activeUrl);
+  const matrixState = useStreamMatrix(activeSource || activeUrl, { enabled: isNativeApk() && Boolean(activeUrl) });
+  const providerAdapter = useMemo(
+    () => createProviderAdapter({
+      source: activeSource || activeUrl,
+      isDirect: canUseVideoJs,
+      matrixState,
+      activeServerId
+    }),
+    [activeSource, activeUrl, canUseVideoJs, matrixState, activeServerId]
+  );
   directPlaybackRef.current = canUseVideoJs;
-  passClickRef.current = Boolean(activeUrl) && !canUseVideoJs && !menuOpen;
+  passClickRef.current = Boolean(effectiveUrl) && !canUseVideoJs && !menuOpen && !matrixOpen;
 
   const stageStyle = (kind) => playerStageStyle({
     fitMode: gestures.fitMode,
@@ -1890,11 +1918,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // Direct stream playback. HLS streams run inside a self-healing session (see hlsSession.js):
   // fast start, stall detection, staged recovery, and escalation to a fresh URL / other source.
   useEffect(() => {
-    if (!canUseVideoJs || !activeUrl) return undefined;
+    if (!canUseVideoJs || !effectiveUrl) return undefined;
     const video = directVideoRef.current;
     if (!video) return undefined;
-    const url = activeUrl;
-    const isHls = /\.m3u8(\?|$)/i.test(url) || url.includes('/playlist/') || url.includes('workers.dev') || hlsForcedUrl === url;
+    const url = effectiveUrl;
+    const isHls = Boolean(unifiedOverrideUrl) || /\.m3u8(\?|$)/i.test(url) || url.includes('/playlist/') || url.includes('workers.dev') || hlsForcedUrl === url;
 
     setIsStreamLoading(true);
     playLogRef.current = { url, t: performance.now(), logged: false };
@@ -1949,7 +1977,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       hlsSessionActiveRef.current = false;
       if (session) session.destroy();
     };
-  }, [activeUrl, canUseVideoJs, hlsForcedUrl]);
+  }, [effectiveUrl, unifiedOverrideUrl, canUseVideoJs, hlsForcedUrl]);
 
   useEffect(() => {
     return () => {
@@ -2573,7 +2601,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       )}
 
       {/* Watching: small floating Menu button in top-left (positioned below stream title/year, auto-hides after 2s) */}
-      {devCaptureActive && !menuOpen && (
+      {(devCaptureActive || isNativeApk()) && !menuOpen && (
         <div
           className="absolute right-3 z-20 flex items-center gap-2"
           style={{ top: inlineOpen ? '8px' : (isAndroid ? '48px' : '56px') }}
@@ -2581,21 +2609,55 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           <button
             type="button"
             data-player-action="true"
-            onClick={() => flushDeveloperLog('manual')}
-            aria-label="Send developer log dump"
-            className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm ${
-              devDumpStatus?.tone === 'err'
-                ? 'border-red-400/70 bg-red-950/90 text-red-200'
-                : devDumpStatus?.tone === 'ok'
-                  ? 'border-emerald-400/70 bg-emerald-950/90 text-emerald-200'
-                  : 'border-amber-400/50 bg-black/80 text-amber-200 hover:bg-amber-500/20'
+            onClick={() => setMatrixOpen(true)}
+            aria-label="Open stream matrix"
+            className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm transition ${
+              unifiedOverrideUrl
+                ? 'border-emerald-400/70 bg-emerald-950/90 text-emerald-200'
+                : providerAdapter.canTakeover
+                  ? 'border-blue-400/60 bg-black/80 text-blue-200 hover:bg-blue-500/20'
+                  : 'border-white/20 bg-black/75 text-white/85 hover:bg-white/10'
             }`}
           >
-            <i className={`fas ${devDumpStatus?.tone === 'ok' ? 'fa-check' : devDumpStatus?.tone === 'err' ? 'fa-exclamation-triangle' : 'fa-bug'} text-[10px]`} />
-            <span className="max-w-44 truncate">{devDumpStatus?.text || 'Send Dump'}</span>
+            <span className={`h-1.5 w-1.5 rounded-full ${unifiedOverrideUrl || providerAdapter.canTakeover ? 'bg-emerald-400' : 'bg-white/35'}`} />
+            <span>{unifiedOverrideUrl ? 'Unified' : 'Matrix'}</span>
           </button>
+          {devCaptureActive && (
+            <button
+              type="button"
+              data-player-action="true"
+              onClick={() => flushDeveloperLog('manual')}
+              aria-label="Send developer log dump"
+              className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm ${
+                devDumpStatus?.tone === 'err'
+                  ? 'border-red-400/70 bg-red-950/90 text-red-200'
+                  : devDumpStatus?.tone === 'ok'
+                    ? 'border-emerald-400/70 bg-emerald-950/90 text-emerald-200'
+                    : 'border-amber-400/50 bg-black/80 text-amber-200 hover:bg-amber-500/20'
+              }`}
+            >
+              <i className={`fas ${devDumpStatus?.tone === 'ok' ? 'fa-check' : devDumpStatus?.tone === 'err' ? 'fa-exclamation-triangle' : 'fa-bug'} text-[10px]`} />
+              <span className="max-w-44 truncate">{devDumpStatus?.text || 'Send Dump'}</span>
+            </button>
+          )}
         </div>
       )}
+      <UnifiedMatrixPanel
+        open={matrixOpen}
+        onClose={() => setMatrixOpen(false)}
+        adapter={providerAdapter}
+        activeServerId={activeServerId}
+        onSelectServer={(srvId) => {
+          setActiveServerId(srvId);
+          const srv = providerAdapter.servers?.find((s) => s.id === srvId);
+          if (unifiedOverrideUrl && srv?.manifestUrl && (srv.protocol === 'hls' || /\.m3u8/i.test(srv.manifestUrl))) {
+            setUnifiedOverrideUrl(srv.manifestUrl);
+          }
+        }}
+        unifiedOverrideUrl={unifiedOverrideUrl}
+        onEnterUnified={(url) => setUnifiedOverrideUrl(url)}
+        onExitUnified={() => setUnifiedOverrideUrl('')}
+      />
       {!menuOpen && (
         <div
           className={`absolute left-3 z-20 flex items-center gap-2 transition-opacity duration-300 ${
