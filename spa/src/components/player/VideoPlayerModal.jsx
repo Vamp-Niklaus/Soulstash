@@ -90,6 +90,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const [prodMode] = useBetaProductionMode();
   const isBetaApk = isNativeApk();
   const autoUnifiedDoneForUrlRef = useRef('');
+  const failedUnifiedUrlsRef = useRef(new Set());
   const devCaptureActive = isBetaApk && auth.isLoggedIn && auth.user?.admin === true && devMode;
   const canUploadMongoDump = isBetaApk && auth.isLoggedIn && auth.user?.admin === true;
   const [unifiedOverrideUrl, setUnifiedOverrideUrl] = useState('');
@@ -1888,6 +1889,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     setUnifiedError('');
     setActiveServerId(null);
     autoUnifiedDoneForUrlRef.current = '';
+    failedUnifiedUrlsRef.current = new Set();
   }, [activeUrl]);
 
   const effectiveUrl = unifiedOverrideUrl || activeUrl;
@@ -2017,17 +2019,34 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // Recover a direct stream that never starts, stalls for good, or errors out:
   // 1) retry via hls.js if it was being played natively, 2) re-resolve a fresh URL (up to 3 times,
   // since worker URLs/tokens can expire), 3) fall back to the normal failed-source handling.
-  const handleDirectStuck = () => {
-    // When testing Unified UI on a captured embed manifest, NEVER jump to the next stream!
+  const handleDirectStuck = (reason = 'unknown') => {
+    // When testing Unified UI on a captured embed manifest, NEVER blindly jump to another iframe source!
     if (unifiedOverrideRef.current) {
-      const msg = 'Unified stream failed to load (CORS/token/DASH). Try another server or switch back to Native.';
-      setIsStreamLoading(false);
-      setUnifiedError(msg);
+      const failedUrl = unifiedOverrideRef.current;
+      failedUnifiedUrlsRef.current.add(failedUrl);
       pushDevUiEvent('unified_error', {
+        reason: String(reason || 'unknown'),
         provider: providerAdapter.providerId,
         server: providerAdapter.activeServer?.id || '',
-        url: unifiedOverrideRef.current
+        url: failedUrl
       });
+      // In Production Mode, automatically fall forward to the next verified working server
+      if (prodMode) {
+        const nextSrv = mergedUnifiedServers.find((s) => {
+          const u = s.proxiedUrl || s.manifestUrl || '';
+          return u && u !== failedUrl && !failedUnifiedUrlsRef.current.has(u);
+        });
+        if (nextSrv) {
+          const nextUrl = nextSrv.proxiedUrl || nextSrv.manifestUrl;
+          setActiveServerId(nextSrv.id);
+          setUnifiedError('');
+          setUnifiedOverrideUrl(nextUrl);
+          return;
+        }
+      }
+      const msg = `Unified stream failed (${String(reason || 'error')}). Try another server or switch back to Native.`;
+      setIsStreamLoading(false);
+      setUnifiedError(msg);
       return;
     }
     const stuckUrl = activeUrl;
@@ -2098,7 +2117,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     const video = directVideoRef.current;
     if (!video) return undefined;
     const url = effectiveUrl;
-    const isDirectMp4 = /\.mp4(\?|$)/i.test(url) && !url.includes('__soulstash_proxy__');
+    const isDirectMp4 = (/\.mp4(\?|$)/i.test(url) && !url.includes('__soulstash_proxy__')) || url.includes('nr=1');
     const isHls = !isDirectMp4 && (Boolean(unifiedOverrideUrl) || /\.m3u8(\?|$)/i.test(url) || url.includes('/playlist/') || url.includes('workers.dev') || hlsForcedUrl === url);
 
     setIsStreamLoading(true);
@@ -2121,8 +2140,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       safePlay(video);
       // Plain file that never loads: hand over to the stuck handler.
       const plainWatchdog = window.setTimeout(() => {
-        if (video.readyState < 2 && video.currentTime === 0) handleDirectStuckRef.current?.();
-      }, 8000);
+        if (video.readyState < 2 && video.currentTime === 0) handleDirectStuckRef.current?.('mp4-timeout');
+      }, 10000);
       return () => window.clearTimeout(plainWatchdog);
     }
 
@@ -2144,8 +2163,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         preferredLang: preferredAudioLang || 'hi',
         onManifest: () => setVerifiedUrls((prev) => (prev.has(url) ? prev : new Set(prev).add(url))),
         onBuffered: () => setIsStreamLoading(false),
-        onEscalate: () => {
-          if (!disposed) handleDirectStuckRef.current?.();
+        onEscalate: (errReason) => {
+          if (!disposed) handleDirectStuckRef.current?.(errReason || 'hls-error');
         }
       });
     });
@@ -2586,9 +2605,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onPlay={() => {
                   focusZoneRef.current = 'playback';
                 }}
-                onError={() => {
+                onError={(e) => {
                   if (hlsSessionActiveRef.current) return;
-                  handleDirectStuckRef.current?.();
+                  const code = e?.currentTarget?.error?.code;
+                  handleDirectStuckRef.current?.(code ? `mp4-err-${code}` : 'mp4-error');
                 }}
                 onLoadedMetadata={(e) => {
                   const resumeAt = resumeAfterRetryRef.current > 10 ? resumeAfterRetryRef.current : initialResumeTime;

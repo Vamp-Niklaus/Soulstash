@@ -13,14 +13,15 @@ import { matchServerForUrl, resolveProviderConfig } from './providerMatrix.js';
 import {
   NATIVE_PROXY_HOST,
   buildNativeProxyUrl,
+  buildNoRefProxyUrl,
   parseHlsMasterMetadata,
   synthesizeMasterManifestUrl
 } from './useStreamMatrix.js';
 
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const PROBE_START_DELAY_MS = 2500;
-const PROBE_TIMEOUT_MS = 7000;
-const MAX_PROBE_SOURCES = 4;
+const PROBE_START_DELAY_MS = 1200;
+const PROBE_TIMEOUT_MS = 6500;
+const MAX_PROBE_SOURCES = 8;
 
 function cacheKeyForRequest(request) {
   if (!request) return '';
@@ -191,22 +192,25 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
                 if (/^https?:\/\/img\./i.test(u) && !/img1\.hscow\.com/i.test(u)) continue;
 
                 const synth = synthesizeMasterManifestUrl(u);
-                const candidateUrl = synth || ((/\.m3u8(\?|$)|master\.txt/i.test(u) && !/\/subs\/|\/audio\//i.test(u)) ? u : '');
+                const isDirectMp4 = /\.mp4(\?|$)/i.test(u) && !/init\.mp4|init-.*\.mp4/i.test(u) && /hakunaymatata\.com/i.test(u);
+                const candidateUrl = synth || (isDirectMp4 ? u : ((/\.m3u8(\?|$)|master\.txt/i.test(u) && !/\/subs\/|\/audio\//i.test(u)) ? u : ''));
                 if (!candidateUrl) continue;
 
                 const matchedSrv = matchServerForUrl(cfg, candidateUrl);
-                // Ignore if it clearly doesn't belong to a known server pattern of another provider
                 const ref = ev.headers?.referer || cfg.requiredHeaders?.referer || '';
                 const orig = ev.headers?.origin || cfg.requiredHeaders?.origin || '';
-                const headers = { referer: ref, origin: orig };
-                const proxiedUrl = buildNativeProxyUrl(candidateUrl, headers);
+                const headers = isDirectMp4 ? {} : { referer: ref, origin: orig };
+                const proto = isDirectMp4 ? 'mp4' : 'hls';
+                const proxiedUrl = isDirectMp4
+                  ? buildNoRefProxyUrl(candidateUrl)
+                  : buildNativeProxyUrl(candidateUrl, headers);
                 finish({
                   sourceUrl: source.url,
                   sourceLabel: source.label || cfg.label,
                   providerId: cfg.id,
                   serverId: matchedSrv?.id || `srv-${cfg.id}`,
                   serverLabel: matchedSrv?.label || cfg.label,
-                  protocol: 'hls',
+                  protocol: proto,
                   manifestUrl: candidateUrl,
                   proxiedUrl,
                   headers
@@ -222,7 +226,9 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
         done += 1;
 
         if (found && !cancelled) {
-          const meta = await fetchManifestMeta(found.proxiedUrl);
+          const meta = found.protocol === 'mp4'
+            ? { languages: [], qualities: ['MP4'], hasSubtitles: false }
+            : await fetchManifestMeta(found.proxiedUrl);
           if (!cancelled) {
             const entry = { ...found, ...meta, probedAt: Date.now() };
             setProbedEntries((prev) => {

@@ -14,6 +14,16 @@ import { matchServerForUrl, resolveProviderConfig } from './providerMatrix.js';
 
 export const NATIVE_PROXY_HOST = '__soulstash_proxy__';
 
+export function buildNoRefProxyUrl(targetUrl) {
+  const u = String(targetUrl || '');
+  if (!u || !isNativeApk()) return u;
+  if (u.includes(NATIVE_PROXY_HOST)) return u;
+  const params = new URLSearchParams();
+  params.set('u', u);
+  params.set('nr', '1');
+  return `https://${NATIVE_PROXY_HOST}/?${params.toString()}`;
+}
+
 export function buildNativeProxyUrl(targetUrl, headers = {}) {
   const u = String(targetUrl || '');
   if (!u || !isNativeApk()) return u;
@@ -152,7 +162,8 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
       if (score <= 0) return;
       const matchedServer = matchServerForUrl(providerConfig, url);
       const proto = /\.mpd(\?|$)/i.test(url) ? 'dash' : /\.mp4(\?|$)/i.test(url) ? 'mp4' : 'hls';
-      // Atlas MP4 (hakunaymatata.com) returns HTTP 429 if Referer is sent! Keep it unproxied with no-referrer.
+      // Atlas MP4 (hakunaymatata.com) returns HTTP 429 if ANY Referer is sent!
+      // Chromium <video> ignores referrerPolicy="no-referrer", so route MP4 through our native proxy with nr=1.
       const isNoRefMp4 = proto === 'mp4';
       bucket.push({
         url,
@@ -163,7 +174,7 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
         serverLabel: matchedServer?.label || providerConfig.label,
         protocol: proto,
         headers: isNoRefMp4 ? {} : headers,
-        proxiedUrl: proto === 'hls' ? buildNativeProxyUrl(url, headers) : url,
+        proxiedUrl: proto === 'hls' ? buildNativeProxyUrl(url, headers) : buildNoRefProxyUrl(url),
         ts
       });
     };

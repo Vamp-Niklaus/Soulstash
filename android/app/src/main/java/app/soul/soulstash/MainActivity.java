@@ -485,8 +485,9 @@ public class MainActivity extends BridgeActivity {
         }
 
         String targetUrl = proxyUri.getQueryParameter("u");
-        String referer = proxyUri.getQueryParameter("r");
-        String origin = proxyUri.getQueryParameter("o");
+        boolean noReferer = "1".equals(proxyUri.getQueryParameter("nr"));
+        String referer = noReferer ? null : proxyUri.getQueryParameter("r");
+        String origin = noReferer ? null : proxyUri.getQueryParameter("o");
         if (targetUrl == null || targetUrl.isEmpty() || !(targetUrl.startsWith("http://") || targetUrl.startsWith("https://"))) {
             return makeProxyError(400, "Invalid proxy target URL");
         }
@@ -495,18 +496,19 @@ public class MainActivity extends BridgeActivity {
         try {
             String currentUrl = targetUrl;
             int status = 0;
+            String reqMethod = "HEAD".equalsIgnoreCase(request.getMethod()) ? "HEAD" : "GET";
             for (int hop = 0; hop < 6; hop++) {
                 conn = (HttpURLConnection) new URL(currentUrl).openConnection();
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(10000);
-                conn.setReadTimeout(15000);
-                conn.setRequestMethod("GET");
+                conn.setReadTimeout(20000);
+                conn.setRequestMethod(reqMethod);
                 conn.setRequestProperty("User-Agent", DEFAULT_UA);
                 conn.setRequestProperty("Accept", "*/*");
-                if (referer != null && !referer.isEmpty()) {
+                if (!noReferer && referer != null && !referer.isEmpty()) {
                     conn.setRequestProperty("Referer", referer);
                 }
-                if (origin != null && !origin.isEmpty()) {
+                if (!noReferer && origin != null && !origin.isEmpty()) {
                     conn.setRequestProperty("Origin", origin);
                 }
                 Map<String, String> reqHeaders = request.getRequestHeaders();
@@ -593,9 +595,20 @@ public class MainActivity extends BridgeActivity {
                 return new WebResourceResponse(mime, charset, status, "OK", respHeaders, new ByteArrayInputStream(bytes));
             }
 
+            if (status >= 400) {
+                JSObject errEv = new JSObject();
+                errEv.put("kind", "console");
+                errEv.put("ts", System.currentTimeMillis());
+                errEv.put("level", "error");
+                errEv.put("message", "PROXY HTTP " + status + " (nr=" + noReferer + ") " + truncateDevValue(currentUrl, 220));
+                recordDevSnifferEvent(errEv);
+            }
+
             if (lowerTarget.contains(".vtt") && !lowerMime.contains("vtt")) {
                 mime = "text/vtt";
                 charset = "UTF-8";
+            } else if (lowerTarget.contains(".mp4") && !lowerMime.startsWith("video/") && status < 400) {
+                mime = "video/mp4";
             }
             String contentLength = conn.getHeaderField("Content-Length");
             if (contentLength != null) respHeaders.put("Content-Length", contentLength);
