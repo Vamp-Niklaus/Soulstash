@@ -30,13 +30,54 @@ export function buildNativeProxyUrl(targetUrl, headers = {}) {
 
 /**
  * Derive .../v/main/master.m3u8 from any captured variant/audio/subs sub-playlist URL.
- * Works for VidBolt (api.vidbolt.cymru), Vidly/Filmu (api.rousav.tech), and VidRift (api.nexora*.top).
+ * STRICTLY requires an actual .m3u8 playlist URL on a non-img host so fMP4 init.mp4 segments
+ * on img.vidbolt.cymru never create a bogus duplicate "Cymru (HLS)" server that 404s!
  */
 export function synthesizeMasterManifestUrl(url) {
   const s = String(url || '');
+  if (!/\.m3u8(\?|$)/i.test(s)) return null;
+  if (/^https?:\/\/img\./i.test(s)) return null;
   const m = s.match(/^(https?:\/\/[^?]+?\/v\/main\/)(?:video|audio|subs)\//i);
   if (m) return `${m[1]}master.m3u8`;
   return null;
+}
+
+/** Parse #EXT-X-MEDIA:TYPE=AUDIO and #EXT-X-STREAM-INF lines from an #EXTM3U master playlist. */
+export function parseHlsMasterMetadata(text) {
+  const languages = [];
+  const seenLangs = new Set();
+  const qualities = [];
+  const seenQuals = new Set();
+  let hasSubtitles = false;
+
+  const lines = String(text || '').split(/\r?\n/);
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t) continue;
+    if (t.startsWith('#EXT-X-MEDIA:') && /TYPE=AUDIO/i.test(t)) {
+      const lang = (t.match(/LANGUAGE="([^"]+)"/i)?.[1] || '').toLowerCase();
+      const name = t.match(/NAME="([^"]+)"/i)?.[1] || lang.toUpperCase() || 'Audio';
+      const key = lang || name.toLowerCase();
+      if (key && !seenLangs.has(key)) {
+        seenLangs.add(key);
+        languages.push({ code: lang || key, name });
+      }
+    } else if (t.startsWith('#EXT-X-MEDIA:') && /TYPE=SUBTITLES/i.test(t)) {
+      hasSubtitles = true;
+    } else if (t.startsWith('#EXT-X-STREAM-INF:')) {
+      const res = t.match(/RESOLUTION=\d+x(\d+)/i)?.[1];
+      if (res) {
+        const h = Number(res);
+        const label = h >= 2160 ? '4K' : `${h}p`;
+        if (!seenQuals.has(label)) {
+          seenQuals.add(label);
+          qualities.push(label);
+        }
+      }
+    }
+  }
+  qualities.sort((a, b) => (parseInt(b, 10) || 9999) - (parseInt(a, 10) || 9999));
+  return { languages, qualities, hasSubtitles };
 }
 
 function cleanSubtitleLabel(url, index) {
@@ -102,11 +143,17 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
     let cancelled = false;
 
     const addManifestCandidate = (bucket, url, headers, ts) => {
+      const lower = String(url || '').toLowerCase();
+      // Hard reject fMP4 init segments and img.* segment CDNs so they never masquerade as manifests
+      if (/init\.mp4|init-.*\.mp4|\/thumbs\//i.test(lower)) return;
+      if (/^https?:\/\/img\./i.test(lower) && !/img1\.hscow\.com/i.test(lower)) return;
       const dedupeKey = normalizeDedupePath(url);
       const score = scoreManifestUrl(url);
       if (score <= 0) return;
       const matchedServer = matchServerForUrl(providerConfig, url);
       const proto = /\.mpd(\?|$)/i.test(url) ? 'dash' : /\.mp4(\?|$)/i.test(url) ? 'mp4' : 'hls';
+      // Atlas MP4 (hakunaymatata.com) returns HTTP 429 if Referer is sent! Keep it unproxied with no-referrer.
+      const isNoRefMp4 = proto === 'mp4';
       bucket.push({
         url,
         dedupeKey,
@@ -115,7 +162,7 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
         serverId: matchedServer?.id || 'default',
         serverLabel: matchedServer?.label || providerConfig.label,
         protocol: proto,
-        headers,
+        headers: isNoRefMp4 ? {} : headers,
         proxiedUrl: proto === 'hls' ? buildNativeProxyUrl(url, headers) : url,
         ts
       });
@@ -132,7 +179,7 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
         if (!ev || ev.kind !== 'network' || !ev.url) continue;
         const url = String(ev.url);
         if (url.includes(NATIVE_PROXY_HOST)) continue;
-        if (/soulstash-light-backend|soulstash-backend|tmdb-proxy|thumbs\.vtt|\/thumbs\//i.test(url)) continue;
+        if (/soulstash-light-backend|soulstash-backend|tmdb-proxy|graphql\.anilist\.co|thumbs\.vtt|\/thumbs\//i.test(url)) continue;
 
         const dedupeKey = normalizeDedupePath(url);
         if (seenPathsRef.current.has(dedupeKey)) continue;

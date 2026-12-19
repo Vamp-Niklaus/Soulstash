@@ -105,7 +105,7 @@ function bufferedEndAt(el) {
   return 0;
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null }) {
+export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, extraLanguages = [] }) {
   const [snap, setSnap] = useState({ paused: true, time: 0, duration: 0, buffered: 0, seeking: false, waiting: false, volume: 1, muted: false, rate: 1, loop: false });
   const [scrub, setScrub] = useState(null);
   const [hoverSeek, setHoverSeek] = useState(null);
@@ -491,11 +491,30 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     },
     audio: {
       title: 'Audio',
-      items: audioTracks.map((t, i) => ({
-        label: t.name || t.lang || `Audio ${i + 1}`,
-        active: hls?.audioTrack === i,
-        onSelect: () => { if (hls) hls.audioTrack = i; }
-      }))
+      items: (() => {
+        const localItems = audioTracks.map((t, i) => ({
+          label: t.name || t.lang || `Audio ${i + 1}`,
+          active: hls?.audioTrack === i,
+          onSelect: () => { if (hls) hls.audioTrack = i; }
+        }));
+        const localNorms = new Set(audioTracks.map((t) => `${t.lang || ''} ${t.name || ''}`.toLowerCase()));
+        const remoteItems = (extraLanguages || [])
+          .filter((lang) => {
+            const c = String(lang.code || '').toLowerCase();
+            const n = String(lang.name || '').toLowerCase();
+            for (const existing of localNorms) {
+              if ((c && existing.includes(c)) || (n && existing.includes(n))) return false;
+            }
+            return true;
+          })
+          .map((lang) => ({
+            label: lang.name,
+            value: lang.sourceLabel || '',
+            active: false,
+            onSelect: () => { lang.onSelect?.(); }
+          }));
+        return [...localItems, ...remoteItems];
+      })()
     },
     quality: {
       title: 'Quality',
@@ -511,7 +530,8 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     servers: {
       title: 'Servers',
       items: servers.map((srv) => ({
-        label: `${srv.label}${srv.protocol ? ` (${srv.protocol.toUpperCase()})` : ''}`,
+        label: srv.label,
+        value: srv.meta || (srv.protocol ? srv.protocol.toUpperCase() : ''),
         active: srv.id === activeServerId,
         onSelect: () => { onSelectServer?.(srv.id); }
       }))

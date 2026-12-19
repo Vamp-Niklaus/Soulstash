@@ -25,7 +25,9 @@ export function UnifiedMatrixPanel({
   onSelectServer,
   unifiedOverrideUrl,
   onEnterUnified,
-  onExitUnified
+  onExitUnified,
+  probeStatus = null,
+  probedEntries = []
 }) {
   if (!open || !adapter) return null;
 
@@ -156,6 +158,36 @@ export function UnifiedMatrixPanel({
             })}
           </div>
         </div>
+
+        {/* Background Prober Status */}
+        {(probeStatus?.active || probedEntries.length > 0) && (
+          <div className="mt-4">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-white/45 mb-1.5">
+              {probeStatus?.active
+                ? `Probing ${probeStatus.currentLabel}… (${probeStatus.done}/${probeStatus.total})`
+                : `Other Sources Found (${probedEntries.length})`}
+            </div>
+            {probedEntries.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {probedEntries.map((pe) => (
+                  <button
+                    key={`${pe.providerId}-${pe.serverId}`}
+                    type="button"
+                    onClick={() => { onEnterUnified(pe.proxiedUrl || pe.manifestUrl, pe.languages?.[0]?.code || 'hi'); onClose(); }}
+                    className="flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-medium text-emerald-100 hover:bg-emerald-500/20"
+                  >
+                    <span>{pe.serverLabel}</span>
+                    <span className="text-white/50">·</span>
+                    <span className="text-emerald-300">
+                      {(pe.qualities?.[0] || pe.protocol?.toUpperCase() || 'HLS')}
+                      {pe.languages?.length ? ` · ${pe.languages.slice(0, 3).map((l) => (l.code || l.name).toUpperCase().slice(0, 2)).join('/')}` : ''}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Captured Subtitles */}
         {adapter.capturedSubtitles?.length > 0 && (

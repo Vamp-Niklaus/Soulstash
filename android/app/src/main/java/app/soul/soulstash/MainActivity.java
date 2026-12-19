@@ -805,6 +805,7 @@ public class MainActivity extends BridgeActivity {
                 || lower.contains("soulstash-light-backend")
                 || lower.contains("soulstash-backend")
                 || lower.contains("tmdb-proxy")
+                || lower.contains("graphql.anilist.co")
                 || lower.contains("image.tmdb.org")
                 || lower.contains("api.themoviedb.org")
                 || lower.contains("fonts.googleapis.com")

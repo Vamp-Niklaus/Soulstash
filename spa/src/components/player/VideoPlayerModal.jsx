@@ -33,6 +33,7 @@ import {
   useDeveloperMode
 } from '../../utils/devMode.js';
 import { useStreamMatrix } from './useStreamMatrix.js';
+import { useBackgroundProber } from './useBackgroundProber.js';
 import { createProviderAdapter } from './providerFactory.js';
 import { UnifiedMatrixPanel } from './UnifiedMatrixPanel.jsx';
 
@@ -93,6 +94,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const canUploadMongoDump = isBetaApk && auth.isLoggedIn && auth.user?.admin === true;
   const [unifiedOverrideUrl, setUnifiedOverrideUrl] = useState('');
   const [unifiedError, setUnifiedError] = useState('');
+  const [preferredAudioLang, setPreferredAudioLang] = useState('hi');
   const [activeServerId, setActiveServerId] = useState(null);
   const [matrixOpen, setMatrixOpen] = useState(false);
   const [devDumpStatus, setDevDumpStatus] = useState(null);
@@ -1906,14 +1908,70 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     }),
     [activeSource, activeUrl, canUseVideoJs, matrixState, activeServerId]
   );
+  const { probedEntries, probedLanguages, probeStatus, probeIframeUrl } = useBackgroundProber({
+    request,
+    sources: displayedSources,
+    activeUrl,
+    enabled: isBetaApk && Boolean(activeUrl) && !isDirectMediaUrl(activeUrl)
+  });
+
+  // Merge active provider servers + cross-source verified probed servers (deduplicated)
+  const mergedUnifiedServers = useMemo(() => {
+    const base = (providerAdapter.servers || []).map((s) => ({
+      ...s,
+      meta: s.protocol ? s.protocol.toUpperCase() : ''
+    }));
+    const seenIds = new Set(base.map((s) => s.id));
+    for (const pe of probedEntries) {
+      const id = `probe-${pe.providerId}-${pe.serverId}`;
+      if (seenIds.has(id) || seenIds.has(pe.serverId)) continue;
+      seenIds.add(id);
+      const langBadge = pe.languages?.length
+        ? pe.languages.slice(0, 3).map((l) => (l.code || l.name).toUpperCase().slice(0, 2)).join('/')
+        : '';
+      base.push({
+        id,
+        label: pe.serverLabel,
+        meta: [pe.qualities?.[0] || pe.protocol?.toUpperCase(), langBadge].filter(Boolean).join(' · '),
+        protocol: pe.protocol || 'hls',
+        manifestUrl: pe.manifestUrl,
+        proxiedUrl: pe.proxiedUrl || pe.manifestUrl,
+        isProbed: true,
+        sourceUrl: pe.sourceUrl
+      });
+    }
+    return base;
+  }, [providerAdapter.servers, probedEntries]);
+
+  const extraUnifiedLanguages = useMemo(() => {
+    return (probedLanguages || []).map((lang) => ({
+      code: lang.code,
+      name: lang.name,
+      sourceLabel: lang.bestEntry?.serverLabel || '',
+      onSelect: () => {
+        const target = lang.bestEntry;
+        if (!target) return;
+        setPreferredAudioLang(String(lang.code || 'hi').toLowerCase());
+        setActiveServerId(`probe-${target.providerId}-${target.serverId}`);
+        setUnifiedError('');
+        setUnifiedOverrideUrl(target.proxiedUrl || target.manifestUrl);
+        pushDevUiEvent('cross_source_lang_switch', {
+          lang: lang.code,
+          server: target.serverLabel,
+          provider: target.providerId
+        });
+      }
+    }));
+  }, [probedLanguages, pushDevUiEvent]);
+
   const handleSelectMatrixServer = useCallback((srvId) => {
     setActiveServerId(srvId);
     setUnifiedError('');
-    const srv = providerAdapter.servers?.find((s) => s.id === srvId);
+    const srv = mergedUnifiedServers.find((s) => s.id === srvId);
     if (unifiedOverrideUrl && srv?.manifestUrl && (srv.protocol === 'hls' || srv.protocol === 'mp4' || /\.m3u8|\.mp4|\/v\/main\/|\/vd\/|\/vdb\//i.test(srv.manifestUrl))) {
       setUnifiedOverrideUrl(srv.proxiedUrl || srv.manifestUrl);
     }
-  }, [providerAdapter.servers, unifiedOverrideUrl]);
+  }, [mergedUnifiedServers, unifiedOverrideUrl]);
   const handleToggleUnifiedMode = useCallback(() => {
     if (unifiedOverrideUrl) {
       setUnifiedOverrideUrl('');
@@ -2083,7 +2141,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         isTv,
         resumeRef: resumeAfterRetryRef,
         hlsRef: hlsInstanceRef,
-        preferredLang: 'hi',
+        preferredLang: preferredAudioLang || 'hi',
         onManifest: () => setVerifiedUrls((prev) => (prev.has(url) ? prev : new Set(prev).add(url))),
         onBuffered: () => setIsStreamLoading(false),
         onEscalate: () => {
@@ -2097,7 +2155,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       hlsSessionActiveRef.current = false;
       if (session) session.destroy();
     };
-  }, [effectiveUrl, unifiedOverrideUrl, canUseVideoJs, hlsForcedUrl]);
+  }, [effectiveUrl, unifiedOverrideUrl, preferredAudioLang, canUseVideoJs, hlsForcedUrl]);
 
   useEffect(() => {
     return () => {
@@ -2571,6 +2629,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onPause={() => setIsDirectVideoPlaying(false)}
                 onLoadedData={() => setIsStreamLoading(false)}
                 onCanPlay={() => setIsStreamLoading(false)}
+                referrerPolicy="no-referrer"
                 className="w-full h-full bg-black object-contain"
                 style={stageStyle('video')}
               >
@@ -2630,9 +2689,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onHideChrome={() => setNativeChrome(false)}
                 onShownChange={setDirectControlsShown}
                 lockObjectFit={gestures.fitMode !== 'normal'}
-                servers={unifiedOverrideUrl ? providerAdapter.servers : []}
+                servers={unifiedOverrideUrl ? mergedUnifiedServers : []}
                 activeServerId={activeServerId || providerAdapter.activeServer?.id || null}
                 onSelectServer={handleSelectMatrixServer}
+                extraLanguages={unifiedOverrideUrl ? extraUnifiedLanguages : []}
               />
             </div>
           </div>
@@ -2765,11 +2825,29 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         />
       )}
 
-      {/* Watching: small floating Menu button in top-left (positioned below stream title/year, auto-hides after 2s) */}
+      {/* Silent 0x0 muted background prober iframe (passes Cloudflare natively inside WebView) */}
+      {probeIframeUrl && (
+        <iframe
+          key={probeIframeUrl}
+          src={probeIframeUrl}
+          title="Background Probe"
+          aria-hidden="true"
+          tabIndex={-1}
+          allow="autoplay *"
+          referrerPolicy="no-referrer"
+          style={{ position: 'fixed', width: 1, height: 1, left: -9999, top: -9999, opacity: 0, pointerEvents: 'none', border: 0 }}
+        />
+      )}
+
+      {/* Watching: Beta testing pills — positioned next to Menu on LEFT in Unified mode so they NEVER overlap right-side dropdowns */}
       {!prodMode && (devCaptureActive || isBetaApk) && !menuOpen && (
         <div
-          className="absolute right-3 z-20 flex items-center gap-1.5"
-          style={{ top: inlineOpen ? '8px' : (isAndroid ? '48px' : '56px') }}
+          className={`absolute z-20 flex items-center gap-1.5 transition-opacity duration-300 ${
+            unifiedOverrideUrl ? (menuBtnVisible ? 'opacity-100' : 'opacity-0 pointer-events-none') : 'opacity-100'
+          }`}
+          style={unifiedOverrideUrl
+            ? { top: inlineOpen ? '8px' : (isAndroid ? '48px' : '56px'), left: inlineOpen ? '48px' : '114px' }
+            : { top: inlineOpen ? '8px' : (isAndroid ? '48px' : '56px'), right: '12px' }}
         >
           {/* Mode Toggle FIRST: Native (embed) <-> Unified (Kartoons-style controls) */}
           {!isDirectMediaUrl(activeUrl) && (
@@ -2831,8 +2909,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         activeServerId={activeServerId}
         onSelectServer={handleSelectMatrixServer}
         unifiedOverrideUrl={unifiedOverrideUrl}
-        onEnterUnified={(url) => { setUnifiedError(''); setUnifiedOverrideUrl(url); }}
+        onEnterUnified={(url, lang) => {
+          if (lang) setPreferredAudioLang(String(lang).toLowerCase());
+          setUnifiedError('');
+          setUnifiedOverrideUrl(url);
+        }}
         onExitUnified={() => { setUnifiedOverrideUrl(''); setUnifiedError(''); }}
+        probeStatus={probeStatus}
+        probedEntries={probedEntries}
       />
       {!menuOpen && (
         <div
