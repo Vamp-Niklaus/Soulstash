@@ -40,7 +40,7 @@ export const PROVIDER_MATRIX = {
     id: 'vidbolt',
     label: 'VidBolt',
     priority: 95,
-    embedHosts: ['vidbolt.xyz'],
+    embedHosts: ['vidbolt.xyz', 'vidbolt.st', 'vidbolt.pro'],
     manifestPatterns: [/api\.vidbolt\.cymru\/p\/.*\/(master|video|playlist)/i, /\.m3u8/i],
     mediaPatterns: [/bcdnt\.hakunaymatata\.com\/.*\.mp4/i, /hakunaymatata\.com\/.*\.mp4/i],
     subtitlePatterns: [/api\.thesubtitledb\.org\/v1\//i, /img\.vidbolt\.cymru\/.*\/subs\/.*\.vtt/i, /api\.vidbolt\.cymru\/.*\/subs\//i, /\.vtt/i, /\.srt/i],

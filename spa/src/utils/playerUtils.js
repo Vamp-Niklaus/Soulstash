@@ -243,6 +243,8 @@ export function buildAnimeSourcesList(anilistId, malId, ep = 1) {
   const resolvedMalId = Number(malId || aid);
   const episodeNum = ep || 1;
   return [
+    { id: 'vidbolt-ani-sub', key: 'vidbolt-ani-sub', label: 'VidBolt Anime (Sub)', url: `https://vidbolt.st/anime/${aid}/${episodeNum}`, embeddable: true },
+    { id: 'vidbolt-ani-mal', key: 'vidbolt-ani-mal', label: 'VidBolt Anime MAL (Sub)', url: `https://vidbolt.st/anime/mal/${resolvedMalId}/${episodeNum}`, embeddable: true },
     { id: 'vidnest-ani-sub', key: 'vidnest-ani-sub', label: 'VidNest Anime (Sub)', url: `https://vidnest.fun/anime/${aid}/${episodeNum}/sub`, embeddable: true },
     { id: 'vidnest-ani-dub', key: 'vidnest-ani-dub', label: 'VidNest Anime (Dub)', url: `https://vidnest.fun/anime/${aid}/${episodeNum}/dub`, embeddable: true },
     { id: 'vidnest-ani-hindi', key: 'vidnest-ani-hindi', label: 'VidNest Anime (Hindi)', url: `https://vidnest.fun/anime/${aid}/${episodeNum}/hindi`, embeddable: true },

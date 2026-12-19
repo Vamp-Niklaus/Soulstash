@@ -216,11 +216,155 @@ public class HeadlessExtractor {
 
             Log.i(TAG, "Starting extraction gen=" + gen + " provider=" + activeProvider + " url=" + activeUrl);
             try {
-                webView.loadUrl(activeUrl);
+                if (activeProvider.contains("vidbolt")) {
+                    // VidBolt checks `window.top !== window` in its inline boot script and wipes the page
+                    // if loaded top-level (per VidBoltProvider.kt). Fetch its raw HTML with iframe Referer,
+                    // extract dynamic window.__VB__.servers + window.__vbTok, then run /api/resolve inside
+                    // a tiny zero-UI shell on VidBolt's own origin (no boot wipe, zero 403!).
+                    startVidBoltMinimalExtract(gen, activeUrl, mediaType, tmdbId, season, episode);
+                } else {
+                    webView.loadUrl(activeUrl);
+                }
             } catch (Exception e) {
                 finishJob(gen, false, "loadUrl error: " + e.getMessage());
             }
         });
+    }
+
+    private static final Pattern VB_SERVERS_JSON = Pattern.compile("window\\.__VB__\\s*=\\s*(\\{.*?\\});", Pattern.DOTALL);
+    private static final Pattern VB_TOK_PATTERN = Pattern.compile("window\\.__vbTok\\s*=\\s*\"([^\"]+)\"");
+
+    private void startVidBoltMinimalExtract(int gen, String targetUrl, String mediaType, String tmdbId, int season, int episode) {
+        new Thread(() -> {
+            String baseOrigin = "https://vidbolt.xyz";
+            try {
+                Uri parsed = Uri.parse(targetUrl);
+                if (parsed.getScheme() != null && parsed.getHost() != null) {
+                    baseOrigin = parsed.getScheme() + "://" + parsed.getHost();
+                }
+            } catch (Exception ignored) {}
+
+            String html = "";
+            int httpCode = 0;
+            java.net.HttpURLConnection conn = null;
+            try {
+                conn = (java.net.HttpURLConnection) new java.net.URL(targetUrl).openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(7000);
+                conn.setReadTimeout(9000);
+                conn.setRequestProperty("User-Agent", DEFAULT_UA);
+                conn.setRequestProperty("Referer", "https://soulstash.app/");
+                conn.setRequestProperty("Accept", "text/html,application/xhtml+xml");
+                httpCode = conn.getResponseCode();
+                java.io.InputStream is = (httpCode >= 200 && httpCode < 400) ? conn.getInputStream() : conn.getErrorStream();
+                if (is != null) {
+                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) != -1 && bos.size() < 512 * 1024) bos.write(buf, 0, n);
+                    is.close();
+                    html = bos.toString("UTF-8");
+                }
+            } catch (Exception e) {
+                logLine("vb_html_err=" + e.getMessage());
+            } finally {
+                if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {}
+            }
+
+            String tok = "";
+            Matcher tm = VB_TOK_PATTERN.matcher(html);
+            if (tm.find()) tok = tm.group(1);
+
+            List<String> serverIds = new ArrayList<>();
+            String vbQuery = "";
+            Matcher sm = VB_SERVERS_JSON.matcher(html);
+            if (sm.find()) {
+                try {
+                    JSONObject vb = new JSONObject(sm.group(1));
+                    JSONObject tObj = vb.optJSONObject("title");
+                    if (tObj != null && !tObj.optString("id").isEmpty()) {
+                        vbQuery = "type=" + java.net.URLEncoder.encode(tObj.optString("type", "movie"), "UTF-8")
+                            + "&id=" + java.net.URLEncoder.encode(tObj.optString("id"), "UTF-8");
+                        if (tObj.has("season") && tObj.optInt("season") > 0) vbQuery += "&s=" + tObj.optInt("season");
+                        if (tObj.has("episode") && tObj.optInt("episode") > 0) vbQuery += "&e=" + tObj.optInt("episode");
+                        vbQuery += "&hevc=0";
+                    }
+                    JSONArray arr = vb.optJSONArray("servers");
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject o = arr.optJSONObject(i);
+                            String sid = o != null ? o.optString("id") : arr.optString(i);
+                            if (sid != null && !sid.isEmpty()) serverIds.add(sid);
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            final String fOrigin = baseOrigin;
+            final String fTok = tok;
+            final String fVbQuery = vbQuery;
+            final int fHttp = httpCode;
+            logLine("vb_html:http=" + fHttp + ":tok=" + (!fTok.isEmpty()) + ":srvs=" + android.text.TextUtils.join(",", serverIds));
+
+            mainHandler.post(() -> {
+                if (!active || activeGen != gen || webView == null) return;
+                if (!fTok.isEmpty() && !serverIds.isEmpty()) {
+                    // Build clean zero-UI shell on VidBolt's exact origin with dynamic server list + x-vb-token!
+                    JSONArray srvArr = new JSONArray(serverIds);
+                    String query = !fVbQuery.isEmpty() ? fVbQuery : (
+                        "type=" + ("tv".equalsIgnoreCase(mediaType) ? "tv" : "movie")
+                        + "&id=" + tmdbId
+                        + (season > 0 && episode > 0 ? ("&s=" + season + "&e=" + episode) : "")
+                        + "&hevc=0"
+                    );
+                    String shell = "<!doctype html><html><body><script>"
+                        + "var __TOK=" + JSONObject.quote(fTok) + ";"
+                        + "var __SRVS=" + srvArr.toString() + ";"
+                        + "var __Q=" + JSONObject.quote(query) + ";"
+                        + "function collect(obj,srv,lg,ql,d){"
+                        + "  if(!obj||d>7) return;"
+                        + "  if(typeof obj==='string'){ if(/^https?:\\/\\//i.test(obj)){ if(/\\.m3u8|master\\.txt|\\.mp4|\\.mpd/i.test(obj)&&!/init\\.mp4|thumbs/i.test(obj)) SoulstashExtractor.onStream(obj,srv,lg,ql); else if(/\\.vtt|\\.srt/i.test(obj)&&!/thumbs/i.test(obj)) SoulstashExtractor.onSubtitle(obj,lg||srv); } return; }"
+                        + "  if(Array.isArray(obj)){ for(var i=0;i<obj.length;i++) collect(obj[i],srv,lg,ql,d+1); return; }"
+                        + "  if(typeof obj==='object'){"
+                        + "    var nLg=obj.language||obj.lang||lg||'';"
+                        + "    var nQl=obj.quality||obj.resolution||ql||'';"
+                        + "    var cand=obj.url||obj.file||obj.src;"
+                        + "    if(typeof cand==='string'&&/^https?:\\/\\//i.test(cand)){"
+                        + "      if(/\\.vtt|\\.srt/i.test(cand)) SoulstashExtractor.onSubtitle(cand,String(nLg||srv));"
+                        + "      else SoulstashExtractor.onStream(cand,srv,String(nLg||''),String(nQl||''));"
+                        + "    }"
+                        + "    Object.keys(obj).forEach(function(k){ collect(obj[k],srv,nLg,nQl,d+1); });"
+                        + "  }"
+                        + "}"
+                        + "var idx=0;"
+                        + "function next(){"
+                        + "  if(idx>=__SRVS.length){ SoulstashExtractor.onDone('vb-shell-done'); return; }"
+                        + "  var srv=__SRVS[idx++];"
+                        + "  fetch('/api/resolve?'+__Q+'&only='+encodeURIComponent(srv),{headers:{'x-vb-token':__TOK},credentials:'include'})"
+                        + "    .then(function(r){ SoulstashExtractor.onLog('vb:'+srv+':http='+r.status); return r.ok?r.json():null; })"
+                        + "    .then(function(j){ if(j){ collect(j.stream||j,srv,'','',0); } })"
+                        + "    .catch(function(e){ SoulstashExtractor.onLog('vb:'+srv+':err='+(e&&e.message||e)); })"
+                        + "    .finally(function(){ setTimeout(next, 550); });"
+                        + "}"
+                        + "next();"
+                        + "</script></body></html>";
+                    webView.loadDataWithBaseURL(fOrigin + "/", shell, "text/html", "UTF-8", null);
+                } else {
+                    // Fallback: wrap VidBolt in an unsandboxed iframe (satisfies window.top !== window)
+                    logLine("vb_fallback_iframe_wrap");
+                    String wrap = "<!doctype html><body style='margin:0;background:#000'>"
+                        + "<iframe src='" + targetUrl + "' allow='autoplay *; encrypted-media *' style='width:100vw;height:100vh;border:0'></iframe>"
+                        + "</body>";
+                    webView.loadDataWithBaseURL("https://soulstash.app/", wrap, "text/html", "UTF-8", null);
+                }
+            });
+        }).start();
+    }
+
+    private void logLine(String msg) {
+        synchronized (lock) {
+            if (capturedLogs.size() < 40) capturedLogs.add(msg.length() > 260 ? msg.substring(0, 260) : msg);
+        }
     }
 
     public void cancel() {
@@ -315,6 +459,8 @@ public class HeadlessExtractor {
     }
 
     private void scheduleExtractionScript(int gen, String loadedUrl) {
+        // VidBolt runs its own zero-UI window.__VB__ + x-vb-token shell (or iframe wrap fallback)
+        if (activeProvider.contains("vidbolt")) return;
         ensureSilenceJs(gen);
         if (injectRunnable != null) mainHandler.removeCallbacks(injectRunnable);
         injectRunnable = () -> {

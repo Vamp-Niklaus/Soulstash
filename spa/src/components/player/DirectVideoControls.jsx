@@ -587,11 +587,10 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         });
         const out = [];
         if (activeList.length) {
-          out.push({ type: 'header', id: 'hdr-active', label: activeList[0]?.sectionLabel || 'Current Source' });
           out.push(...activeList.map(mapItem));
         }
         if (otherList.length) {
-          out.push({ type: 'header', id: 'hdr-other', label: 'Other Sources' });
+          out.push({ type: 'header', id: 'hdr-other', label: 'Others' });
           out.push(...otherList.map(mapItem));
         }
         return out;

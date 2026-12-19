@@ -1489,7 +1489,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       const isKartoon = /kartoon/i.test(s.id || s.key || s.label || '');
       if (!effectiveAnilistId && !isKartoon) {
         if (/\((Sub|Dub|Hindi)\)/i.test(s.label || '')) return false;
-        if (/^(vidnest|gogo|vidhawk|tryembed|multinime)/i.test(s.id || s.key || '')) return false;
+        if (/^(vidbolt-ani|vidnest|gogo|vidhawk|tryembed|multinime|vidstreaming)/i.test(s.id || s.key || '')) return false;
+        if (/\/anime\//i.test(s.url || '')) return false;
         if (s.group === 'dubbed') return false;
       }
       return true;
@@ -1937,7 +1938,21 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     sources: displayedSources,
     activeUrl,
     enabled: isBetaApk && Boolean(activeUrl) && !isDirectMediaUrl(activeUrl),
-    onProbeEvent: (ev) => pushDevUiEvent(ev.type, ev)
+    onProbeEvent: (ev) => {
+      pushDevUiEvent(ev.type, ev);
+      // Auto-persist extractor results & errors into the local Beta coredump file
+      // so Settings -> Export Coredump ALWAYS has real logs even in Production Mode!
+      if (isBetaApk && (ev.type === 'extract_done' || ev.type === 'extract_err')) {
+        appendCoreDumpLocally({
+          provider: ev.provider || providerAdapter.providerId || 'unknown',
+          mediaTitle: request?.seriesTitle || request?.title || '',
+          appVersion: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '',
+          reason: ev.type,
+          summary: ev,
+          precisionMatrix: getPrecisionSnapshot()
+        }).catch(() => {});
+      }
+    }
   });
 
   const handleOpenExternalPlayer = useCallback(async () => {
