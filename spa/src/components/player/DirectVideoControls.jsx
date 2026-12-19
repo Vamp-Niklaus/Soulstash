@@ -563,8 +563,8 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         { label: 'Loop', value: snap.loop ? 'On' : 'Off', keepOpen: true, onSelect: toggleLoop },
         { label: 'Auto next', value: autoNext ? 'On' : 'Off', keepOpen: true, onSelect: toggleAutoNext },
         ...(onOpenExternal ? [{
-          label: 'Open in MX / VLC / Next',
-          value: 'External',
+          label: 'Open in VLC / MX / Next',
+          value: '4K/AC3',
           onSelect: () => onOpenExternal()
         }] : [])
       ]

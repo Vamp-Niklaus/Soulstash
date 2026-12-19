@@ -103,13 +103,40 @@ public class DevSnifferPlugin extends Plugin {
         String url = call.getString("url", "");
         String title = call.getString("title", "Soulstash Stream");
         String mimeType = call.getString("mimeType", "video/*");
+        String preferPackage = call.getString("preferPackage", "");
         MainActivity activity = (MainActivity) getActivity();
         if (activity == null || url == null || url.isEmpty()) {
             call.reject("Missing stream URL");
             return;
         }
-        boolean ok = activity.launchExternalVideoPlayer(url, title, mimeType);
+        boolean ok = activity.launchExternalVideoPlayer(url, title, mimeType, preferPackage);
         if (ok) call.resolve(new JSObject().put("ok", true));
         else call.reject("No external player app found");
+    }
+
+    @PluginMethod
+    public void extractStreams(PluginCall call) {
+        String provider = call.getString("provider", "");
+        String url = call.getString("url", "");
+        String mediaType = call.getString("mediaType", "movie");
+        String tmdbId = call.getString("tmdbId", "");
+        int season = call.getInt("season", 0);
+        int episode = call.getInt("episode", 0);
+        int timeoutMs = call.getInt("timeoutMs", 12000);
+        MainActivity activity = (MainActivity) getActivity();
+        if (activity == null || url == null || url.isEmpty()) {
+            call.reject("Missing provider URL");
+            return;
+        }
+        activity.getHeadlessExtractor().extract(provider, url, mediaType, tmdbId, season, episode, timeoutMs, call::resolve);
+    }
+
+    @PluginMethod
+    public void cancelExtract(PluginCall call) {
+        MainActivity activity = (MainActivity) getActivity();
+        if (activity != null) {
+            activity.getHeadlessExtractor().cancel();
+        }
+        call.resolve(new JSObject().put("ok", true));
     }
 }

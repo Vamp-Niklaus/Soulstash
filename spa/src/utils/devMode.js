@@ -162,7 +162,17 @@ export async function warmLocalProxyBaseUrl() {
   return cachedProxyBaseUrl;
 }
 
-export async function openExternalVideoPlayer({ url, title = 'Soulstash Stream', mimeType = 'video/*' }) {
+export async function openExternalVideoPlayer({ url, title = 'Soulstash Stream', mimeType = 'video/*', preferPackage = 'org.videolan.vlc' }) {
   if (!isNativeApk()) throw new Error('External player is only available in the Android APK');
-  return DevSniffer.openExternalPlayer({ url, title, mimeType });
+  return DevSniffer.openExternalPlayer({ url, title, mimeType, preferPackage });
+}
+
+export async function extractProviderStreams({ provider, url, mediaType = 'movie', tmdbId = '', season = 0, episode = 0, timeoutMs = 12000 }) {
+  if (!isNativeApk()) return { ok: false, streams: [], subtitles: [] };
+  return DevSniffer.extractStreams({ provider, url, mediaType, tmdbId: String(tmdbId || ''), season: Number(season || 0), episode: Number(episode || 0), timeoutMs });
+}
+
+export async function cancelProviderExtraction() {
+  if (!isNativeApk()) return;
+  try { await DevSniffer.cancelExtract?.(); } catch { /* ignore */ }
 }

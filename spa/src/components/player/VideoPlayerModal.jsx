@@ -1933,24 +1933,29 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       await openExternalVideoPlayer({
         url: targetUrl,
         title: request?.seriesTitle || request?.title || 'Soulstash Stream',
-        mimeType: isMp4 ? 'video/mp4' : 'application/x-mpegurl'
+        mimeType: isMp4 ? 'video/mp4' : 'application/x-mpegurl',
+        preferPackage: 'org.videolan.vlc'
       });
     } catch (err) {
       toast(err?.message || 'No external video player found');
     }
   }, [activeUrl, request]);
 
-  // Merge active provider servers + cross-source verified probed servers (deduplicated)
+  // Merge active provider servers + cross-source extracted servers (strictly deduplicated by URL & label+protocol)
   const mergedUnifiedServers = useMemo(() => {
     const base = (providerAdapter.servers || []).map((s) => ({
       ...s,
       meta: s.protocol ? s.protocol.toUpperCase() : ''
     }));
-    const seenIds = new Set(base.map((s) => s.id));
+    const seenKeys = new Set(base.map((s) => `${(s.label || '').toLowerCase()}:${(s.protocol || 'hls').toLowerCase()}`));
+    const seenUrls = new Set(base.map((s) => (s.manifestUrl || '').split('?')[0]).filter(Boolean));
     for (const pe of probedEntries) {
+      const basePath = (pe.manifestUrl || '').split('?')[0];
+      const labelKey = `${(pe.serverLabel || '').toLowerCase()}:${(pe.protocol || 'hls').toLowerCase()}`;
+      if ((basePath && seenUrls.has(basePath)) || seenKeys.has(labelKey)) continue;
+      if (basePath) seenUrls.add(basePath);
+      seenKeys.add(labelKey);
       const id = `probe-${pe.providerId}-${pe.serverId}`;
-      if (seenIds.has(id) || seenIds.has(pe.serverId)) continue;
-      seenIds.add(id);
       const langBadge = pe.languages?.length
         ? pe.languages.slice(0, 3).map((l) => (l.code || l.name).toUpperCase().slice(0, 2)).join('/')
         : '';
@@ -2721,7 +2726,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                         onClick={handleOpenExternalPlayer}
                         className="rounded-full bg-purple-600/90 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-purple-500"
                       >
-                        MX / VLC
+                        Open in VLC / MX
                       </button>
                     )}
                   </div>
@@ -2875,20 +2880,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           onPointerDown={wakeMenuBtn}
           onTouchStart={wakeMenuBtn}
           onClick={wakeMenuBtn}
-        />
-      )}
-
-      {/* Silent in-viewport muted background prober iframe (must stay in viewport so Chromium doesn't throttle timers/autoplay!) */}
-      {probeIframeUrl && (
-        <iframe
-          key={probeIframeUrl}
-          src={probeIframeUrl}
-          title="Background Probe"
-          aria-hidden="true"
-          tabIndex={-1}
-          allow="autoplay *; encrypted-media *"
-          referrerPolicy="no-referrer"
-          style={{ position: 'fixed', width: 320, height: 180, right: 0, bottom: 0, opacity: 0.01, pointerEvents: 'none', border: 0, zIndex: -1 }}
         />
       )}
 

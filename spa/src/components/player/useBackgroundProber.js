@@ -1,27 +1,34 @@
-// Automated Background Source / Server / Language Prober (Beta APK).
+// Dual-Engine Background Stream Extractor & Language Prober (Beta.8).
 //
-// Silently probes fallback embed sources one at a time via a single hidden 0x0 muted <iframe>
-// inside the Android WebView (so Cloudflare TLS checks pass naturally with zero interference).
-// For every source whose manifest is captured, it fetches the #EXTM3U text through our native
-// __soulstash_proxy__, parses exact audio languages (Hindi/English/Tamil/Telugu/...) and
-// resolutions (480p/720p/1080p), caches the result for 6h per title, and exposes one merged
-// global Language + Server list so the Unified UI can switch (source, server, audioTrack) in 1 tap.
+// Engine 1 (Direct API, ~0.3s, zero WebView):
+//   - VIDOUT: fetches orion / bigbang / hls / kisskh directly from raw.githubusercontent.com/Watchout2025/api
+//
+// Engine 2 (Native Headless Top-Level WebView Extractor — Cloudstream / Aniyomi pattern):
+//   - Runs the ACTIVE provider FIRST (so VidBolt immediately discovers ALL 4 servers:
+//     Orion/Cymru, Atlas MP4, Comet, Quantum without manual clicking!), then crawls all
+//     remaining high-value sources (VidRift, Vidly, Filmu, VidNest, vidfast, Cineverse, etc.).
+//   - Because each provider loads as a TOP-LEVEL WebView document, Cloudflare passes naturally
+//     and Same-Origin Policy never blocks calling /api/resolve or /api/source!
+//
+// Every discovered HLS manifest is parsed via LocalStreamProxy to extract exact audio languages
+// (Hindi, English, Tamil, Telugu, ...) and resolutions (4K, 1080p, 720p, 480p), cached for 6h.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { DevSniffer, isNativeApk, warmLocalProxyBaseUrl } from '../../utils/devMode.js';
-import { matchServerForUrl, resolveProviderConfig } from './providerMatrix.js';
 import {
-  NATIVE_PROXY_HOST,
+  cancelProviderExtraction,
+  extractProviderStreams,
+  isNativeApk,
+  warmLocalProxyBaseUrl
+} from '../../utils/devMode.js';
+import { friendlyServerLabel, matchServerForUrl, resolveProviderConfig } from './providerMatrix.js';
+import {
   buildNativeProxyUrl,
   buildNoRefProxyUrl,
-  parseHlsMasterMetadata,
-  synthesizeMasterManifestUrl
+  parseHlsMasterMetadata
 } from './useStreamMatrix.js';
 
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const PROBE_START_DELAY_MS = 1200;
-const PROBE_TIMEOUT_MS = 8000;
-const MAX_PROBE_SOURCES = 8;
+const PROBE_START_DELAY_MS = 1000;
 
 function cacheKeyForRequest(request) {
   if (!request) return '';
@@ -30,7 +37,7 @@ function cacheKeyForRequest(request) {
   const type = request.mediaType || (request.seasonNumber ? 'tv' : 'movie');
   const s = Number(request.seasonNumber || 0) || 0;
   const e = Number(request.episodeNumber || 0) || 0;
-  return `ss_probe_v1:${type}:${id}:${s}:${e}`;
+  return `ss_extract_v2:${type}:${id}:${s}:${e}`;
 }
 
 function readCache(key) {
@@ -50,17 +57,8 @@ function readCache(key) {
 function writeCache(key, entries) {
   if (!key) return;
   try {
-    localStorage.setItem(key, JSON.stringify({ ts: Date.now(), entries: entries.slice(0, 12) }));
+    localStorage.setItem(key, JSON.stringify({ ts: Date.now(), entries: entries.slice(0, 32) }));
   } catch { /* ignore quota */ }
-}
-
-function normalizePath(url) {
-  try {
-    const u = new URL(url);
-    return u.origin + u.pathname;
-  } catch {
-    return String(url || '').split('?')[0];
-  }
 }
 
 async function fetchManifestMeta(proxiedUrl) {
@@ -82,198 +80,238 @@ async function fetchManifestMeta(proxiedUrl) {
   }
 }
 
+/** Engine 1: VIDOUT direct GitHub API (zero Cloudflare, returns 4 servers in ~0.3s!) */
+async function extractVidoutDirect(request) {
+  const tmdbId = request?.tmdbId;
+  if (!tmdbId) return [];
+  const isTv = request?.mediaType === 'tv' || Number(request?.seasonNumber || 0) > 0;
+  const s = Number(request?.seasonNumber || 0) || 1;
+  const e = Number(request?.episodeNumber || 0) || 1;
+  const suffix = isTv ? `tv/${tmdbId}/${s}/${e}` : `movie/${tmdbId}`;
+  const endpoints = [
+    ['hls', 'Alpha'],
+    ['bigbang', 'Maple'],
+    ['kisskh', 'Gamma'],
+    ['orion', 'Mirror']
+  ];
+  const base = 'https://raw.githubusercontent.com/Watchout2025/api/refs/heads/main';
+  const results = [];
+  await Promise.all(endpoints.map(async ([ep, niceLabel]) => {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 4500);
+    try {
+      const r = await fetch(`${base}/${ep}/${suffix}`, { signal: ctrl.signal });
+      if (!r.ok) return;
+      const text = (await r.text()).trim();
+      if (!text.startsWith('http') || !/\.m3u8|master\.txt/i.test(text)) return;
+      const headers = { referer: 'https://vidout.pages.dev/', origin: 'https://vidout.pages.dev' };
+      results.push({
+        sourceUrl: `https://vidout.pages.dev/${suffix}`,
+        sourceLabel: 'VIDOUT',
+        providerId: 'vidout',
+        serverId: `vidout-${ep}`,
+        serverLabel: niceLabel,
+        protocol: 'hls',
+        manifestUrl: text,
+        proxiedUrl: buildNativeProxyUrl(text, headers),
+        headers,
+        isDirectApi: true
+      });
+    } catch { /* ignore */ } finally {
+      window.clearTimeout(timer);
+    }
+  }));
+  return results;
+}
+
+function niceCapitalize(str) {
+  const s = String(str || '').trim();
+  if (!s) return '';
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
 export function useBackgroundProber({ request, sources = [], activeUrl = '', enabled = true, onProbeEvent = null }) {
   const cKey = useMemo(() => cacheKeyForRequest(request), [request]);
   const [probedEntries, setProbedEntries] = useState(() => readCache(cKey));
-  const [probeIframeUrl, setProbeIframeUrl] = useState('');
   const [probeStatus, setProbeStatus] = useState({ active: false, currentLabel: '', done: 0, total: 0 });
-  const baselinePathsRef = useRef(new Set());
-  const probedSourceUrlsRef = useRef(new Set());
+  const doneProvidersRef = useRef(new Set());
   const onProbeEventRef = useRef(onProbeEvent);
   onProbeEventRef.current = onProbeEvent;
 
-  // Reload cache when title/episode changes
+  // Reset per title/episode
   useEffect(() => {
     const cached = readCache(cKey);
     setProbedEntries(cached);
-    probedSourceUrlsRef.current = new Set(cached.map((e) => e.sourceUrl));
-    setProbeIframeUrl('');
+    doneProvidersRef.current = new Set(cached.map((e) => e.providerId));
     setProbeStatus({ active: false, currentLabel: '', done: 0, total: 0 });
   }, [cKey]);
 
-  // Build ordered queue of high-value HLS providers to silently probe in background
-  const probeQueue = useMemo(() => {
-    if (!enabled || !isNativeApk() || !activeUrl || !Array.isArray(sources) || !sources.length) return [];
-    const seenProviders = new Set();
-    const activeCfg = resolveProviderConfig(activeUrl);
-    if (activeCfg?.id) seenProviders.add(activeCfg.id);
-
-    const candidates = [];
-    for (const src of sources) {
-      if (!src?.url || src.url === activeUrl) continue;
-      if (/youtube|youtu\.be|kartoons|\.m3u8|\.mp4/i.test(src.url)) continue;
-      const cfg = resolveProviderConfig(src);
-      if (cfg.captcha || cfg.priority < 55 || cfg.id === 'generic') continue;
-      if (seenProviders.has(cfg.id)) continue;
-      if (probedSourceUrlsRef.current.has(src.url)) continue;
-      seenProviders.add(cfg.id);
-      candidates.push({ source: src, cfg });
-    }
-    candidates.sort((a, b) => (b.cfg.priority || 0) - (a.cfg.priority || 0));
-    return candidates.slice(0, MAX_PROBE_SOURCES);
-  }, [enabled, activeUrl, sources, cKey]);
+  // Build ordered queue: ACTIVE provider FIRST (to unlock all its internal servers!),
+  // then remaining unique high-value sources.
+  const queueSignature = useMemo(() => {
+    if (!enabled || !isNativeApk() || !activeUrl || !Array.isArray(sources) || !sources.length) return '';
+    return `${cKey}|${activeUrl}|${sources.length}`;
+  }, [enabled, activeUrl, sources.length, cKey]);
 
   useEffect(() => {
-    if (!enabled || !isNativeApk() || !probeQueue.length) {
-      setProbeIframeUrl('');
-      setProbeStatus((s) => (s.active ? { ...s, active: false, currentLabel: '' } : s));
-      return undefined;
-    }
-
+    if (!queueSignature || !enabled || !isNativeApk()) return undefined;
     let cancelled = false;
-    let pollTimer = 0;
-    let timeoutTimer = 0;
     let startTimer = 0;
 
-    const runQueue = async () => {
-      await warmLocalProxyBaseUrl().catch(() => {});
-      let done = 0;
-      const total = probeQueue.length;
+    const mergeEntries = (newItems) => {
+      if (!newItems.length || cancelled) return;
+      setProbedEntries((prev) => {
+        const map = new Map(prev.map((x) => [`${x.providerId}:${x.serverId}`, x]));
+        for (const item of newItems) {
+          const k = `${item.providerId}:${item.serverId}`;
+          const prevItem = map.get(k);
+          if (!prevItem || (item.languages?.length || 0) >= (prevItem.languages?.length || 0)) {
+            map.set(k, item);
+          }
+        }
+        const next = Array.from(map.values());
+        writeCache(cKey, next);
+        return next;
+      });
+    };
 
-      for (const item of probeQueue) {
+    const run = async () => {
+      await warmLocalProxyBaseUrl().catch(() => {});
+      if (cancelled) return;
+
+      // 1) Engine 1: VIDOUT direct GitHub API (~0.3s, runs immediately in parallel!)
+      if (!doneProvidersRef.current.has('vidout')) {
+        doneProvidersRef.current.add('vidout');
+        extractVidoutDirect(request).then(async (items) => {
+          if (cancelled || !items.length) return;
+          onProbeEventRef.current?.({ type: 'extract_direct_hit', provider: 'vidout', count: items.length });
+          const enriched = await Promise.all(items.map(async (it) => {
+            const meta = await fetchManifestMeta(it.proxiedUrl);
+            return { ...it, ...meta, probedAt: Date.now() };
+          }));
+          mergeEntries(enriched);
+        }).catch(() => {});
+      }
+
+      // 2) Build native headless WebView extraction queue — ACTIVE provider FIRST!
+      const seen = new Set();
+      const ordered = [];
+      const activeCfg = resolveProviderConfig(activeUrl);
+      if (activeCfg && !activeCfg.captcha && activeCfg.id !== 'generic' && activeCfg.id !== 'kartoons' && activeCfg.id !== 'vidout') {
+        seen.add(activeCfg.id);
+        ordered.push({ source: { url: activeUrl, label: activeCfg.label }, cfg: activeCfg });
+      }
+      for (const src of sources) {
+        if (!src?.url || /youtube|youtu\.be|kartoons|\.m3u8|\.mp4/i.test(src.url)) continue;
+        const cfg = resolveProviderConfig(src);
+        if (cfg.captcha || cfg.priority < 55 || cfg.id === 'generic' || cfg.id === 'vidout') continue;
+        if (seen.has(cfg.id) || doneProvidersRef.current.has(cfg.id)) continue;
+        seen.add(cfg.id);
+        ordered.push({ source: src, cfg });
+      }
+
+      ordered.sort((a, b) => {
+        if (a.cfg.id === activeCfg?.id) return -1;
+        if (b.cfg.id === activeCfg?.id) return 1;
+        return (b.cfg.priority || 0) - (a.cfg.priority || 0);
+      });
+
+      const batch = ordered.slice(0, 6);
+      const total = batch.length;
+      let done = 0;
+
+      for (const item of batch) {
         if (cancelled) break;
         const { source, cfg } = item;
-        probedSourceUrlsRef.current.add(source.url);
-        onProbeEventRef.current?.({ type: 'probe_start', provider: cfg.id, label: cfg.label });
-
-        // Snapshot existing DevSniffer paths so we only attribute newly appearing manifests to this probe
-        try {
-          const snap = await DevSniffer.getLogs({ drain: false });
-          baselinePathsRef.current = new Set(
-            (snap?.events || []).map((ev) => normalizePath(ev?.url || '')).filter(Boolean)
-          );
-        } catch {
-          baselinePathsRef.current = new Set();
-        }
-
-        if (cancelled) break;
+        doneProvidersRef.current.add(cfg.id);
         setProbeStatus({ active: true, currentLabel: cfg.label, done, total });
-        // Force muted autoplay inside the hidden iframe so the embed resolves its manifest immediately
-        let probeUrl = source.url;
+        onProbeEventRef.current?.({ type: 'extract_start', provider: cfg.id });
+
         try {
-          const u = new URL(source.url);
-          u.searchParams.set('muted', '1');
-          u.searchParams.set('autoplay', '1');
-          u.searchParams.set('autoPlay', 'true');
-          probeUrl = u.toString();
-        } catch {}
-        setProbeIframeUrl(probeUrl);
+          const isTv = request?.mediaType === 'tv' || Number(request?.seasonNumber || 0) > 0;
+          const res = await extractProviderStreams({
+            provider: cfg.id,
+            url: source.url,
+            mediaType: isTv ? 'tv' : 'movie',
+            tmdbId: request?.tmdbId || '',
+            season: Number(request?.seasonNumber || 0) || 0,
+            episode: Number(request?.episodeNumber || 0) || 0,
+            timeoutMs: cfg.id === 'vidbolt' ? 12000 : 9000
+          });
+          if (cancelled) break;
+          const streams = Array.isArray(res?.streams) ? res.streams : [];
+          onProbeEventRef.current?.({
+            type: 'extract_done',
+            provider: cfg.id,
+            count: streams.length,
+            note: res?.note || '',
+            ms: res?.elapsedMs || 0
+          });
 
-        const found = await new Promise((resolve) => {
-          let settled = false;
-          const finish = (val) => {
-            if (settled) return;
-            settled = true;
-            window.clearInterval(pollTimer);
-            window.clearTimeout(timeoutTimer);
-            resolve(val);
-          };
-
-          timeoutTimer = window.setTimeout(() => finish(null), PROBE_TIMEOUT_MS);
-
-          pollTimer = window.setInterval(async () => {
-            if (cancelled) { finish(null); return; }
-            try {
-              const res = await DevSniffer.getLogs({ drain: false });
-              const events = res?.events || [];
-              for (const ev of events) {
-                if (!ev || ev.kind !== 'network' || !ev.url) continue;
-                const u = String(ev.url);
-                if (u.includes(NATIVE_PROXY_HOST) || u.startsWith('http://127.0.0.1:')) continue;
-                const p = normalizePath(u);
-                if (baselinePathsRef.current.has(p)) continue;
-                if (/init\.mp4|init-.*\.mp4|\/thumbs\/|thumbs\.vtt/i.test(u)) continue;
-                if (/^https?:\/\/img\./i.test(u) && !/img1\.hscow\.com/i.test(u)) continue;
-
-                // Attribute manifest strictly to the currently probed provider (by referer host OR manifest pattern)
-                const refLower = String(ev.headers?.referer || '').toLowerCase();
-                const matchesRef = cfg.embedHosts.some((h) => refLower.includes(h.toLowerCase()));
-                const matchesPattern = (cfg.manifestPatterns || []).some((re) => re.test(u)) || (cfg.mediaPatterns || []).some((re) => re.test(u));
-                if (!matchesRef && !matchesPattern) continue;
-
-                const synth = synthesizeMasterManifestUrl(u);
-                const isDirectMp4 = /\.mp4(\?|$)/i.test(u) && !/init\.mp4|init-.*\.mp4/i.test(u) && /hakunaymatata\.com/i.test(u);
-                const candidateUrl = synth || (isDirectMp4 ? u : ((/\.m3u8(\?|$)|master\.txt/i.test(u) && !/\/subs\/|\/audio\//i.test(u)) ? u : ''));
-                if (!candidateUrl) continue;
-
-                const matchedSrv = matchServerForUrl(cfg, candidateUrl);
-                const ref = ev.headers?.referer || cfg.requiredHeaders?.referer || '';
-                const orig = ev.headers?.origin || cfg.requiredHeaders?.origin || '';
-                const headers = isDirectMp4 ? {} : { referer: ref, origin: orig };
-                const proto = isDirectMp4 ? 'mp4' : 'hls';
-                const proxiedUrl = isDirectMp4
-                  ? buildNoRefProxyUrl(candidateUrl)
-                  : buildNativeProxyUrl(candidateUrl, headers);
-                finish({
-                  sourceUrl: source.url,
-                  sourceLabel: source.label || cfg.label,
-                  providerId: cfg.id,
-                  serverId: matchedSrv?.id || `srv-${cfg.id}`,
-                  serverLabel: matchedSrv?.label || cfg.label,
-                  protocol: proto,
-                  manifestUrl: candidateUrl,
-                  proxiedUrl,
-                  headers
-                });
-                return;
-              }
-            } catch {}
-          }, 800);
-        });
-
-        // Immediately tear down hidden iframe before moving on
-        setProbeIframeUrl('');
-        done += 1;
-
-        if (found && !cancelled) {
-          onProbeEventRef.current?.({ type: 'probe_hit', provider: cfg.id, server: found.serverLabel, protocol: found.protocol });
-          const meta = found.protocol === 'mp4'
-            ? { languages: [], qualities: ['MP4'], hasSubtitles: false }
-            : await fetchManifestMeta(found.proxiedUrl);
-          if (!cancelled) {
-            const entry = { ...found, ...meta, probedAt: Date.now() };
-            setProbedEntries((prev) => {
-              const filtered = prev.filter((x) => x.sourceUrl !== entry.sourceUrl || x.serverId !== entry.serverId);
-              const next = [...filtered, entry];
-              writeCache(cKey, next);
-              return next;
-            });
+          if (streams.length) {
+            const mapped = await Promise.all(streams.map(async (st) => {
+              const rawUrl = String(st.url || '');
+              const proto = st.protocol || (/\.mpd/i.test(rawUrl) ? 'dash' : /\.mp4/i.test(rawUrl) ? 'mp4' : 'hls');
+              if (proto === 'dash') return null; // skip DASH inside HLS player for now
+              const isNoRef = Boolean(st.noReferer) || (proto === 'mp4' && /hakunaymatata/i.test(rawUrl));
+              const headers = isNoRef ? {} : {
+                referer: st.referer || cfg.requiredHeaders?.referer || '',
+                origin: st.origin || cfg.requiredHeaders?.origin || ''
+              };
+              const proxiedUrl = proto === 'mp4'
+                ? buildNoRefProxyUrl(rawUrl)
+                : buildNativeProxyUrl(rawUrl, headers);
+              const matched = matchServerForUrl(cfg, rawUrl);
+              const srvLabel = st.serverLabel
+                ? niceCapitalize(st.serverLabel)
+                : (matched?.label || friendlyServerLabel(rawUrl));
+              const srvId = `${cfg.id}-${srvLabel.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'main'}`;
+              const meta = proto === 'hls'
+                ? await fetchManifestMeta(proxiedUrl)
+                : {
+                    languages: st.language ? [{ code: String(st.language).toLowerCase(), name: niceCapitalize(st.language) }] : [],
+                    qualities: [st.quality || 'MP4'],
+                    hasSubtitles: false
+                  };
+              return {
+                sourceUrl: source.url,
+                sourceLabel: source.label || cfg.label,
+                providerId: cfg.id,
+                serverId: srvId,
+                serverLabel: srvLabel,
+                protocol: proto,
+                manifestUrl: rawUrl,
+                proxiedUrl,
+                headers,
+                ...meta,
+                probedAt: Date.now()
+              };
+            }));
+            mergeEntries(mapped.filter(Boolean));
           }
-        } else if (!cancelled) {
-          onProbeEventRef.current?.({ type: 'probe_timeout', provider: cfg.id });
+        } catch (err) {
+          onProbeEventRef.current?.({ type: 'extract_err', provider: cfg.id, err: String(err?.message || err) });
         }
+        done += 1;
       }
 
       if (!cancelled) {
-        setProbeIframeUrl('');
         setProbeStatus({ active: false, currentLabel: '', done: total, total });
       }
     };
 
     startTimer = window.setTimeout(() => {
-      if (!cancelled) runQueue();
+      if (!cancelled) run();
     }, PROBE_START_DELAY_MS);
 
     return () => {
       cancelled = true;
       window.clearTimeout(startTimer);
-      window.clearInterval(pollTimer);
-      window.clearTimeout(timeoutTimer);
-      setProbeIframeUrl('');
+      cancelProviderExtraction();
     };
-  }, [enabled, probeQueue, cKey]);
+  }, [queueSignature, cKey, enabled]);
 
-  // Aggregate unique languages across all probed sources (Hindi first, English second)
+  // Aggregate unique languages across all discovered sources (Hindi first, English second)
   const probedLanguages = useMemo(() => {
     const map = new Map();
     for (const entry of probedEntries) {
@@ -297,6 +335,6 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
     probedEntries,
     probedLanguages,
     probeStatus,
-    probeIframeUrl
+    probeIframeUrl: '' // No longer needs a hacky visible/hidden DOM iframe!
   };
 }

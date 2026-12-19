@@ -82,6 +82,7 @@ public class MainActivity extends BridgeActivity {
     private final Set<String> seenDevUrls = new HashSet<>();
     private final Object dumpFileLock = new Object();
     private LocalStreamProxy localStreamProxy;
+    private HeadlessExtractor headlessExtractor;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -424,13 +425,36 @@ public class MainActivity extends BridgeActivity {
         return localStreamProxy != null ? localStreamProxy.getBaseUrl() : "";
     }
 
-    public boolean launchExternalVideoPlayer(String url, String title, String mimeType) {
+    public HeadlessExtractor getHeadlessExtractor() {
+        if (headlessExtractor == null) {
+            headlessExtractor = new HeadlessExtractor(this);
+        }
+        return headlessExtractor;
+    }
+
+    public boolean launchExternalVideoPlayer(String url, String title, String mimeType, String preferPackage) {
         try {
+            String type = (mimeType == null || mimeType.isEmpty()) ? "video/*" : mimeType;
+            // If VLC (or another requested player) is installed, launch it directly for 4K/HDR/AC3/EAC3/DTS decoding
+            if (preferPackage != null && !preferPackage.isEmpty()) {
+                try {
+                    getPackageManager().getPackageInfo(preferPackage, 0);
+                    Intent direct = new Intent(Intent.ACTION_VIEW);
+                    direct.setPackage(preferPackage);
+                    direct.setDataAndType(Uri.parse(url), type);
+                    direct.putExtra("title", title);
+                    direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(direct);
+                    return true;
+                } catch (Exception ignored) {
+                    // Fall through to chooser if preferred player isn't installed
+                }
+            }
             Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(Uri.parse(url), mimeType == null || mimeType.isEmpty() ? "video/*" : mimeType);
+            intent.setDataAndType(Uri.parse(url), type);
             intent.putExtra("title", title);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            Intent chooser = Intent.createChooser(intent, "Open with Video Player");
+            Intent chooser = Intent.createChooser(intent, "Open with VLC / MX / Next Player");
             chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(chooser);
             return true;
@@ -442,6 +466,9 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        if (headlessExtractor != null) {
+            headlessExtractor.destroy();
+        }
         if (localStreamProxy != null) {
             localStreamProxy.stop();
         }
