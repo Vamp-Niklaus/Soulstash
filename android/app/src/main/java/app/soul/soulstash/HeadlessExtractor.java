@@ -6,6 +6,7 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -15,14 +16,21 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.SslErrorHandler;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.TextView;
+import java.lang.ref.WeakReference;
 
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebMessageCompat;
@@ -74,11 +82,13 @@ public class HeadlessExtractor {
     ));
 
     private final Context context;
+    private final WeakReference<Activity> activityRef;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicInteger generation = new AtomicInteger(0);
 
     private WebView webView;
     private FrameLayout previewWrapper;
+    private TextView previewBadge;
     private boolean docStartRegistered = false;
     private boolean previewVisible = false;
     private LiveListener liveListener;
@@ -101,7 +111,8 @@ public class HeadlessExtractor {
     private final Object lock = new Object();
 
     public HeadlessExtractor(Context context) {
-        this.context = context.getApplicationContext();
+        this.activityRef = context instanceof Activity ? new WeakReference<>((Activity) context) : new WeakReference<>(null);
+        this.context = context instanceof Activity ? context : context.getApplicationContext();
     }
 
     public void setLiveListener(LiveListener listener) {
@@ -140,6 +151,7 @@ public class HeadlessExtractor {
     public void setPreviewVisible(Activity activity, boolean visible) {
         mainHandler.post(() -> {
             previewVisible = visible;
+            Activity act = activity != null ? activity : activityRef.get();
             try {
                 ensureWebView();
             } catch (Exception e) {
@@ -147,56 +159,102 @@ public class HeadlessExtractor {
                 return;
             }
             if (webView == null) return;
-            webView.getSettings().setLoadsImagesAutomatically(visible);
-            webView.getSettings().setBlockNetworkImage(!visible);
-
-            if (!visible) {
-                detachPreview();
-                emitLive("log", activeProvider, "preview_hidden");
-                return;
-            }
-            if (activity == null || activity.isFinishing()) return;
-            ViewGroup content = activity.findViewById(android.R.id.content);
-            if (content == null) return;
-
-            if (previewWrapper == null) {
-                previewWrapper = new FrameLayout(activity);
-                GradientDrawable bg = new GradientDrawable();
-                bg.setColor(Color.parseColor("#E60A0A0D"));
-                bg.setCornerRadius(dp(activity, 10));
-                bg.setStroke(dp(activity, 2), Color.parseColor("#CC3B82F6"));
-                previewWrapper.setBackground(bg);
-                previewWrapper.setPadding(dp(activity, 2), dp(activity, 2), dp(activity, 2), dp(activity, 2));
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
-                    previewWrapper.setElevation(dp(activity, 14));
-                    previewWrapper.setClipToOutline(true);
-                }
-            }
-
-            ViewParent oldWvParent = webView.getParent();
-            if (oldWvParent instanceof ViewGroup && oldWvParent != previewWrapper) {
-                ((ViewGroup) oldWvParent).removeView(webView);
-            }
-            if (webView.getParent() == null) {
-                previewWrapper.addView(webView, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                ));
-            }
-            ViewParent oldWrapParent = previewWrapper.getParent();
-            if (oldWrapParent instanceof ViewGroup && oldWrapParent != content) {
-                ((ViewGroup) oldWrapParent).removeView(previewWrapper);
-            }
-            if (previewWrapper.getParent() == null) {
-                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(activity, 260), dp(activity, 150));
-                lp.gravity = Gravity.BOTTOM | Gravity.START;
-                lp.setMargins(dp(activity, 12), 0, 0, dp(activity, 64));
-                content.addView(previewWrapper, lp);
-            }
-            previewWrapper.setVisibility(View.VISIBLE);
-            webView.setVisibility(View.VISIBLE);
-            emitLive("log", activeProvider, "preview_shown");
+            webView.getSettings().setLoadsImagesAutomatically(true);
+            webView.getSettings().setBlockNetworkImage(false);
+            webView.onResume();
+            webView.resumeTimers();
+            applyWebViewAttachment(act, visible);
+            emitLive("log", activeProvider, visible ? "preview_shown" : "preview_hidden");
         });
+    }
+
+    /**
+     * Keeps the extractor WebView ALWAYS attached to android.R.id.content with real layout bounds:
+     *   - Hidden:  640x360 px INVISIBLE (Chromium lays out, measures buttons & runs iframes normally!)
+     *   - Preview: 280x160 dp VISIBLE corner window with blue border & dark badge
+     */
+    private void applyWebViewAttachment(Activity activity, boolean visible) {
+        if (webView == null) return;
+        Activity act = activity != null ? activity : activityRef.get();
+        if (act == null || act.isFinishing()) return;
+        ViewGroup content = act.findViewById(android.R.id.content);
+        if (content == null) return;
+
+        if (previewWrapper == null) {
+            previewWrapper = new FrameLayout(act);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#0A0A0D"));
+            bg.setCornerRadius(dp(act, 10));
+            bg.setStroke(dp(act, 2), Color.parseColor("#CC3B82F6"));
+            previewWrapper.setBackground(bg);
+            previewWrapper.setPadding(dp(act, 2), dp(act, 2), dp(act, 2), dp(act, 2));
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+                previewWrapper.setElevation(dp(act, 16));
+                previewWrapper.setClipToOutline(true);
+            }
+        }
+
+        if (previewBadge == null) {
+            previewBadge = new TextView(act);
+            previewBadge.setText("WV LIVE");
+            previewBadge.setTextColor(Color.parseColor("#93C5FD"));
+            previewBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+            previewBadge.setBackgroundColor(Color.parseColor("#CC0A0A0D"));
+            previewBadge.setPadding(dp(act, 5), dp(act, 2), dp(act, 5), dp(act, 2));
+        }
+
+        ViewParent oldWvParent = webView.getParent();
+        if (oldWvParent instanceof ViewGroup && oldWvParent != previewWrapper) {
+            ((ViewGroup) oldWvParent).removeView(webView);
+        }
+        if (webView.getParent() == null) {
+            previewWrapper.addView(webView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+        }
+        if (previewBadge.getParent() == null) {
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            blp.gravity = Gravity.TOP | Gravity.START;
+            previewWrapper.addView(previewBadge, blp);
+        }
+
+        ViewParent oldWrapParent = previewWrapper.getParent();
+        if (oldWrapParent instanceof ViewGroup && oldWrapParent != content) {
+            ((ViewGroup) oldWrapParent).removeView(previewWrapper);
+        }
+
+        FrameLayout.LayoutParams lp;
+        if (visible) {
+            lp = new FrameLayout.LayoutParams(dp(act, 260), dp(act, 150));
+            lp.gravity = Gravity.BOTTOM | Gravity.START;
+            lp.setMargins(dp(act, 12), 0, 0, dp(act, 64));
+            previewWrapper.setVisibility(View.VISIBLE);
+            previewWrapper.setClickable(true);
+            previewBadge.setVisibility(View.VISIBLE);
+            webView.setVisibility(View.VISIBLE);
+        } else {
+            // Keep laid out with a real viewport so nested iframes load & getBoundingClientRect works
+            lp = new FrameLayout.LayoutParams(640, 360);
+            lp.gravity = Gravity.TOP | Gravity.START;
+            previewWrapper.setVisibility(View.INVISIBLE);
+            previewWrapper.setClickable(false);
+            previewBadge.setVisibility(View.GONE);
+            webView.setVisibility(View.INVISIBLE);
+        }
+
+        if (previewWrapper.getParent() == null) {
+            content.addView(previewWrapper, lp);
+        } else {
+            previewWrapper.setLayoutParams(lp);
+        }
+        if (visible) {
+            previewWrapper.bringToFront();
+            previewBadge.bringToFront();
+        }
     }
 
     private void detachPreview() {
@@ -219,8 +277,14 @@ public class HeadlessExtractor {
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     private void ensureWebView() {
-        if (webView != null) return;
-        webView = new WebView(context);
+        if (webView != null) {
+            applyWebViewAttachment(activityRef.get(), previewVisible);
+            return;
+        }
+        Context wvCtx = activityRef.get() != null ? activityRef.get() : context;
+        webView = new WebView(wvCtx);
+        webView.setBackgroundColor(Color.parseColor("#0A0A0D"));
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -230,13 +294,26 @@ public class HeadlessExtractor {
         s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setUserAgentString(DEFAULT_UA);
-        s.setLoadsImagesAutomatically(previewVisible);
-        s.setBlockNetworkImage(!previewVisible);
+        s.setLoadsImagesAutomatically(true);
+        s.setBlockNetworkImage(false);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
 
         webView.addJavascriptInterface(new ExtractorBridge(), "SoulstashExtractor");
         registerVidBoltDocumentStartHooks();
+
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage cm) {
+                if (active && cm != null && cm.message() != null) {
+                    String lvl = cm.messageLevel() != null ? cm.messageLevel().name() : "LOG";
+                    if ("ERROR".equals(lvl) || "WARNING".equals(lvl)) {
+                        logLine("js_" + lvl.toLowerCase(Locale.ROOT) + ":" + shorten(cm.message(), 140));
+                    }
+                }
+                return true;
+            }
+        });
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -257,10 +334,45 @@ public class HeadlessExtractor {
             }
 
             @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (!active || request == null) return;
+                String u = request.getUrl() != null ? request.getUrl().toString() : "";
+                String desc = (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M && error != null)
+                    ? (error.getErrorCode() + ":" + error.getDescription()) : "err";
+                logLine("wv_err:main=" + request.isForMainFrame() + ":" + desc + ":" + shorten(u, 90));
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                if (!active || request == null || errorResponse == null) return;
+                String u = request.getUrl() != null ? request.getUrl().toString() : "";
+                int code = errorResponse.getStatusCode();
+                if (code >= 400 && !u.endsWith(".ico") && !u.endsWith(".png")) {
+                    logLine("wv_http:" + code + ":main=" + request.isForMainFrame() + ":" + shorten(u, 90));
+                }
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                if (active && error != null) {
+                    logLine("wv_ssl_err:" + error.getPrimaryError() + ":" + shorten(error.getUrl(), 80));
+                }
+                handler.cancel();
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                logLine("wv_renderer_gone");
+                webView = null;
+                docStartRegistered = false;
+                return true;
+            }
+
+            @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (!active || url == null || "about:blank".equals(url)) return;
-                if (activeProvider.contains("vidbolt")) return; // handled by addDocumentStartJavaScript inside the iframe
                 emitLive("log", activeProvider, "page_start:" + shorten(url, 90));
+                if (activeProvider.contains("vidbolt")) return; // doc-start hook handles VidBolt inside the iframe
                 String earlyHook = "(function(){"
                     + "if(window.__ssHooked) return; window.__ssHooked=1;"
                     + "window.__ssDefaultResolveDone=false; window.__ssDiscoveredServers=[];"
@@ -292,11 +404,19 @@ public class HeadlessExtractor {
             @Override
             public void onPageFinished(WebView view, String url) {
                 if (!active || url == null || "about:blank".equals(url)) return;
-                if (activeProvider.contains("vidbolt")) return;
                 emitLive("log", activeProvider, "page_done:" + shorten(url, 90));
+                if (activeProvider.contains("vidbolt")) {
+                    // Check if the iframe element actually exists and what its src/size are
+                    view.evaluateJavascript(
+                        "(function(){var f=document.querySelector('iframe');return f?('iframe:'+f.offsetWidth+'x'+f.offsetHeight+':'+f.src):'no_iframe';})()",
+                        val -> emitLive("log", activeProvider, "wrap_check:" + val)
+                    );
+                    return;
+                }
                 scheduleExtractionScript(activeGen, url);
             }
         });
+        applyWebViewAttachment(activityRef.get(), previewVisible);
     }
 
     /**
@@ -454,9 +574,14 @@ public class HeadlessExtractor {
         final int clampedTimeout = Math.max(5000, Math.min(timeoutMs > 0 ? timeoutMs : 15000, 22000));
 
         mainHandler.post(() -> {
-            cancelInternal(false);
+            cancelInternal(false, false);
             try {
                 ensureWebView();
+                if (webView != null) {
+                    webView.onResume();
+                    webView.resumeTimers();
+                    applyWebViewAttachment(activityRef.get(), previewVisible);
+                }
             } catch (Exception e) {
                 JSObject err = new JSObject();
                 err.put("ok", false);
@@ -515,7 +640,7 @@ public class HeadlessExtractor {
                         + "<iframe src='" + safeSrc + "' allow='autoplay *; encrypted-media *' style='width:100vw;height:100vh;border:0'></iframe>"
                         + "</body></html>";
                     logLine("vb_iframe_load:" + shorten(activeUrl, 100));
-                    webView.loadDataWithBaseURL("https://soulstash.app/", wrap, "text/html", "UTF-8", null);
+                    webView.loadDataWithBaseURL("https://soulstash.app/", wrap, "text/html", "UTF-8", "https://soulstash.app/");
                 } else {
                     webView.loadUrl(activeUrl);
                 }
@@ -527,13 +652,13 @@ public class HeadlessExtractor {
 
     public void cancel() {
         generation.incrementAndGet();
-        mainHandler.post(() -> cancelInternal(true));
+        mainHandler.post(() -> cancelInternal(true, true));
     }
 
     public void destroy() {
         generation.incrementAndGet();
         mainHandler.post(() -> {
-            cancelInternal(true);
+            cancelInternal(true, true);
             detachPreview();
             if (webView != null) {
                 try {
@@ -545,7 +670,7 @@ public class HeadlessExtractor {
         });
     }
 
-    private void cancelInternal(boolean invokeCallback) {
+    private void cancelInternal(boolean invokeCallback, boolean loadBlank) {
         if (timeoutRunnable != null) {
             mainHandler.removeCallbacks(timeoutRunnable);
             timeoutRunnable = null;
@@ -560,7 +685,7 @@ public class HeadlessExtractor {
         if (webView != null) {
             try {
                 webView.stopLoading();
-                webView.loadUrl("about:blank");
+                if (loadBlank) webView.loadUrl("about:blank");
             } catch (Exception ignored) {}
         }
         if (invokeCallback && prev != null) {
@@ -835,6 +960,14 @@ public class HeadlessExtractor {
                     JSObject a = new JSObject();
                     a.put("url", url);
                     capturedApis.add(a);
+                    emitLive("log", activeProvider, "api_req:" + shorten(url, 95));
+                }
+            }
+        } else if ((lower.contains("vidbolt.") || lower.contains("vidrift.") || lower.contains("vidly.") || lower.contains("vidnest.") || lower.contains("vidfast."))
+            && (lower.contains("/movie/") || lower.contains("/tv/") || lower.contains("/anime/"))) {
+            synchronized (lock) {
+                if (seenKeys.add("frame:" + url)) {
+                    emitLive("log", activeProvider, "iframe_req:" + shorten(url, 95));
                 }
             }
         }
