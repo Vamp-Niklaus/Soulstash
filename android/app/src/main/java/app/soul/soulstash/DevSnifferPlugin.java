@@ -44,4 +44,50 @@ public class DevSnifferPlugin extends Plugin {
         }
         call.resolve();
     }
+
+    @PluginMethod
+    public void appendDumpToFile(PluginCall call) {
+        String payload = call.getString("payload", "");
+        MainActivity activity = (MainActivity) getActivity();
+        if (activity == null || payload == null || payload.isEmpty()) {
+            call.resolve(new JSObject().put("ok", false));
+            return;
+        }
+        JSObject result = activity.appendCoreDumpLine(payload);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void getDumpFileInfo(PluginCall call) {
+        MainActivity activity = (MainActivity) getActivity();
+        if (activity == null) {
+            call.resolve(new JSObject().put("bytes", 0).put("count", 0));
+            return;
+        }
+        call.resolve(activity.getCoreDumpFileInfo());
+    }
+
+    @PluginMethod
+    public void exportAndClearDumps(PluginCall call) {
+        MainActivity activity = (MainActivity) getActivity();
+        if (activity == null) {
+            call.reject("Activity unavailable");
+            return;
+        }
+        JSObject result = activity.exportAndClearCoreDumps();
+        if (result.optBoolean("ok", false)) {
+            call.resolve(result);
+        } else {
+            call.reject(result.optString("error", "Export failed"));
+        }
+    }
+
+    @PluginMethod
+    public void clearDumpFile(PluginCall call) {
+        MainActivity activity = (MainActivity) getActivity();
+        if (activity != null) {
+            activity.clearCoreDumpFile();
+        }
+        call.resolve(new JSObject().put("ok", true));
+    }
 }

@@ -105,7 +105,7 @@ function bufferedEndAt(el) {
   return 0;
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false }) {
+export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null }) {
   const [snap, setSnap] = useState({ paused: true, time: 0, duration: 0, buffered: 0, seeking: false, waiting: false, volume: 1, muted: false, rate: 1, loop: false });
   const [scrub, setScrub] = useState(null);
   const [hoverSeek, setHoverSeek] = useState(null);
@@ -508,9 +508,23 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         }))
       ]
     },
+    servers: {
+      title: 'Servers',
+      items: servers.map((srv) => ({
+        label: `${srv.label}${srv.protocol ? ` (${srv.protocol.toUpperCase()})` : ''}`,
+        active: srv.id === activeServerId,
+        onSelect: () => { onSelectServer?.(srv.id); }
+      }))
+    },
     settings: {
       title: 'Settings',
       items: [
+        ...(servers.length > 0 ? [{
+          label: 'Server',
+          value: servers.find((s) => s.id === activeServerId)?.label || servers[0]?.label || 'Default',
+          keepOpen: true,
+          onSelect: () => setMenu('servers')
+        }] : []),
         {
           label: 'Subtitles',
           value: activeSubtitle ? (activeSubtitle.label || activeSubtitle.language || 'On') : 'Off',

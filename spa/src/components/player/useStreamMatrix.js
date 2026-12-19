@@ -1,16 +1,33 @@
 // Live N-Dimensional Stream Matrix hook.
 //
 // Listens to captured network events from the native Android WebView (DevSnifferPlugin)
-// for the currently loaded stream, classifies them using PROVIDER_MATRIX, and constructs
-// a live matrix:
-//   provider -> servers[] -> { id, label, protocol, manifestUrl, headers, subtitles[], qualities[], audios[] }
-//
-// On web/desktop (where cross-origin iframe sniffing isn't available), it still returns
-// the static provider knowledge from PROVIDER_MATRIX so the Factory works identically everywhere.
+// for the currently loaded stream, classifies them cleanly using PROVIDER_MATRIX:
+//   - Distinguishes master playlists (priority 1) vs video variants (2) vs DASH (3)
+//   - Separates audio playlists and subtitle VTT/SRT tracks (never inflates server count!)
+//   - Groups servers cleanly by known server ID / hostname so e.g. VidBolt shows 1-2 real servers
+//     instead of 16 manifests / 7 servers.
+//   - Provides buildNativeProxyUrl() so Android WebView fetches manifests + segments with
+//     the required Referer / Origin headers and CORS enabled.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DevSniffer, isNativeApk } from '../../utils/devMode.js';
 import { matchServerForUrl, resolveProviderConfig } from './providerMatrix.js';
+
+export const NATIVE_PROXY_HOST = '__soulstash_proxy__';
+
+export function buildNativeProxyUrl(targetUrl, headers = {}) {
+  const u = String(targetUrl || '');
+  if (!u || !isNativeApk()) return u;
+  if (u.includes(NATIVE_PROXY_HOST)) return u;
+  const referer = headers?.referer || headers?.Referer || '';
+  const origin = headers?.origin || headers?.Origin || '';
+  if (!referer && !origin) return u;
+  const params = new URLSearchParams();
+  params.set('u', u);
+  if (referer) params.set('r', referer);
+  if (origin) params.set('o', origin);
+  return `https://${NATIVE_PROXY_HOST}/?${params.toString()}`;
+}
 
 function cleanSubtitleLabel(url, index) {
   try {
@@ -24,21 +41,43 @@ function cleanSubtitleLabel(url, index) {
   return `Subtitle ${index + 1}`;
 }
 
+function normalizeDedupePath(url) {
+  try {
+    const u = new URL(url);
+    return u.origin + u.pathname;
+  } catch (_) {
+    return String(url || '').split('?')[0];
+  }
+}
+
+function scoreManifestUrl(url) {
+  const lower = String(url || '').toLowerCase();
+  if (lower.includes('/subs/') || lower.includes('/audio/') || lower.includes('thumbs')) return 0;
+  if (lower.includes('master.m3u8') || lower.includes('master.txt') || lower.includes('/master')) return 100;
+  if (lower.includes('playlist.m3u8') || lower.includes('index.m3u8')) return 85;
+  if (lower.includes('.m3u8')) return 70;
+  if (lower.includes('/v/main/video') || lower.includes('/vd/') || lower.includes('/vdb/')) return 60;
+  if (lower.includes('.mpd')) return 40;
+  return 20;
+}
+
 export function useStreamMatrix(source, { enabled = true } = {}) {
   const providerConfig = useMemo(() => resolveProviderConfig(source), [source]);
   const [manifests, setManifests] = useState([]);
+  const [audios, setAudios] = useState([]);
   const [subtitles, setSubtitles] = useState([]);
   const [serverApis, setServerApis] = useState([]);
   const [servers, setServers] = useState([]);
   const [lastCaptureAt, setLastCaptureAt] = useState(0);
-  const seenUrlsRef = useRef(new Set());
+  const seenPathsRef = useRef(new Set());
 
   const sourceKey = typeof source === 'string' ? source : String(source?.url || '');
 
   // Reset captured state whenever the user switches stream URL/source
   useEffect(() => {
-    seenUrlsRef.current = new Set();
+    seenPathsRef.current = new Set();
     setManifests([]);
+    setAudios([]);
     setSubtitles([]);
     setServerApis([]);
     setServers([]);
@@ -52,49 +91,76 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
     const ingest = (events) => {
       if (!Array.isArray(events) || !events.length) return;
       const newManifests = [];
+      const newAudios = [];
       const newSubtitles = [];
       const newApis = [];
 
       for (const ev of events) {
         if (!ev || ev.kind !== 'network' || !ev.url) continue;
         const url = String(ev.url);
-        if (seenUrlsRef.current.has(url)) continue;
+        if (url.includes(NATIVE_PROXY_HOST)) continue;
+        // Skip internal Soulstash backend calls
+        if (/soulstash-light-backend|soulstash-backend|tmdb-proxy|thumbs\.vtt|\/thumbs\//i.test(url)) continue;
 
-        const isManifest =
-          ev.tag === 'manifest' ||
-          providerConfig.manifestPatterns.some((re) => re.test(url)) ||
-          /\.m3u8|\.mpd/i.test(url);
+        const dedupeKey = normalizeDedupePath(url);
+        if (seenPathsRef.current.has(dedupeKey)) continue;
+
+        const lower = url.toLowerCase();
+        const isAudioTrack = lower.includes('/audio/') || /audio.*\.m3u8/i.test(url);
         const isSubtitle =
-          ev.tag === 'subtitle' ||
-          providerConfig.subtitlePatterns.some((re) => re.test(url)) ||
-          /\.vtt|\.srt|\.ass/i.test(url);
+          !isAudioTrack && (
+            ev.tag === 'subtitle' ||
+            lower.includes('/subs/') ||
+            providerConfig.subtitlePatterns.some((re) => re.test(url)) ||
+            /\.vtt(\?|$)|\.srt(\?|$)|\.ass(\?|$)/i.test(url)
+          );
+        const isManifest =
+          !isSubtitle && !isAudioTrack && (
+            ev.tag === 'manifest' ||
+            providerConfig.manifestPatterns.some((re) => re.test(url)) ||
+            /\.m3u8(\?|$)|\.mpd(\?|$)|master\.txt/i.test(url)
+          );
         const isApi =
+          !isManifest && !isSubtitle && !isAudioTrack &&
           providerConfig.serverApiPatterns.some((re) => re.test(url));
 
-        if (!isManifest && !isSubtitle && !isApi) continue;
-        // Skip internal Soulstash backend calls
-        if (/soulstash-light-backend|soulstash-backend|tmdb-proxy/i.test(url)) continue;
+        if (!isManifest && !isAudioTrack && !isSubtitle && !isApi) continue;
 
-        seenUrlsRef.current.add(url);
+        seenPathsRef.current.add(dedupeKey);
         const headers = ev.headers || {};
+        const resolvedHeaders = {
+          referer: headers.referer || providerConfig.requiredHeaders?.referer || '',
+          origin: headers.origin || providerConfig.requiredHeaders?.origin || ''
+        };
 
-        if (isManifest && !/\/thumbs\/|thumbs\.vtt/i.test(url)) {
+        if (isAudioTrack) {
+          newAudios.push({
+            url,
+            label: dedupeKey.split('/').slice(-2).join('/') || 'Audio',
+            headers: resolvedHeaders,
+            ts: ev.ts || Date.now()
+          });
+        } else if (isSubtitle) {
+          newSubtitles.push({
+            url,
+            proxiedUrl: /\.vtt(\?|$)|\.srt(\?|$)/i.test(url) ? buildNativeProxyUrl(url, resolvedHeaders) : '',
+            label: cleanSubtitleLabel(url, seenPathsRef.current.size),
+            headers: resolvedHeaders,
+            ts: ev.ts || Date.now()
+          });
+        } else if (isManifest) {
+          const score = scoreManifestUrl(url);
+          if (score <= 0) continue;
           const matchedServer = matchServerForUrl(providerConfig, url);
           newManifests.push({
             url,
+            dedupeKey,
+            score,
             serverId: matchedServer?.id || 'default',
             serverLabel: matchedServer?.label || providerConfig.label,
             protocol: /\.mpd/i.test(url) ? 'dash' : 'hls',
-            headers: {
-              referer: headers.referer || providerConfig.requiredHeaders?.referer || '',
-              origin: headers.origin || providerConfig.requiredHeaders?.origin || ''
-            },
-            ts: ev.ts || Date.now()
-          });
-        } else if (isSubtitle && !/thumbs\.vtt/i.test(url)) {
-          newSubtitles.push({
-            url,
-            label: cleanSubtitleLabel(url, seenUrlsRef.current.size),
+            headers: resolvedHeaders,
+            proxiedUrl: /\.mpd/i.test(url) ? url : buildNativeProxyUrl(url, resolvedHeaders),
             ts: ev.ts || Date.now()
           });
         } else if (isApi) {
@@ -102,10 +168,18 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
         }
       }
 
-      if (!newManifests.length && !newSubtitles.length && !newApis.length) return;
+      if (!newManifests.length && !newAudios.length && !newSubtitles.length && !newApis.length) return;
       setLastCaptureAt(Date.now());
+
       if (newManifests.length) {
-        setManifests((prev) => [...prev, ...newManifests].slice(-20));
+        setManifests((prev) => {
+          const map = new Map(prev.map((m) => [m.dedupeKey || normalizeDedupePath(m.url), m]));
+          for (const m of newManifests) {
+            const existing = map.get(m.dedupeKey);
+            if (!existing || m.score >= existing.score) map.set(m.dedupeKey, m);
+          }
+          return Array.from(map.values()).sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 12);
+        });
         setServers((prev) => {
           const map = new Map(prev.map((s) => [s.id, { ...s }]));
           for (const m of newManifests) {
@@ -114,33 +188,38 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
               label: m.serverLabel,
               protocol: m.protocol,
               manifestUrl: m.url,
+              proxiedUrl: m.proxiedUrl,
+              manifestScore: m.score,
               headers: m.headers,
               supports: { quality: true, audio: providerConfig.capabilities?.audio ?? false, subtitle: true },
               qualities: [],
               audios: [],
               subtitles: []
             };
-            // Prefer master/playlist manifests over individual video/audio chunk playlists
-            if (!existing.manifestUrl || /master|\.m3u8|\.mpd/i.test(m.url)) {
+            // Always prefer higher-scoring master/playlist manifest over variant sub-playlists!
+            if (!existing.manifestUrl || m.score > (existing.manifestScore || 0)) {
               existing.manifestUrl = m.url;
+              existing.proxiedUrl = m.proxiedUrl;
+              existing.manifestScore = m.score;
+              existing.protocol = m.protocol;
+              existing.headers = m.headers;
             }
-            existing.protocol = m.protocol;
-            existing.headers = m.headers;
             map.set(m.serverId, existing);
           }
-          return Array.from(map.values());
+          return Array.from(map.values()).sort((a, b) => (b.manifestScore || 0) - (a.manifestScore || 0));
         });
       }
+      if (newAudios.length) {
+        setAudios((prev) => [...prev, ...newAudios].slice(-12));
+      }
       if (newSubtitles.length) {
-        setSubtitles((prev) => [...prev, ...newSubtitles].slice(-20));
+        setSubtitles((prev) => [...prev, ...newSubtitles].slice(-16));
       }
       if (newApis.length) {
-        setServerApis((prev) => [...prev, ...newApis].slice(-20));
+        setServerApis((prev) => [...prev, ...newApis].slice(-10));
       }
     };
 
-    // Enable passive capture without draining if DevSniffer is used by admin dump button:
-    // we poll with drain=false and dedupe via seenUrlsRef so admin dumps stay intact!
     DevSniffer.setEnabled({ enabled: true }).catch(() => {});
 
     const poll = async () => {
@@ -162,9 +241,10 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
   return useMemo(() => ({
     providerConfig,
     manifests,
+    audios,
     subtitles,
     serverApis,
     servers,
     lastCaptureAt
-  }), [providerConfig, manifests, subtitles, serverApis, servers, lastCaptureAt]);
+  }), [providerConfig, manifests, audios, subtitles, serverApis, servers, lastCaptureAt]);
 }

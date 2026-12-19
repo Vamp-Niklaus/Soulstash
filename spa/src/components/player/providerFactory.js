@@ -79,8 +79,11 @@ export function createProviderAdapter({ source, isDirect = false, matrixState = 
 
   const canTakeover = Boolean(
     activeServer?.manifestUrl &&
-    (activeServer.protocol === 'hls' || /\.m3u8/i.test(activeServer.manifestUrl))
+    (activeServer.protocol === 'hls' || /\.m3u8/i.test(activeServer.manifestUrl) || /\/v\/main\/|\/vd\/|\/vdb\//i.test(activeServer.manifestUrl))
   );
+
+  // Use proxiedUrl on Android APK so native shouldInterceptRequest injects Referer/Origin + CORS!
+  const takeoverUrl = canTakeover ? (activeServer.proxiedUrl || activeServer.manifestUrl) : null;
 
   return {
     providerId: config.id,
@@ -92,16 +95,17 @@ export function createProviderAdapter({ source, isDirect = false, matrixState = 
       ...config.capabilities,
       servers: servers.length > 0,
       quality: Boolean(isDirect || activeServer?.supports?.quality || config.capabilities.quality),
-      audio: Boolean(isDirect || activeServer?.supports?.audio || config.capabilities.audio),
+      audio: Boolean(isDirect || activeServer?.supports?.audio || (matrixState?.audios?.length > 0) || config.capabilities.audio),
       subtitle: Boolean(isDirect || (matrixState?.subtitles?.length > 0) || config.capabilities.subtitle)
     },
     servers,
     activeServer,
     capturedManifests: matrixState?.manifests || [],
+    capturedAudios: matrixState?.audios || [],
     capturedSubtitles: matrixState?.subtitles || [],
     capturedServerApis: matrixState?.serverApis || [],
     canTakeover,
-    takeoverUrl: canTakeover ? activeServer.manifestUrl : null,
+    takeoverUrl,
     parseMessage: (rawData) => parseTelemetryMessage(config, rawData)
   };
 }

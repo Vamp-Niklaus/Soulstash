@@ -24,6 +24,7 @@ import { useAuthSession } from '../../hooks/useAuthSession.js';
 import { restoreAppOrientation } from '../../utils/rotation.js';
 import {
   DevSniffer,
+  appendCoreDumpLocally,
   drainNativeSnifferLogs,
   isNativeApk,
   safeSerializeDevValue,
@@ -84,8 +85,11 @@ import { loadHlsJs, startHlsSession, safePlay } from './hlsSession.js';
 export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpisode }) {
   const auth = useAuthSession();
   const [devMode] = useDeveloperMode();
-  const devCaptureActive = isNativeApk() && auth.isLoggedIn && auth.user?.admin === true && devMode;
+  const isBetaApk = isNativeApk();
+  const devCaptureActive = isBetaApk && auth.isLoggedIn && auth.user?.admin === true && devMode;
+  const canUploadMongoDump = isBetaApk && auth.isLoggedIn && auth.user?.admin === true;
   const [unifiedOverrideUrl, setUnifiedOverrideUrl] = useState('');
+  const [unifiedError, setUnifiedError] = useState('');
   const [activeServerId, setActiveServerId] = useState(null);
   const [matrixOpen, setMatrixOpen] = useState(false);
   const [devDumpStatus, setDevDumpStatus] = useState(null);
@@ -685,11 +689,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     window.addEventListener('mousemove', onActivity, { passive: true });
     window.addEventListener('pointermove', onActivity, { passive: true });
     window.addEventListener('touchstart', onActivity, { passive: true });
+    window.addEventListener('soulstash:native-touch', onActivity, { passive: true });
     window.addEventListener('blur', onActivity, { passive: true });
     return () => {
       window.removeEventListener('mousemove', onActivity);
       window.removeEventListener('pointermove', onActivity);
       window.removeEventListener('touchstart', onActivity);
+      window.removeEventListener('soulstash:native-touch', onActivity);
       window.removeEventListener('blur', onActivity);
     };
   }, [menuOpen, wakeMenuBtn]);
@@ -1694,20 +1700,31 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, []);
 
   const flushDeveloperLog = useCallback(async (reason = 'manual', overrideSource = null, overrideUrl = '') => {
-    if (!devCaptureActive || devFlushingRef.current) return false;
+    if ((!isBetaApk && !devCaptureActive) || devFlushingRef.current) return false;
     const src = overrideSource || activeSource;
     const url = overrideUrl || activeUrl || '';
     devFlushingRef.current = true;
-    if (reason === 'manual') showDevDumpStatus('Sending...', 'info', 10000);
+    if (reason === 'manual') showDevDumpStatus('Saving...', 'info', 10000);
     try {
-      const { networkEvents, consoleEvents } = await drainNativeSnifferLogs();
+      const { networkEvents: rawNet, consoleEvents } = await drainNativeSnifferLogs();
+      // Deduplicate player-only network events by URL to keep MongoDB & local file compact
+      const seen = new Set();
+      const networkEvents = [];
+      for (const ev of rawNet) {
+        if (!ev?.url) continue;
+        const u = String(ev.url);
+        if (seen.has(u)) continue;
+        seen.add(u);
+        networkEvents.push(ev);
+      }
       const postMessages = devPostMessagesRef.current.splice(0, devPostMessagesRef.current.length);
       const uiEvents = devUiEventsRef.current.splice(0, devUiEventsRef.current.length);
-      if (!networkEvents.length && !consoleEvents.length && !postMessages.length && !uiEvents.length) {
-        if (reason === 'manual') showDevDumpStatus('No logs yet', 'info', 3000);
+      if (!networkEvents.length && !consoleEvents.length && !postMessages.length && !uiEvents.length && !matrixStateRef.current?.manifests?.length) {
+        if (reason === 'manual') showDevDumpStatus('No new logs', 'info', 3000);
         return false;
       }
-      await uploadDeveloperLog({
+      const ms = matrixStateRef.current || {};
+      const payload = {
         provider: src?.label || src?.id || 'unknown',
         sourceId: src?.id || '',
         streamUrl: url,
@@ -1720,13 +1737,46 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         appVersion: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '',
         platform: Capacitor.getPlatform(),
         viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 },
+        summary: {
+          unifiedActive: Boolean(unifiedOverrideRef.current),
+          unifiedError: unifiedErrorRef.current || '',
+          manifestCount: ms.manifests?.length || 0,
+          serverCount: ms.servers?.length || 0,
+          audioCount: ms.audios?.length || 0,
+          subtitleCount: ms.subtitles?.length || 0,
+          servers: (ms.servers || []).slice(0, 8).map((s) => ({
+            id: s.id,
+            label: s.label,
+            protocol: s.protocol,
+            hasManifest: Boolean(s.manifestUrl)
+          }))
+        },
         networkEvents,
         consoleEvents,
         postMessages,
         uiEvents
-      });
+      };
+      // Always save a copy to the local coredump file (user can export from Settings)
+      await appendCoreDumpLocally(payload);
+      // Also upload to MongoDB when signed in as admin
+      let mongoOk = false;
+      let mongoErr = '';
+      if (canUploadMongoDump) {
+        try {
+          await uploadDeveloperLog(payload);
+          mongoOk = true;
+        } catch (err) {
+          mongoErr = String(err?.status || '') + (err?.message ? ` ${err.message}` : '');
+        }
+      }
       if (reason === 'manual') {
-        showDevDumpStatus(`Sent ${networkEvents.length}n/${postMessages.length}m`, 'ok', 4000);
+        if (mongoOk) {
+          showDevDumpStatus(`Sent ${networkEvents.length}n/${postMessages.length}m`, 'ok', 4000);
+        } else if (mongoErr) {
+          showDevDumpStatus(`Saved local (DB err)`, 'err', 5000);
+        } else {
+          showDevDumpStatus(`Saved ${networkEvents.length}n/${postMessages.length}m`, 'ok', 4000);
+        }
       }
       return true;
     } catch (err) {
@@ -1738,42 +1788,49 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     } finally {
       devFlushingRef.current = false;
     }
-  }, [devCaptureActive, activeSource, activeUrl, request, showDevDumpStatus]);
+  }, [isBetaApk, devCaptureActive, canUploadMongoDump, activeSource, activeUrl, request, showDevDumpStatus]);
 
   const flushDevLogRef = useRef(flushDeveloperLog);
   flushDevLogRef.current = flushDeveloperLog;
   const prevDevSourceRef = useRef({ source: null, url: '' });
 
   useEffect(() => {
-    if (!devCaptureActive) {
-      // Keep DevSniffer active passively on Beta APK so useStreamMatrix captures live manifests & subtitles.
-      if (!isNativeApk()) {
-        DevSniffer.setEnabled?.({ enabled: false }).catch(() => {});
-      }
+    if (!isBetaApk && !devCaptureActive) {
+      DevSniffer.setEnabled?.({ enabled: false }).catch(() => {});
       return undefined;
     }
     DevSniffer.clearLogs?.().catch(() => {});
     DevSniffer.setEnabled?.({ enabled: true }).catch(() => {});
     devPostMessagesRef.current = [];
     devUiEventsRef.current = [];
+    const seenMsgSigs = new Set();
     const onMsg = (event) => {
+      const serialized = safeSerializeDevValue(event?.data, 800);
+      // Deduplicate repetitive timeupdate spam so MongoDB & local file dumps stay small
+      if (/"event"\s*:\s*"timeupdate"|"type"\s*:\s*"timeupdate"/i.test(serialized)) {
+        const sig = `${event?.origin || ''}:timeupdate`;
+        if (seenMsgSigs.has(sig)) return;
+        seenMsgSigs.add(sig);
+      }
       const list = devPostMessagesRef.current;
-      if (list.length >= 250) list.shift();
+      if (list.length >= 120) list.shift();
       list.push({
         ts: Date.now(),
         origin: event?.origin || '',
-        data: safeSerializeDevValue(event?.data, 800)
+        data: serialized
       });
     };
     window.addEventListener('message', onMsg);
     return () => {
       window.removeEventListener('message', onMsg);
-      flushDevLogRef.current?.('close', prevDevSourceRef.current.source, prevDevSourceRef.current.url);
-      if (!isNativeApk()) {
+      if (devCaptureActive) {
+        flushDevLogRef.current?.('close', prevDevSourceRef.current.source, prevDevSourceRef.current.url);
+      }
+      if (!isBetaApk) {
         DevSniffer.setEnabled?.({ enabled: false }).catch(() => {});
       }
     };
-  }, [devCaptureActive]);
+  }, [isBetaApk, devCaptureActive]);
 
   useEffect(() => {
     if (!devCaptureActive) return;
@@ -1823,12 +1880,19 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // Reset Unified UI override & selected server whenever the base stream URL changes
   useEffect(() => {
     setUnifiedOverrideUrl('');
+    setUnifiedError('');
     setActiveServerId(null);
   }, [activeUrl]);
 
   const effectiveUrl = unifiedOverrideUrl || activeUrl;
   const canUseVideoJs = Boolean(unifiedOverrideUrl) || isDirectMediaUrl(activeUrl);
   const matrixState = useStreamMatrix(activeSource || activeUrl, { enabled: isNativeApk() && Boolean(activeUrl) });
+  const matrixStateRef = useRef(matrixState);
+  matrixStateRef.current = matrixState;
+  const unifiedOverrideRef = useRef(unifiedOverrideUrl);
+  unifiedOverrideRef.current = unifiedOverrideUrl;
+  const unifiedErrorRef = useRef(unifiedError);
+  unifiedErrorRef.current = unifiedError;
   const providerAdapter = useMemo(
     () => createProviderAdapter({
       source: activeSource || activeUrl,
@@ -1838,6 +1902,28 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     }),
     [activeSource, activeUrl, canUseVideoJs, matrixState, activeServerId]
   );
+  const handleSelectMatrixServer = useCallback((srvId) => {
+    setActiveServerId(srvId);
+    setUnifiedError('');
+    const srv = providerAdapter.servers?.find((s) => s.id === srvId);
+    if (unifiedOverrideUrl && srv?.manifestUrl && (srv.protocol === 'hls' || /\.m3u8|\/v\/main\/|\/vd\/|\/vdb\//i.test(srv.manifestUrl))) {
+      setUnifiedOverrideUrl(srv.proxiedUrl || srv.manifestUrl);
+    }
+  }, [providerAdapter.servers, unifiedOverrideUrl]);
+  const handleToggleUnifiedMode = useCallback(() => {
+    if (unifiedOverrideUrl) {
+      setUnifiedOverrideUrl('');
+      setUnifiedError('');
+      return;
+    }
+    if (providerAdapter.canTakeover && providerAdapter.takeoverUrl) {
+      setUnifiedError('');
+      setUnifiedOverrideUrl(providerAdapter.takeoverUrl);
+      pushDevUiEvent('unified_enter', { provider: providerAdapter.providerId, server: providerAdapter.activeServer?.id || '' });
+    } else {
+      showDevDumpStatus('Press play first', 'info', 2500);
+    }
+  }, [unifiedOverrideUrl, providerAdapter, pushDevUiEvent, showDevDumpStatus]);
   directPlaybackRef.current = canUseVideoJs;
   passClickRef.current = Boolean(effectiveUrl) && !canUseVideoJs && !menuOpen && !matrixOpen;
 
@@ -1854,6 +1940,18 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // 1) retry via hls.js if it was being played natively, 2) re-resolve a fresh URL (up to 3 times,
   // since worker URLs/tokens can expire), 3) fall back to the normal failed-source handling.
   const handleDirectStuck = () => {
+    // When testing Unified UI on a captured embed manifest, NEVER jump to the next stream!
+    if (unifiedOverrideRef.current) {
+      const msg = 'Unified stream failed to load (CORS/token/DASH). Try another server or switch back to Native.';
+      setIsStreamLoading(false);
+      setUnifiedError(msg);
+      pushDevUiEvent('unified_error', {
+        provider: providerAdapter.providerId,
+        server: providerAdapter.activeServer?.id || '',
+        url: unifiedOverrideRef.current
+      });
+      return;
+    }
     const stuckUrl = activeUrl;
     if (!stuckUrl) return;
     if (!isKartoonSource(activeSource)) {
@@ -2453,7 +2551,49 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onCanPlay={() => setIsStreamLoading(false)}
                 className="w-full h-full bg-black object-contain"
                 style={stageStyle('video')}
-              />
+              >
+                {unifiedOverrideUrl && providerAdapter.capturedSubtitles?.filter((s) => s.proxiedUrl && /\.vtt(\?|$)/i.test(s.url)).map((sub, i) => (
+                  <track
+                    key={`${sub.url}-${i}`}
+                    kind="subtitles"
+                    src={sub.proxiedUrl}
+                    label={sub.label}
+                  />
+                ))}
+              </video>
+              {unifiedOverrideUrl && unifiedError && (
+                <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center">
+                  <p className="max-w-sm text-xs sm:text-sm text-amber-200">{unifiedError}</p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const retry = unifiedOverrideUrl;
+                        setUnifiedError('');
+                        setUnifiedOverrideUrl('');
+                        window.setTimeout(() => setUnifiedOverrideUrl(retry), 60);
+                      }}
+                      className="rounded-full bg-white/15 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-white/25"
+                    >
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMatrixOpen(true)}
+                      className="rounded-full bg-blue-600/90 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-500"
+                    >
+                      Open Matrix
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setUnifiedOverrideUrl(''); setUnifiedError(''); }}
+                      className="rounded-full bg-emerald-600/90 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                    >
+                      Back to Native
+                    </button>
+                  </div>
+                </div>
+              )}
               <DirectVideoControls
                 videoRef={directVideoRef}
                 hlsRef={hlsInstanceRef}
@@ -2468,6 +2608,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onHideChrome={() => setNativeChrome(false)}
                 onShownChange={setDirectControlsShown}
                 lockObjectFit={gestures.fitMode !== 'normal'}
+                servers={unifiedOverrideUrl ? providerAdapter.servers : []}
+                activeServerId={activeServerId || providerAdapter.activeServer?.id || null}
+                onSelectServer={handleSelectMatrixServer}
               />
             </div>
           </div>
@@ -2601,45 +2744,62 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       )}
 
       {/* Watching: small floating Menu button in top-left (positioned below stream title/year, auto-hides after 2s) */}
-      {(devCaptureActive || isNativeApk()) && !menuOpen && (
+      {(devCaptureActive || isBetaApk) && !menuOpen && (
         <div
-          className="absolute right-3 z-20 flex items-center gap-2"
+          className="absolute right-3 z-20 flex items-center gap-1.5"
           style={{ top: inlineOpen ? '8px' : (isAndroid ? '48px' : '56px') }}
         >
+          {/* Mode Toggle FIRST: Native (embed) <-> Unified (Kartoons-style controls) */}
+          {!isDirectMediaUrl(activeUrl) && (
+            <button
+              type="button"
+              data-player-action="true"
+              onClick={handleToggleUnifiedMode}
+              aria-label="Toggle Native or Unified player mode"
+              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm transition ${
+                unifiedOverrideUrl
+                  ? 'border-emerald-400/70 bg-emerald-950/90 text-emerald-200'
+                  : providerAdapter.canTakeover
+                    ? 'border-white/25 bg-black/80 text-white hover:bg-emerald-500/20'
+                    : 'border-white/15 bg-black/65 text-white/55'
+              }`}
+            >
+              <i className={`fas ${unifiedOverrideUrl ? 'fa-sliders-h' : 'fa-tv'} text-[10px]`} />
+              <span>{unifiedOverrideUrl ? 'Unified' : 'Native'}</span>
+            </button>
+          )}
+          {/* Matrix SECOND */}
           <button
             type="button"
             data-player-action="true"
             onClick={() => setMatrixOpen(true)}
             aria-label="Open stream matrix"
-            className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm transition ${
-              unifiedOverrideUrl
-                ? 'border-emerald-400/70 bg-emerald-950/90 text-emerald-200'
-                : providerAdapter.canTakeover
-                  ? 'border-blue-400/60 bg-black/80 text-blue-200 hover:bg-blue-500/20'
-                  : 'border-white/20 bg-black/75 text-white/85 hover:bg-white/10'
+            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm transition ${
+              providerAdapter.canTakeover
+                ? 'border-blue-400/60 bg-black/80 text-blue-200 hover:bg-blue-500/20'
+                : 'border-white/20 bg-black/75 text-white/85 hover:bg-white/10'
             }`}
           >
-            <span className={`h-1.5 w-1.5 rounded-full ${unifiedOverrideUrl || providerAdapter.canTakeover ? 'bg-emerald-400' : 'bg-white/35'}`} />
-            <span>{unifiedOverrideUrl ? 'Unified' : 'Matrix'}</span>
+            <span className={`h-1.5 w-1.5 rounded-full ${providerAdapter.canTakeover ? 'bg-emerald-400' : 'bg-white/35'}`} />
+            <span>Matrix</span>
           </button>
-          {devCaptureActive && (
-            <button
-              type="button"
-              data-player-action="true"
-              onClick={() => flushDeveloperLog('manual')}
-              aria-label="Send developer log dump"
-              className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm ${
-                devDumpStatus?.tone === 'err'
-                  ? 'border-red-400/70 bg-red-950/90 text-red-200'
-                  : devDumpStatus?.tone === 'ok'
-                    ? 'border-emerald-400/70 bg-emerald-950/90 text-emerald-200'
-                    : 'border-amber-400/50 bg-black/80 text-amber-200 hover:bg-amber-500/20'
-              }`}
-            >
-              <i className={`fas ${devDumpStatus?.tone === 'ok' ? 'fa-check' : devDumpStatus?.tone === 'err' ? 'fa-exclamation-triangle' : 'fa-bug'} text-[10px]`} />
-              <span className="max-w-44 truncate">{devDumpStatus?.text || 'Send Dump'}</span>
-            </button>
-          )}
+          {/* Send Coredump THIRD (saves local JSONL + uploads to MongoDB if admin) */}
+          <button
+            type="button"
+            data-player-action="true"
+            onClick={() => flushDeveloperLog('manual')}
+            aria-label="Send player coredump"
+            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-semibold shadow-lg backdrop-blur-sm ${
+              devDumpStatus?.tone === 'err'
+                ? 'border-red-400/70 bg-red-950/90 text-red-200'
+                : devDumpStatus?.tone === 'ok'
+                  ? 'border-emerald-400/70 bg-emerald-950/90 text-emerald-200'
+                  : 'border-amber-400/50 bg-black/80 text-amber-200 hover:bg-amber-500/20'
+            }`}
+          >
+            <i className={`fas ${devDumpStatus?.tone === 'ok' ? 'fa-check' : devDumpStatus?.tone === 'err' ? 'fa-exclamation-triangle' : 'fa-bug'} text-[10px]`} />
+            <span className="max-w-36 truncate">{devDumpStatus?.text || 'Dump'}</span>
+          </button>
         </div>
       )}
       <UnifiedMatrixPanel
@@ -2647,16 +2807,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         onClose={() => setMatrixOpen(false)}
         adapter={providerAdapter}
         activeServerId={activeServerId}
-        onSelectServer={(srvId) => {
-          setActiveServerId(srvId);
-          const srv = providerAdapter.servers?.find((s) => s.id === srvId);
-          if (unifiedOverrideUrl && srv?.manifestUrl && (srv.protocol === 'hls' || /\.m3u8/i.test(srv.manifestUrl))) {
-            setUnifiedOverrideUrl(srv.manifestUrl);
-          }
-        }}
+        onSelectServer={handleSelectMatrixServer}
         unifiedOverrideUrl={unifiedOverrideUrl}
-        onEnterUnified={(url) => setUnifiedOverrideUrl(url)}
-        onExitUnified={() => setUnifiedOverrideUrl('')}
+        onEnterUnified={(url) => { setUnifiedError(''); setUnifiedOverrideUrl(url); }}
+        onExitUnified={() => { setUnifiedOverrideUrl(''); setUnifiedError(''); }}
       />
       {!menuOpen && (
         <div

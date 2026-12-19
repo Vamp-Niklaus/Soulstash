@@ -10,7 +10,7 @@ import { toast } from '../../../utils/toast.js';
 import { usePlainBackground } from '../../../hooks/usePlainBackground.js';
 import { useThemeColor } from '../../../hooks/useThemeColor.js';
 import { useAuthSession } from '../../../hooks/useAuthSession.js';
-import { useDeveloperMode, isNativeApk } from '../../../utils/devMode.js';
+import { useDeveloperMode, isNativeApk, getCoreDumpFileInfo, exportAndClearCoreDumps } from '../../../utils/devMode.js';
 import { clearAuthSession } from '../../../api/client.js';
 
 import { ApkUpdater, compareVersions } from './UpdateNotificationModal.jsx';
@@ -50,6 +50,17 @@ export function SettingsModal({
   const [theme, setTheme] = useThemeColor();
   const [devMode, setDevMode] = useDeveloperMode();
   const canShowDevMode = isNativeApk() && auth.isLoggedIn && auth.user?.admin === true;
+  const [dumpInfo, setDumpInfo] = useState({ bytes: 0, count: 0 });
+  const [exportingDump, setExportingDump] = useState(false);
+
+  useEffect(() => {
+    if (!isNativeApk() || (!open && !asPage)) return;
+    let active = true;
+    getCoreDumpFileInfo().then((info) => {
+      if (active) setDumpInfo(info);
+    });
+    return () => { active = false; };
+  }, [open, asPage]);
   const bundledVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'v4.2.20';
   const [apkDownloadInfo, setApkDownloadInfo] = useState(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -480,6 +491,42 @@ export function SettingsModal({
                 }`}
               >
                 {devMode ? 'On' : 'Off'}
+              </button>
+            </div>
+          ) : null}
+
+          {isNativeApk() ? (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-blue-500/20 bg-blue-500/[0.06] px-3.5 py-2.5">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-blue-200">Export Coredump (Beta)</div>
+                <div className="text-[10px] text-white/55">
+                  {dumpInfo.count > 0
+                    ? `${dumpInfo.count} dump(s) · ${Math.max(1, Math.round(dumpInfo.bytes / 1024))} KB saved locally. Moves to Downloads & clears.`
+                    : 'No local coredumps saved yet. Tap Dump inside the player.'}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={exportingDump || dumpInfo.count === 0}
+                onClick={async () => {
+                  setExportingDump(true);
+                  try {
+                    const res = await exportAndClearCoreDumps();
+                    toast(`Saved ${res?.savedPath || 'to Downloads'} (${res?.count || 0} dumps)`);
+                    setDumpInfo({ bytes: 0, count: 0 });
+                  } catch (err) {
+                    toast(err?.message || 'Export failed');
+                  } finally {
+                    setExportingDump(false);
+                  }
+                }}
+                className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                  dumpInfo.count > 0 && !exportingDump
+                    ? 'bg-blue-500 text-white hover:bg-blue-400'
+                    : 'bg-white/10 text-white/40 cursor-not-allowed'
+                }`}
+              >
+                {exportingDump ? 'Saving...' : 'Export'}
               </button>
             </div>
           ) : null}

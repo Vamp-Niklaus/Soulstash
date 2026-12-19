@@ -114,6 +114,19 @@ function RootApp() {
     // Hide splash screen only after the initial React tree has mounted
     if (Capacitor.isNativePlatform()) {
       SplashScreen.hide().catch(() => {});
+      // Ensure APK updates never serve stale SW-precached bundles
+      try {
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker.getRegistrations().then((regs) => {
+            regs.forEach((r) => r.unregister().catch(() => {}));
+          }).catch(() => {});
+        }
+        if ('caches' in window) {
+          caches.keys().then((keys) => {
+            keys.forEach((k) => caches.delete(k).catch(() => {}));
+          }).catch(() => {});
+        }
+      } catch (_) {}
     }
   }, []);
 

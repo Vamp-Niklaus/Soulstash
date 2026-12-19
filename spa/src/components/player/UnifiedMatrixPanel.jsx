@@ -56,7 +56,7 @@ export function UnifiedMatrixPanel({
               )}
             </div>
             <p className="mt-0.5 text-[11px] text-white/55">
-              {adapter.capturedManifests?.length || 0} manifest(s) · {adapter.capturedSubtitles?.length || 0} subtitle(s) · dialect: {adapter.telemetryDialect}
+              {adapter.servers?.length || 0} server(s) · {adapter.capturedManifests?.length || 0} manifest(s) · {adapter.capturedAudios?.length || 0} audio · {adapter.capturedSubtitles?.length || 0} sub(s)
             </p>
           </div>
           <button

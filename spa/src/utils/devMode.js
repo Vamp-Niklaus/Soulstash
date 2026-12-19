@@ -81,3 +81,31 @@ export async function uploadDeveloperLog(payload) {
     body: JSON.stringify(payload)
   });
 }
+
+export async function appendCoreDumpLocally(payload) {
+  if (!isNativeApk()) return { ok: false };
+  try {
+    const line = JSON.stringify({
+      ...payload,
+      savedAt: new Date().toISOString()
+    });
+    return await DevSniffer.appendDumpToFile?.({ payload: line });
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function getCoreDumpFileInfo() {
+  if (!isNativeApk()) return { bytes: 0, count: 0 };
+  try {
+    const res = await DevSniffer.getDumpFileInfo?.();
+    return { bytes: Number(res?.bytes) || 0, count: Number(res?.count) || 0 };
+  } catch {
+    return { bytes: 0, count: 0 };
+  }
+}
+
+export async function exportAndClearCoreDumps() {
+  if (!isNativeApk()) throw new Error('Only available in Android APK');
+  return DevSniffer.exportAndClearDumps();
+}
