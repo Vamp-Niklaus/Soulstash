@@ -1,16 +1,14 @@
-// Dual-Engine Background Stream Extractor & N-Dimensional Matrix Builder (Beta.9).
+// Per-Source Stream Extractor State Machine & N-Dimensional Matrix Builder (Beta.13).
 //
-// Model per (source, server):
-//   source | server | languages: [{ code, name, quality, url, proxiedUrl, protocol }] | qualities: []
-//
-// Key Beta.9 fixes from Home Alone screenshots & coredump:
-//   - NEVER creates fake servers named "English", "Hindi", "Portuguese (BR)", "Spanish (LatAm)", "Tamil"!
-//     Those are grouped as audio variants under their real server (e.g. VidBolt · Atlas).
-//   - Normalizes "हिन्दी" / "hin" / "hi" -> { code: 'hi', name: 'Hindi' }.
-//   - Ranks servers by Precision Matrix reliability score (localStorage ok/fail win-rate).
-//   - Emits full crawler endpoint logs (res.logs) straight into the local coredump file.
+// Core rules:
+//   1. ONE source at a time: only the currently selected source runs (idle -> loading -> done | failed).
+//      NO auto-advancing through other sources. "Others" displays cached results only.
+//   2. Tapping another source starts extraction for that source; failed sources expose Retry.
+//   3. Precision Matrix is HONEST: only marks ok=true when real streams actually resolved.
+//      404 / 403 / 429 / vb_fail / timeout-with-0-streams are all recorded as fail.
+//   4. Tokens are never cached; server list/metadata cache lasts 30m so signed URLs stay fresh.
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   cancelProviderExtraction,
   extractProviderStreams,
@@ -25,8 +23,8 @@ import {
 } from './useStreamMatrix.js';
 import { getServerReliability, isLanguageLabel, normalizeLanguage, recordServerOutcome } from './precisionMatrix.js';
 
-const CACHE_TTL_MS = 30 * 60 * 1000; // 30m TTL so signed stream tokens (t=...) don't go stale
-const PROBE_START_DELAY_MS = 2200; // avoid colliding with the visible iframe's initial Cloudflare/resolve burst
+const CACHE_TTL_MS = 30 * 60 * 1000; // 30m TTL so signed media URLs don't expire
+const PROBE_START_DELAY_MS = 1100;
 
 function cacheKeyForRequest(request) {
   if (!request) return '';
@@ -35,7 +33,7 @@ function cacheKeyForRequest(request) {
   const type = request.mediaType || (request.seasonNumber ? 'tv' : 'movie');
   const s = Number(request.seasonNumber || 0) || 0;
   const e = Number(request.episodeNumber || 0) || 0;
-  return `ss_extract_v3:${type}:${id}:${s}:${e}`;
+  return `ss_extract_v4:${type}:${id}:${s}:${e}`;
 }
 
 function readCache(key) {
@@ -55,7 +53,7 @@ function readCache(key) {
 function writeCache(key, entries) {
   if (!key) return;
   try {
-    localStorage.setItem(key, JSON.stringify({ ts: Date.now(), entries: entries.slice(0, 24) }));
+    localStorage.setItem(key, JSON.stringify({ ts: Date.now(), entries: entries.slice(0, 32) }));
   } catch { /* ignore quota */ }
 }
 
@@ -137,7 +135,10 @@ function qualityScore(q) {
 export function useBackgroundProber({ request, sources = [], activeUrl = '', enabled = true, onProbeEvent = null }) {
   const cKey = useMemo(() => cacheKeyForRequest(request), [request]);
   const [probedEntries, setProbedEntries] = useState(() => readCache(cKey));
-  const [probeStatus, setProbeStatus] = useState({ active: false, currentLabel: '', done: 0, total: 0 });
+  const [sourceStates, setSourceStates] = useState({});
+  const [probeStatus, setProbeStatus] = useState({ active: false, currentLabel: '', providerId: '', done: 0, total: 1 });
+  const [retryNonce, setRetryNonce] = useState(0);
+
   const doneProvidersRef = useRef(new Set());
   const onProbeEventRef = useRef(onProbeEvent);
   onProbeEventRef.current = onProbeEvent;
@@ -145,17 +146,56 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
   useEffect(() => {
     const cached = readCache(cKey);
     setProbedEntries(cached);
-    doneProvidersRef.current = new Set(cached.map((e) => e.providerId));
-    setProbeStatus({ active: false, currentLabel: '', done: 0, total: 0 });
+    const cachedProvs = new Set(cached.map((e) => e.providerId));
+    doneProvidersRef.current = cachedProvs;
+    const initStates = {};
+    for (const pid of cachedProvs) {
+      const cnt = cached.filter((e) => e.providerId === pid).length;
+      initStates[pid] = { state: 'done', count: cnt, note: 'cached', error: '', ms: 0, dfsClicks: 0, updatedAt: Date.now() };
+    }
+    setSourceStates(initStates);
+    setProbeStatus({ active: false, currentLabel: '', providerId: '', done: 0, total: 1 });
   }, [cKey]);
 
-  const queueSignature = useMemo(() => {
-    if (!enabled || !isNativeApk() || !activeUrl || !Array.isArray(sources) || !sources.length) return '';
-    return `${cKey}|${activeUrl}|${sources.length}`;
-  }, [enabled, activeUrl, sources.length, cKey]);
+  const setOneState = useCallback((providerId, patch) => {
+    if (!providerId) return;
+    setSourceStates((prev) => ({
+      ...prev,
+      [providerId]: {
+        state: 'idle',
+        count: 0,
+        note: '',
+        error: '',
+        ms: 0,
+        dfsClicks: 0,
+        ...(prev[providerId] || {}),
+        ...patch,
+        updatedAt: Date.now()
+      }
+    }));
+  }, []);
+
+  const retrySource = useCallback((target) => {
+    const pid = typeof target === 'string'
+      ? target
+      : (target ? resolveProviderConfig(target).id : resolveProviderConfig(activeUrl).id);
+    if (!pid) return;
+    doneProvidersRef.current.delete(pid);
+    setOneState(pid, { state: 'idle', error: '', note: '' });
+    setRetryNonce((n) => n + 1);
+  }, [activeUrl, setOneState]);
+
+  const activeCfg = useMemo(() => (activeUrl ? resolveProviderConfig(activeUrl) : null), [activeUrl]);
+  const activeRunKey = useMemo(() => {
+    if (!enabled || !isNativeApk() || !activeUrl || !activeCfg) return '';
+    return `${cKey}|${activeCfg.id}|${activeUrl}|r${retryNonce}`;
+  }, [enabled, cKey, activeCfg, activeUrl, retryNonce]);
 
   useEffect(() => {
-    if (!queueSignature || !enabled || !isNativeApk()) return undefined;
+    if (!activeRunKey || !enabled || !isNativeApk() || !activeCfg) return undefined;
+    if (activeCfg.captcha || activeCfg.id === 'generic' || activeCfg.id === 'kartoons') return undefined;
+    if (doneProvidersRef.current.has(activeCfg.id)) return undefined;
+
     let cancelled = false;
     let startTimer = 0;
 
@@ -169,7 +209,6 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
           if (!prevItem) {
             map.set(k, item);
           } else {
-            // Merge language variants & qualities cleanly under the same (provider, server)
             const langMap = new Map((prevItem.languages || []).map((l) => [`${l.code}:${l.quality || ''}`, l]));
             for (const l of (item.languages || [])) {
               langMap.set(`${l.code}:${l.quality || ''}`, l);
@@ -193,208 +232,214 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
       });
     };
 
-    const run = async () => {
+    const runSingleSource = async () => {
       await warmLocalProxyBaseUrl().catch(() => {});
       if (cancelled) return;
 
-      // Engine 1: VIDOUT direct GitHub API (~0.3s)
-      if (!doneProvidersRef.current.has('vidout')) {
-        doneProvidersRef.current.add('vidout');
-        extractVidoutDirect(request).then(async (items) => {
-          if (cancelled || !items.length) return;
-          onProbeEventRef.current?.({ type: 'extract_direct_hit', provider: 'vidout', count: items.length });
-          const enriched = await Promise.all(items.map(async (it) => {
-            const meta = await fetchManifestMeta(it.proxiedUrl);
-            const langs = (meta.languages || []).map((l) => ({
-              ...normalizeLanguage(l.code, l.name),
-              quality: meta.qualities?.[0] || 'HLS',
-              url: it.manifestUrl,
-              proxiedUrl: it.proxiedUrl,
-              protocol: 'hls'
-            }));
-            return { ...it, ...meta, languages: langs, probedAt: Date.now() };
-          }));
-          mergeEntries(enriched);
-        }).catch(() => {});
-      }
+      const pid = activeCfg.id;
+      doneProvidersRef.current.add(pid);
+      setOneState(pid, { state: 'loading', error: '', note: 'loading' });
+      setProbeStatus({ active: true, currentLabel: activeCfg.label, providerId: pid, done: 0, total: 1 });
+      onProbeEventRef.current?.({ type: 'extract_start', provider: pid, url: activeUrl });
 
-      // Engine 2: HeadlessExtractor (ACTIVE provider first, then remaining sources)
-      const seen = new Set();
-      const ordered = [];
-      const activeCfg = resolveProviderConfig(activeUrl);
-      if (activeCfg && !activeCfg.captcha && activeCfg.id !== 'generic' && activeCfg.id !== 'kartoons' && activeCfg.id !== 'vidout') {
-        seen.add(activeCfg.id);
-        ordered.push({ source: { url: activeUrl, label: activeCfg.label }, cfg: activeCfg });
-      }
-      for (const src of sources) {
-        if (!src?.url || /youtube|youtu\.be|kartoons|\.m3u8|\.mp4/i.test(src.url)) continue;
-        const cfg = resolveProviderConfig(src);
-        if (cfg.captcha || cfg.priority < 55 || cfg.id === 'generic' || cfg.id === 'vidout') continue;
-        if (seen.has(cfg.id) || doneProvidersRef.current.has(cfg.id)) continue;
-        seen.add(cfg.id);
-        ordered.push({ source: src, cfg });
-      }
-
-      ordered.sort((a, b) => {
-        if (a.cfg.id === activeCfg?.id) return -1;
-        if (b.cfg.id === activeCfg?.id) return 1;
-        return (b.cfg.priority || 0) - (a.cfg.priority || 0);
-      });
-
-      const batch = ordered.slice(0, 6);
-      const total = batch.length;
-      let done = 0;
-
-      for (const item of batch) {
-        if (cancelled) break;
-        const { source, cfg } = item;
-        doneProvidersRef.current.add(cfg.id);
-        setProbeStatus({ active: true, currentLabel: cfg.label, done, total });
-        onProbeEventRef.current?.({ type: 'extract_start', provider: cfg.id });
-
+      // Special instant direct API engine when user selects VIDOUT
+      if (pid === 'vidout') {
         try {
-          const isTv = request?.mediaType === 'tv' || Number(request?.seasonNumber || 0) > 0;
-          const res = await extractProviderStreams({
-            provider: cfg.id,
-            url: source.url,
-            mediaType: isTv ? 'tv' : 'movie',
-            tmdbId: request?.tmdbId || '',
-            season: Number(request?.seasonNumber || 0) || 0,
-            episode: Number(request?.episodeNumber || 0) || 0,
-            timeoutMs: cfg.id === 'vidbolt' ? 15000 : 9500
-          });
-          if (cancelled) break;
-          const streams = Array.isArray(res?.streams) ? res.streams : [];
-          const logs = Array.isArray(res?.logs) ? res.logs : [];
-          // Record extractor failures (403, 429, timeout) into Precision Matrix so it isn't blind!
-          if (streams.length === 0) {
-            const logStr = logs.join(' ');
-            const failTag = /http=429/i.test(logStr)
+          const items = await extractVidoutDirect(request);
+          if (cancelled) return;
+          if (!items.length) {
+            recordServerOutcome(pid, '_extractor', false, 'no-stream');
+            setOneState(pid, { state: 'failed', count: 0, note: 'no-stream', error: 'No streams returned' });
+            onProbeEventRef.current?.({ type: 'extract_done', provider: pid, count: 0, note: 'no-stream', ms: 0, logs: ['vidout_direct:empty'] });
+          } else {
+            const enriched = await Promise.all(items.map(async (it) => {
+              const meta = await fetchManifestMeta(it.proxiedUrl);
+              const langs = (meta.languages || []).map((l) => ({
+                ...normalizeLanguage(l.code, l.name),
+                quality: meta.qualities?.[0] || 'HLS',
+                url: it.manifestUrl,
+                proxiedUrl: it.proxiedUrl,
+                protocol: 'hls'
+              }));
+              return { ...it, ...meta, languages: langs, probedAt: Date.now() };
+            }));
+            mergeEntries(enriched);
+            recordServerOutcome(pid, '_extractor', true);
+            setOneState(pid, { state: 'done', count: enriched.length, note: 'direct_ok', error: '' });
+            onProbeEventRef.current?.({ type: 'extract_done', provider: pid, count: enriched.length, note: 'direct_ok', ms: 0, logs: [`vidout_direct:ok=${enriched.length}`] });
+          }
+        } catch (err) {
+          if (!cancelled) {
+            recordServerOutcome(pid, '_extractor', false, 'direct-err');
+            setOneState(pid, { state: 'failed', count: 0, note: 'error', error: String(err?.message || err) });
+            onProbeEventRef.current?.({ type: 'extract_err', provider: pid, err: String(err?.message || err) });
+          }
+        } finally {
+          if (!cancelled) setProbeStatus({ active: false, currentLabel: '', providerId: pid, done: 1, total: 1 });
+        }
+        return;
+      }
+
+      // Single-source HeadlessExtractor run (NO auto-advance to other sources!)
+      try {
+        const isTv = request?.mediaType === 'tv' || Number(request?.seasonNumber || 0) > 0;
+        const matchedSource = sources.find((s) => s?.url === activeUrl);
+        const res = await extractProviderStreams({
+          provider: pid,
+          url: activeUrl,
+          mediaType: isTv ? 'tv' : 'movie',
+          tmdbId: request?.tmdbId || '',
+          season: Number(request?.seasonNumber || 0) || 0,
+          episode: Number(request?.episodeNumber || 0) || 0,
+          timeoutMs: pid === 'vidbolt' ? 16000 : 12000
+        });
+        if (cancelled) return;
+
+        const streams = Array.isArray(res?.streams) ? res.streams : [];
+        const logs = Array.isArray(res?.logs) ? res.logs : [];
+        const note = String(res?.note || '');
+        const dfsClicks = Number(res?.dfsClicks || 0) || 0;
+        const ms = Number(res?.elapsedMs || 0) || 0;
+
+        // Honest Precision Matrix — NEVER mark ok when 0 real streams resolved!
+        const hasRealStreams = streams.length > 0 && note !== 'vb_fail' && note !== 'init_failed';
+        if (!hasRealStreams) {
+          const logStr = logs.join(' ');
+          const failTag = /http=404/i.test(logStr)
+            ? 'http-404'
+            : /http=429/i.test(logStr)
               ? 'rate-429'
               : /http=403/i.test(logStr)
                 ? 'blocked-403'
-                : res?.note === 'timeout'
-                  ? 'timeout'
-                  : 'no-stream';
-            recordServerOutcome(cfg.id, '_extractor', false, failTag);
-          } else {
-            recordServerOutcome(cfg.id, '_extractor', true);
-          }
-          onProbeEventRef.current?.({
-            type: 'extract_done',
-            provider: cfg.id,
-            count: streams.length,
-            note: res?.note || '',
-            ms: res?.elapsedMs || 0,
-            logs: logs.slice(0, 16)
-          });
+                : note === 'vb_fail'
+                  ? 'vb-fail'
+                  : note === 'timeout'
+                    ? 'timeout'
+                    : 'no-stream';
+          recordServerOutcome(pid, '_extractor', false, failTag);
+          setOneState(pid, { state: 'failed', count: 0, note, error: failTag, ms, dfsClicks });
+        } else {
+          recordServerOutcome(pid, '_extractor', true);
+        }
 
-          if (streams.length) {
-            // Group streams by REAL server name (never by language name!)
-            const grouped = new Map();
-            for (const st of streams) {
-              const rawUrl = String(st.url || '');
-              const proto = st.protocol || (/\.mpd/i.test(rawUrl) ? 'dash' : /\.mp4/i.test(rawUrl) ? 'mp4' : 'hls');
-              if (proto === 'dash') continue;
-              const isNoRef = Boolean(st.noReferer) || (proto === 'mp4' && /hakunaymatata/i.test(rawUrl));
-              const headers = isNoRef ? {} : {
-                referer: st.referer || cfg.requiredHeaders?.referer || '',
-                origin: st.origin || cfg.requiredHeaders?.origin || ''
+        onProbeEventRef.current?.({
+          type: 'extract_done',
+          provider: pid,
+          count: streams.length,
+          note,
+          dfsClicks,
+          ms,
+          logs: logs.slice(0, 40)
+        });
+
+        if (streams.length) {
+          const grouped = new Map();
+          for (const st of streams) {
+            const rawUrl = String(st.url || '');
+            const proto = st.protocol || (/\.mpd/i.test(rawUrl) ? 'dash' : /\.mp4/i.test(rawUrl) ? 'mp4' : 'hls');
+            if (proto === 'dash') continue;
+            const isNoRef = Boolean(st.noReferer) || (proto === 'mp4' && /hakunaymatata/i.test(rawUrl));
+            const headers = isNoRef ? {} : {
+              referer: st.referer || activeCfg.requiredHeaders?.referer || '',
+              origin: st.origin || activeCfg.requiredHeaders?.origin || ''
+            };
+            const proxiedUrl = proto === 'mp4'
+              ? buildNoRefProxyUrl(rawUrl)
+              : buildNativeProxyUrl(rawUrl, headers);
+
+            const matched = matchServerForUrl(activeCfg, rawUrl);
+            const candidateSrv = String(st.serverLabel || '').trim();
+            const rawLabel = (candidateSrv && !isLanguageLabel(candidateSrv))
+              ? niceCapitalize(candidateSrv)
+              : (matched?.label || friendlyServerLabel(rawUrl));
+            const srvLabel = /rozgarlelo|modiplay/i.test(rawLabel) ? 'SilverWave' : rawLabel;
+            const srvId = `${pid}-${srvLabel.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'main'}`;
+
+            const langCandidate = st.language || (isLanguageLabel(candidateSrv) ? candidateSrv : '');
+            const normLang = langCandidate ? normalizeLanguage(langCandidate, langCandidate) : null;
+            const qualStr = st.quality ? String(st.quality).trim() : (proto === 'mp4' ? 'MP4' : '');
+
+            let entry = grouped.get(srvId);
+            if (!entry) {
+              entry = {
+                sourceUrl: activeUrl,
+                sourceLabel: matchedSource?.label || activeCfg.label,
+                providerId: pid,
+                serverId: srvId,
+                serverLabel: srvLabel,
+                protocol: proto,
+                manifestUrl: rawUrl,
+                proxiedUrl,
+                headers,
+                languages: [],
+                qualities: [],
+                hasSubtitles: false,
+                probedAt: Date.now()
               };
-              const proxiedUrl = proto === 'mp4'
-                ? buildNoRefProxyUrl(rawUrl)
-                : buildNativeProxyUrl(rawUrl, headers);
-
-              const matched = matchServerForUrl(cfg, rawUrl);
-              const candidateSrv = String(st.serverLabel || '').trim();
-              const rawLabel = (candidateSrv && !isLanguageLabel(candidateSrv))
-                ? niceCapitalize(candidateSrv)
-                : (matched?.label || friendlyServerLabel(rawUrl));
-              const srvLabel = /rozgarlelo|modiplay/i.test(rawLabel) ? 'SilverWave' : rawLabel;
-              const srvId = `${cfg.id}-${srvLabel.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'main'}`;
-
-              const langCandidate = st.language || (isLanguageLabel(candidateSrv) ? candidateSrv : '');
-              const normLang = langCandidate ? normalizeLanguage(langCandidate, langCandidate) : null;
-              const qualStr = st.quality ? String(st.quality).trim() : (proto === 'mp4' ? 'MP4' : '');
-
-              let entry = grouped.get(srvId);
-              if (!entry) {
-                entry = {
-                  sourceUrl: source.url,
-                  sourceLabel: source.label || cfg.label,
-                  providerId: cfg.id,
-                  serverId: srvId,
-                  serverLabel: srvLabel,
-                  protocol: proto,
-                  manifestUrl: rawUrl,
+              grouped.set(srvId, entry);
+            }
+            if (qualStr && !entry.qualities.includes(qualStr)) entry.qualities.push(qualStr);
+            if (normLang) {
+              const lKey = `${normLang.code}:${qualStr}`;
+              if (!entry.languages.some((x) => `${x.code}:${x.quality || ''}` === lKey)) {
+                entry.languages.push({
+                  ...normLang,
+                  quality: qualStr || proto.toUpperCase(),
+                  url: rawUrl,
                   proxiedUrl,
-                  headers,
-                  languages: [],
-                  qualities: [],
-                  hasSubtitles: false,
-                  probedAt: Date.now()
-                };
-                grouped.set(srvId, entry);
-              }
-              if (qualStr && !entry.qualities.includes(qualStr)) entry.qualities.push(qualStr);
-              if (normLang) {
-                const lKey = `${normLang.code}:${qualStr}`;
-                if (!entry.languages.some((x) => `${x.code}:${x.quality || ''}` === lKey)) {
-                  entry.languages.push({
-                    ...normLang,
-                    quality: qualStr || proto.toUpperCase(),
-                    url: rawUrl,
-                    proxiedUrl,
-                    protocol: proto
-                  });
-                }
+                  protocol: proto
+                });
               }
             }
+          }
 
-            // Enrich HLS servers with #EXTM3U metadata
-            const enrichedList = await Promise.all(Array.from(grouped.values()).map(async (entry) => {
-              if (entry.protocol === 'hls') {
-                const meta = await fetchManifestMeta(entry.proxiedUrl);
-                if (meta.qualities?.length) {
-                  entry.qualities = Array.from(new Set([...meta.qualities, ...entry.qualities]))
-                    .sort((a, b) => qualityScore(b) - qualityScore(a));
-                }
-                if (meta.languages?.length) {
-                  const bestQ = entry.qualities?.[0] || 'HLS';
-                  for (const l of meta.languages) {
-                    const nl = normalizeLanguage(l.code, l.name);
-                    if (!entry.languages.some((x) => x.code === nl.code && x.quality === bestQ)) {
-                      entry.languages.push({
-                        ...nl,
-                        quality: bestQ,
-                        url: entry.manifestUrl,
-                        proxiedUrl: entry.proxiedUrl,
-                        protocol: 'hls'
-                      });
-                    }
+          const enrichedList = await Promise.all(Array.from(grouped.values()).map(async (entry) => {
+            if (entry.protocol === 'hls') {
+              const meta = await fetchManifestMeta(entry.proxiedUrl);
+              if (meta.qualities?.length) {
+                entry.qualities = Array.from(new Set([...meta.qualities, ...entry.qualities]))
+                  .sort((a, b) => qualityScore(b) - qualityScore(a));
+              }
+              if (meta.languages?.length) {
+                const bestQ = entry.qualities?.[0] || 'HLS';
+                for (const l of meta.languages) {
+                  const nl = normalizeLanguage(l.code, l.name);
+                  if (!entry.languages.some((x) => x.code === nl.code && x.quality === bestQ)) {
+                    entry.languages.push({
+                      ...nl,
+                      quality: bestQ,
+                      url: entry.manifestUrl,
+                      proxiedUrl: entry.proxiedUrl,
+                      protocol: 'hls'
+                    });
                   }
                 }
-                entry.hasSubtitles = Boolean(meta.hasSubtitles);
-              } else {
-                entry.qualities.sort((a, b) => qualityScore(b) - qualityScore(a));
               }
-              return entry;
-            }));
-            mergeEntries(enrichedList);
-          }
-        } catch (err) {
-          onProbeEventRef.current?.({ type: 'extract_err', provider: cfg.id, err: String(err?.message || err) });
-        }
-        done += 1;
-      }
+              entry.hasSubtitles = Boolean(meta.hasSubtitles);
+            } else {
+              entry.qualities.sort((a, b) => qualityScore(b) - qualityScore(a));
+            }
+            return entry;
+          }));
 
-      if (!cancelled) {
-        setProbeStatus({ active: false, currentLabel: '', done: total, total });
+          mergeEntries(enrichedList);
+          setOneState(pid, { state: 'done', count: enrichedList.length, note: note || 'ok', error: '', ms, dfsClicks });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          recordServerOutcome(activeCfg.id, '_extractor', false, 'extract-err');
+          setOneState(activeCfg.id, { state: 'failed', count: 0, note: 'error', error: String(err?.message || err) });
+          onProbeEventRef.current?.({ type: 'extract_err', provider: activeCfg.id, err: String(err?.message || err) });
+        }
+      } finally {
+        if (!cancelled) {
+          setProbeStatus({ active: false, currentLabel: '', providerId: activeCfg.id, done: 1, total: 1 });
+        }
       }
     };
 
     startTimer = window.setTimeout(() => {
-      if (!cancelled) run();
+      if (!cancelled) runSingleSource();
     }, PROBE_START_DELAY_MS);
 
     return () => {
@@ -402,10 +447,8 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
       window.clearTimeout(startTimer);
       cancelProviderExtraction();
     };
-  }, [queueSignature, cKey, enabled]);
+  }, [activeRunKey, cKey, enabled, activeCfg, activeUrl, request, sources, setOneState]);
 
-  // Flatten all unique (langCode, quality, serverLabel) options across all probed sources.
-  // Sorted: Hindi first -> English second -> alphabetical, and highest quality first within each language!
   const probedLanguages = useMemo(() => {
     const map = new Map();
     for (const entry of probedEntries) {
@@ -440,6 +483,8 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
     probedEntries,
     probedLanguages,
     probeStatus,
+    sourceStates,
+    retrySource,
     probeIframeUrl: ''
   };
 }

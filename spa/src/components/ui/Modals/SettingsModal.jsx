@@ -10,7 +10,7 @@ import { toast } from '../../../utils/toast.js';
 import { usePlainBackground } from '../../../hooks/usePlainBackground.js';
 import { useThemeColor } from '../../../hooks/useThemeColor.js';
 import { useAuthSession } from '../../../hooks/useAuthSession.js';
-import { useDeveloperMode, useBetaProductionMode, isNativeApk, getCoreDumpFileInfo, exportAndClearCoreDumps } from '../../../utils/devMode.js';
+import { useDeveloperMode, useBetaProductionMode, useBetaTesterLive, isNativeApk, getCoreDumpFileInfo, exportAndClearCoreDumps } from '../../../utils/devMode.js';
 import { clearAuthSession } from '../../../api/client.js';
 
 import { ApkUpdater, compareVersions } from './UpdateNotificationModal.jsx';
@@ -50,6 +50,7 @@ export function SettingsModal({
   const [theme, setTheme] = useThemeColor();
   const [devMode, setDevMode] = useDeveloperMode();
   const [prodMode, setProdMode] = useBetaProductionMode();
+  const [testerLive, setTesterLive] = useBetaTesterLive();
   const canShowDevMode = isNativeApk() && auth.isLoggedIn && auth.user?.admin === true;
   const [dumpInfo, setDumpInfo] = useState({ bytes: 0, count: 0 });
   const [exportingDump, setExportingDump] = useState(false);
@@ -492,6 +493,28 @@ export function SettingsModal({
                 }`}
               >
                 {devMode ? 'On' : 'Off'}
+              </button>
+            </div>
+          ) : null}
+
+          {isNativeApk() ? (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/25 bg-amber-500/[0.06] px-3.5 py-2.5">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-amber-200">Tester Mode (Live)</div>
+                <div className="text-[10px] text-white/55">Shows live behind-the-scenes extractor console, DFS button clicks, HTTP codes, and a toggleable mini WebView preview inside the player.</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !testerLive;
+                  setTesterLive(next);
+                  toast(next ? 'Tester Mode (Live) enabled' : 'Tester Mode (Live) disabled');
+                }}
+                className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                  testerLive ? 'bg-amber-400 text-black' : 'bg-white/10 text-white/70'
+                }`}
+              >
+                {testerLive ? 'ON' : 'OFF'}
               </button>
             </div>
           ) : null}

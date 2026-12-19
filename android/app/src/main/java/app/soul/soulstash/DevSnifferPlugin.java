@@ -139,4 +139,14 @@ public class DevSnifferPlugin extends Plugin {
         }
         call.resolve(new JSObject().put("ok", true));
     }
+
+    @PluginMethod
+    public void setExtractorPreview(PluginCall call) {
+        boolean visible = Boolean.TRUE.equals(call.getBoolean("visible", false));
+        MainActivity activity = (MainActivity) getActivity();
+        if (activity != null) {
+            activity.setExtractorPreviewVisible(visible);
+        }
+        call.resolve(new JSObject().put("visible", visible));
+    }
 }

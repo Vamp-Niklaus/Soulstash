@@ -31,6 +31,7 @@ import {
   safeSerializeDevValue,
   uploadDeveloperLog,
   useBetaProductionMode,
+  useBetaTesterLive,
   useDeveloperMode,
   warmLocalProxyBaseUrl
 } from '../../utils/devMode.js';
@@ -38,6 +39,7 @@ import { useStreamMatrix } from './useStreamMatrix.js';
 import { useBackgroundProber } from './useBackgroundProber.js';
 import { createProviderAdapter } from './providerFactory.js';
 import { UnifiedMatrixPanel } from './UnifiedMatrixPanel.jsx';
+import { TesterLivePanel } from './TesterLivePanel.jsx';
 import { getPrecisionSnapshot, recordServerOutcome } from './precisionMatrix.js';
 
 function computeInlineCapable() {
@@ -91,6 +93,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const auth = useAuthSession();
   const [devMode] = useDeveloperMode();
   const [prodMode] = useBetaProductionMode();
+  const [testerLive] = useBetaTesterLive();
   const isBetaApk = isNativeApk();
   const autoUnifiedDoneForUrlRef = useRef('');
   const failedUnifiedUrlsRef = useRef(new Set());
@@ -1933,7 +1936,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     if (isBetaApk) warmLocalProxyBaseUrl().catch(() => {});
   }, [isBetaApk]);
 
-  const { probedEntries, probedLanguages, probeStatus, probeIframeUrl } = useBackgroundProber({
+  const { probedEntries, probedLanguages, probeStatus, sourceStates, retrySource } = useBackgroundProber({
     request,
     sources: displayedSources,
     activeUrl,
@@ -2839,6 +2842,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 activeServerId={activeServerId || providerAdapter.activeServer?.id || null}
                 onSelectServer={handleSelectMatrixServer}
                 sourceGroups={unifiedOverrideUrl ? unifiedSourceGroups : null}
+                sourceStates={sourceStates}
+                onRetrySource={(src) => retrySource(src)}
                 activeSourceUrl={activeUrl}
                 onSelectSource={(src, grp) => {
                   if (grp) setSelectedGroup(grp);
@@ -3071,6 +3076,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         probeStatus={probeStatus}
         probedEntries={probedEntries}
       />
+      {isBetaApk && testerLive && !menuOpen && (
+        <TesterLivePanel
+          activeProviderId={providerAdapter.providerId || ''}
+          sourceStates={sourceStates}
+          onRetry={(pid) => retrySource(pid || providerAdapter.providerId)}
+        />
+      )}
       {!menuOpen && (
         <div
           className={`absolute left-3 z-20 flex items-center gap-2 transition-opacity duration-300 ${

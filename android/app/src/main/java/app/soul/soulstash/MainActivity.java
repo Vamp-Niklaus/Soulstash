@@ -428,8 +428,24 @@ public class MainActivity extends BridgeActivity {
     public HeadlessExtractor getHeadlessExtractor() {
         if (headlessExtractor == null) {
             headlessExtractor = new HeadlessExtractor(this);
+            headlessExtractor.setLiveListener(this::emitExtractorLiveEvent);
         }
         return headlessExtractor;
+    }
+
+    public void setExtractorPreviewVisible(boolean visible) {
+        getHeadlessExtractor().setPreviewVisible(this, visible);
+    }
+
+    private void emitExtractorLiveEvent(JSObject event) {
+        runOnUiThread(() -> {
+            if (this.bridge == null || this.bridge.getWebView() == null) return;
+            try {
+                String json = event.toString();
+                String js = "window.dispatchEvent(new CustomEvent('soulstash:extractor-live',{detail:" + json + "}));";
+                this.bridge.getWebView().evaluateJavascript(js, null);
+            } catch (Exception ignored) {}
+        });
     }
 
     public boolean launchExternalVideoPlayer(String url, String title, String mimeType, String preferPackage) {

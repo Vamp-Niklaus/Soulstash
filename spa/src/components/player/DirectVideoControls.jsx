@@ -117,7 +117,7 @@ function readFavSources() {
   }
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], onOpenExternal = null }) {
+export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], onOpenExternal = null }) {
   const [screenLocked, setScreenLocked] = useState(false);
   const [seenServerCount, setSeenServerCount] = useState(servers.length);
   const [favSources, setFavSources] = useState(readFavSources);
@@ -617,12 +617,21 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           out.push({ type: 'header', id: `src-hdr-${key}`, label: titleText });
           for (const src of sorted) {
             const favKey = src.id || src.label;
+            const pid = (src.providerId || src.id || '').toLowerCase().replace(/-.*$/, '');
+            const st = sourceStates && (sourceStates[pid] || sourceStates[(src.providerId || '').toLowerCase()]);
+            const statusText = st?.state === 'loading' ? '…'
+              : st?.state === 'done' ? (st.count > 0 ? `${st.count}` : 'ok')
+                : st?.state === 'failed' ? '!'
+                  : undefined;
             out.push({
               id: `src-${key}-${src.url}`,
               label: src.label || 'Source',
+              value: statusText,
+              statusState: st?.state || 'idle',
               active: src.url === activeSourceUrl,
               fav: favSources.has(favKey),
               onToggleFav: () => toggleFavSource(favKey),
+              onRetry: (st?.state === 'failed' && onRetrySource) ? () => onRetrySource(src) : null,
               onSelect: () => { onSelectSource?.(src, key); }
             });
           }
@@ -856,11 +865,30 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
                 >
                   <span className={`truncate ${item.active ? 'font-bold text-[#3b82f6]' : 'text-white'}`}>{item.label}</span>
                   {item.value !== undefined ? (
-                    <span className="shrink-0 text-[10px] text-[#3b82f6] font-semibold">{item.value}</span>
+                    <span className={`shrink-0 text-[10px] font-semibold ${
+                      item.statusState === 'failed' ? 'text-rose-400'
+                        : item.statusState === 'loading' ? 'text-amber-300'
+                          : item.statusState === 'done' ? 'text-emerald-400'
+                            : 'text-[#3b82f6]'
+                    }`}>{item.value}</span>
                   ) : (
                     item.active && <img src={KARTOONS_ICONS.check} alt="selected" className="h-3.5 w-3.5 shrink-0 object-contain" />
                   )}
                 </button>
+                {item.onRetry && (
+                  <button
+                    type="button"
+                    aria-label="Retry source"
+                    title="Retry"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      item.onRetry();
+                    }}
+                    className="shrink-0 rounded bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-rose-300 hover:bg-rose-500/35"
+                  >
+                    Retry
+                  </button>
+                )}
                 {item.onToggleFav && (
                   <button
                     type="button"

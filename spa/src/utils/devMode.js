@@ -176,3 +176,45 @@ export async function cancelProviderExtraction() {
   if (!isNativeApk()) return;
   try { await DevSniffer.cancelExtract?.(); } catch { /* ignore */ }
 }
+
+export async function setExtractorPreviewVisible(visible) {
+  if (!isNativeApk()) return;
+  try { await DevSniffer.setExtractorPreview?.({ visible: Boolean(visible) }); } catch { /* ignore */ }
+}
+
+const TESTER_LIVE_KEY = 'ss_beta_tester_live';
+const TESTER_LIVE_EVENT = 'ss-beta-tester-live';
+
+export function isBetaTesterLiveEnabled() {
+  if (!isNativeApk()) return false;
+  try {
+    return localStorage.getItem(TESTER_LIVE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setBetaTesterLiveEnabled(on) {
+  if (!isNativeApk()) return;
+  try {
+    localStorage.setItem(TESTER_LIVE_KEY, on ? '1' : '0');
+  } catch { /* ignore */ }
+  if (!on) {
+    setExtractorPreviewVisible(false).catch(() => {});
+  }
+  window.dispatchEvent(new Event(TESTER_LIVE_EVENT));
+}
+
+export function useBetaTesterLive() {
+  const [on, setOn] = useState(isBetaTesterLiveEnabled);
+  useEffect(() => {
+    const sync = () => setOn(isBetaTesterLiveEnabled());
+    window.addEventListener(TESTER_LIVE_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(TESTER_LIVE_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+  return [on, setBetaTesterLiveEnabled];
+}
