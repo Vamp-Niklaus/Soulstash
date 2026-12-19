@@ -105,7 +105,8 @@ function bufferedEndAt(el) {
   return 0;
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, extraLanguages = [] }) {
+export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, extraLanguages = [], onOpenExternal = null }) {
+  const [screenLocked, setScreenLocked] = useState(false);
   const [snap, setSnap] = useState({ paused: true, time: 0, duration: 0, buffered: 0, seeking: false, waiting: false, volume: 1, muted: false, rate: 1, loop: false });
   const [scrub, setScrub] = useState(null);
   const [hoverSeek, setHoverSeek] = useState(null);
@@ -560,7 +561,12 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         { label: 'Playback speed', value: `${snap.rate}x`, keepOpen: true, onSelect: cycleSpeed },
         { label: 'Aspect ratio', value: ASPECTS[aspectIndex].label, keepOpen: true, onSelect: cycleAspect },
         { label: 'Loop', value: snap.loop ? 'On' : 'Off', keepOpen: true, onSelect: toggleLoop },
-        { label: 'Auto next', value: autoNext ? 'On' : 'Off', keepOpen: true, onSelect: toggleAutoNext }
+        { label: 'Auto next', value: autoNext ? 'On' : 'Off', keepOpen: true, onSelect: toggleAutoNext },
+        ...(onOpenExternal ? [{
+          label: 'Open in MX / VLC / Next',
+          value: 'External',
+          onSelect: () => onOpenExternal()
+        }] : [])
       ]
     }
   };
@@ -571,6 +577,27 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     : snap.volume < 0.5
     ? KARTOONS_ICONS.volumeDown
     : KARTOONS_ICONS.volumeUp;
+
+  if (screenLocked) {
+    return (
+      <div
+        data-direct-player="true"
+        className="absolute inset-0 z-20 flex items-center justify-start p-4"
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          onClick={() => setScreenLocked(false)}
+          className="flex items-center gap-2 rounded-full border border-white/25 bg-black/75 px-3.5 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-sm hover:bg-black/90"
+          aria-label="Unlock screen"
+        >
+          <i className="fas fa-lock-open text-emerald-400 text-xs" />
+          <span>Unlock</span>
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -657,8 +684,22 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
               onClick={() => setMenu(menu === 'servers' ? null : 'servers')}
             >
               <i className="fas fa-server text-sm sm:text-base text-white" />
+              {servers.length > 1 && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-emerald-500 px-1 text-[9px] font-bold leading-none text-black">
+                  {servers.length}
+                </span>
+              )}
             </button>
           )}
+          <button
+            type="button"
+            className={TOP_ICON_BTN}
+            title="Lock screen"
+            aria-label="Lock screen"
+            onClick={() => { setMenu(null); setScreenLocked(true); }}
+          >
+            <i className="fas fa-lock text-sm sm:text-base text-white" />
+          </button>
           <button
             type="button"
             className={TOP_ICON_BTN}

@@ -27,10 +27,12 @@ import {
   appendCoreDumpLocally,
   drainNativeSnifferLogs,
   isNativeApk,
+  openExternalVideoPlayer,
   safeSerializeDevValue,
   uploadDeveloperLog,
   useBetaProductionMode,
-  useDeveloperMode
+  useDeveloperMode,
+  warmLocalProxyBaseUrl
 } from '../../utils/devMode.js';
 import { useStreamMatrix } from './useStreamMatrix.js';
 import { useBackgroundProber } from './useBackgroundProber.js';
@@ -1910,12 +1912,33 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     }),
     [activeSource, activeUrl, canUseVideoJs, matrixState, activeServerId]
   );
+  // Warm the native multi-threaded 127.0.0.1 loopback proxy as soon as the player opens
+  useEffect(() => {
+    if (isBetaApk) warmLocalProxyBaseUrl().catch(() => {});
+  }, [isBetaApk]);
+
   const { probedEntries, probedLanguages, probeStatus, probeIframeUrl } = useBackgroundProber({
     request,
     sources: displayedSources,
     activeUrl,
-    enabled: isBetaApk && Boolean(activeUrl) && !isDirectMediaUrl(activeUrl)
+    enabled: isBetaApk && Boolean(activeUrl) && !isDirectMediaUrl(activeUrl),
+    onProbeEvent: (ev) => pushDevUiEvent(ev.type, ev)
   });
+
+  const handleOpenExternalPlayer = useCallback(async () => {
+    const targetUrl = unifiedOverrideRef.current || activeUrl;
+    if (!targetUrl) return;
+    const isMp4 = targetUrl.includes('nr=1') || /\.mp4(\?|$)/i.test(targetUrl);
+    try {
+      await openExternalVideoPlayer({
+        url: targetUrl,
+        title: request?.seriesTitle || request?.title || 'Soulstash Stream',
+        mimeType: isMp4 ? 'video/mp4' : 'application/x-mpegurl'
+      });
+    } catch (err) {
+      toast(err?.message || 'No external video player found');
+    }
+  }, [activeUrl, request]);
 
   // Merge active provider servers + cross-source verified probed servers (deduplicated)
   const mergedUnifiedServers = useMemo(() => {
@@ -2692,6 +2715,15 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                     >
                       Back to Native
                     </button>
+                    {isBetaApk && (
+                      <button
+                        type="button"
+                        onClick={handleOpenExternalPlayer}
+                        className="rounded-full bg-purple-600/90 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-purple-500"
+                      >
+                        MX / VLC
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
@@ -2713,6 +2745,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 activeServerId={activeServerId || providerAdapter.activeServer?.id || null}
                 onSelectServer={handleSelectMatrixServer}
                 extraLanguages={unifiedOverrideUrl ? extraUnifiedLanguages : []}
+                onOpenExternal={isBetaApk ? handleOpenExternalPlayer : null}
               />
             </div>
           </div>
@@ -2845,7 +2878,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         />
       )}
 
-      {/* Silent 0x0 muted background prober iframe (passes Cloudflare natively inside WebView) */}
+      {/* Silent in-viewport muted background prober iframe (must stay in viewport so Chromium doesn't throttle timers/autoplay!) */}
       {probeIframeUrl && (
         <iframe
           key={probeIframeUrl}
@@ -2853,9 +2886,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           title="Background Probe"
           aria-hidden="true"
           tabIndex={-1}
-          allow="autoplay *"
+          allow="autoplay *; encrypted-media *"
           referrerPolicy="no-referrer"
-          style={{ position: 'fixed', width: 1, height: 1, left: -9999, top: -9999, opacity: 0, pointerEvents: 'none', border: 0 }}
+          style={{ position: 'fixed', width: 320, height: 180, right: 0, bottom: 0, opacity: 0.01, pointerEvents: 'none', border: 0, zIndex: -1 }}
         />
       )}
 

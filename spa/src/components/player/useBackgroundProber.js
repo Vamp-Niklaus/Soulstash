@@ -8,7 +8,7 @@
 // global Language + Server list so the Unified UI can switch (source, server, audioTrack) in 1 tap.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { DevSniffer, isNativeApk } from '../../utils/devMode.js';
+import { DevSniffer, isNativeApk, warmLocalProxyBaseUrl } from '../../utils/devMode.js';
 import { matchServerForUrl, resolveProviderConfig } from './providerMatrix.js';
 import {
   NATIVE_PROXY_HOST,
@@ -20,7 +20,7 @@ import {
 
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const PROBE_START_DELAY_MS = 1200;
-const PROBE_TIMEOUT_MS = 6500;
+const PROBE_TIMEOUT_MS = 8000;
 const MAX_PROBE_SOURCES = 8;
 
 function cacheKeyForRequest(request) {
@@ -82,13 +82,15 @@ async function fetchManifestMeta(proxiedUrl) {
   }
 }
 
-export function useBackgroundProber({ request, sources = [], activeUrl = '', enabled = true }) {
+export function useBackgroundProber({ request, sources = [], activeUrl = '', enabled = true, onProbeEvent = null }) {
   const cKey = useMemo(() => cacheKeyForRequest(request), [request]);
   const [probedEntries, setProbedEntries] = useState(() => readCache(cKey));
   const [probeIframeUrl, setProbeIframeUrl] = useState('');
   const [probeStatus, setProbeStatus] = useState({ active: false, currentLabel: '', done: 0, total: 0 });
   const baselinePathsRef = useRef(new Set());
   const probedSourceUrlsRef = useRef(new Set());
+  const onProbeEventRef = useRef(onProbeEvent);
+  onProbeEventRef.current = onProbeEvent;
 
   // Reload cache when title/episode changes
   useEffect(() => {
@@ -134,6 +136,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
     let startTimer = 0;
 
     const runQueue = async () => {
+      await warmLocalProxyBaseUrl().catch(() => {});
       let done = 0;
       const total = probeQueue.length;
 
@@ -141,6 +144,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
         if (cancelled) break;
         const { source, cfg } = item;
         probedSourceUrlsRef.current.add(source.url);
+        onProbeEventRef.current?.({ type: 'probe_start', provider: cfg.id, label: cfg.label });
 
         // Snapshot existing DevSniffer paths so we only attribute newly appearing manifests to this probe
         try {
@@ -185,11 +189,17 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
               for (const ev of events) {
                 if (!ev || ev.kind !== 'network' || !ev.url) continue;
                 const u = String(ev.url);
-                if (u.includes(NATIVE_PROXY_HOST)) continue;
+                if (u.includes(NATIVE_PROXY_HOST) || u.startsWith('http://127.0.0.1:')) continue;
                 const p = normalizePath(u);
                 if (baselinePathsRef.current.has(p)) continue;
                 if (/init\.mp4|init-.*\.mp4|\/thumbs\/|thumbs\.vtt/i.test(u)) continue;
                 if (/^https?:\/\/img\./i.test(u) && !/img1\.hscow\.com/i.test(u)) continue;
+
+                // Attribute manifest strictly to the currently probed provider (by referer host OR manifest pattern)
+                const refLower = String(ev.headers?.referer || '').toLowerCase();
+                const matchesRef = cfg.embedHosts.some((h) => refLower.includes(h.toLowerCase()));
+                const matchesPattern = (cfg.manifestPatterns || []).some((re) => re.test(u)) || (cfg.mediaPatterns || []).some((re) => re.test(u));
+                if (!matchesRef && !matchesPattern) continue;
 
                 const synth = synthesizeMasterManifestUrl(u);
                 const isDirectMp4 = /\.mp4(\?|$)/i.test(u) && !/init\.mp4|init-.*\.mp4/i.test(u) && /hakunaymatata\.com/i.test(u);
@@ -226,6 +236,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
         done += 1;
 
         if (found && !cancelled) {
+          onProbeEventRef.current?.({ type: 'probe_hit', provider: cfg.id, server: found.serverLabel, protocol: found.protocol });
           const meta = found.protocol === 'mp4'
             ? { languages: [], qualities: ['MP4'], hasSubtitles: false }
             : await fetchManifestMeta(found.proxiedUrl);
@@ -238,6 +249,8 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
               return next;
             });
           }
+        } else if (!cancelled) {
+          onProbeEventRef.current?.({ type: 'probe_timeout', provider: cfg.id });
         }
       }
 

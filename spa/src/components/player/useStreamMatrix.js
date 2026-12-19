@@ -9,25 +9,31 @@
 //   4) Deduplicate subtitles cleanly & give every server a friendly human label.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { DevSniffer, isNativeApk } from '../../utils/devMode.js';
+import { DevSniffer, getCachedLocalProxyBaseUrl, isNativeApk, warmLocalProxyBaseUrl } from '../../utils/devMode.js';
 import { matchServerForUrl, resolveProviderConfig } from './providerMatrix.js';
 
 export const NATIVE_PROXY_HOST = '__soulstash_proxy__';
 
+function isProxiedUrl(url) {
+  return url.includes(NATIVE_PROXY_HOST) || url.startsWith('http://127.0.0.1:');
+}
+
 export function buildNoRefProxyUrl(targetUrl) {
   const u = String(targetUrl || '');
   if (!u || !isNativeApk()) return u;
-  if (u.includes(NATIVE_PROXY_HOST)) return u;
+  if (isProxiedUrl(u)) return u;
   const params = new URLSearchParams();
   params.set('u', u);
   params.set('nr', '1');
+  const localBase = getCachedLocalProxyBaseUrl();
+  if (localBase) return `${localBase}/p?${params.toString()}`;
   return `https://${NATIVE_PROXY_HOST}/?${params.toString()}`;
 }
 
 export function buildNativeProxyUrl(targetUrl, headers = {}) {
   const u = String(targetUrl || '');
   if (!u || !isNativeApk()) return u;
-  if (u.includes(NATIVE_PROXY_HOST)) return u;
+  if (isProxiedUrl(u)) return u;
   const referer = headers?.referer || headers?.Referer || '';
   const origin = headers?.origin || headers?.Origin || '';
   if (!referer && !origin) return u;
@@ -35,6 +41,8 @@ export function buildNativeProxyUrl(targetUrl, headers = {}) {
   params.set('u', u);
   if (referer) params.set('r', referer);
   if (origin) params.set('o', origin);
+  const localBase = getCachedLocalProxyBaseUrl();
+  if (localBase) return `${localBase}/p?${params.toString()}`;
   return `https://${NATIVE_PROXY_HOST}/?${params.toString()}`;
 }
 
@@ -189,7 +197,7 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
       for (const ev of events) {
         if (!ev || ev.kind !== 'network' || !ev.url) continue;
         const url = String(ev.url);
-        if (url.includes(NATIVE_PROXY_HOST)) continue;
+        if (isProxiedUrl(url)) continue;
         if (/soulstash-light-backend|soulstash-backend|tmdb-proxy|graphql\.anilist\.co|thumbs\.vtt|\/thumbs\//i.test(url)) continue;
 
         const dedupeKey = normalizeDedupePath(url);
@@ -335,6 +343,7 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
     };
 
     DevSniffer.setEnabled({ enabled: true }).catch(() => {});
+    warmLocalProxyBaseUrl().catch(() => {});
 
     const poll = async () => {
       if (cancelled) return;

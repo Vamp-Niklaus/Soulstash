@@ -81,6 +81,7 @@ public class MainActivity extends BridgeActivity {
     private final Deque<JSObject> devSnifferEvents = new ArrayDeque<>();
     private final Set<String> seenDevUrls = new HashSet<>();
     private final Object dumpFileLock = new Object();
+    private LocalStreamProxy localStreamProxy;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -92,6 +93,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(DevSnifferPlugin.class);
 
         super.onCreate(savedInstanceState);
+        startLocalStreamProxy();
         clearStaleWebCacheOnAppUpdate();
 
         Window window = getWindow();
@@ -401,6 +403,49 @@ public class MainActivity extends BridgeActivity {
                 }
             });
         }
+    }
+
+    private void startLocalStreamProxy() {
+        if (localStreamProxy == null) {
+            localStreamProxy = new LocalStreamProxy((status, noRef, url) -> {
+                JSObject errEv = new JSObject();
+                errEv.put("kind", "console");
+                errEv.put("ts", System.currentTimeMillis());
+                errEv.put("level", "error");
+                errEv.put("message", "LOCAL_PROXY HTTP " + status + " (nr=" + noRef + ") " + truncateDevValue(url, 220));
+                recordDevSnifferEvent(errEv);
+            });
+        }
+        localStreamProxy.start();
+    }
+
+    public String getLocalProxyBaseUrl() {
+        if (localStreamProxy == null) startLocalStreamProxy();
+        return localStreamProxy != null ? localStreamProxy.getBaseUrl() : "";
+    }
+
+    public boolean launchExternalVideoPlayer(String url, String title, String mimeType) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(Uri.parse(url), mimeType == null || mimeType.isEmpty() ? "video/*" : mimeType);
+            intent.putExtra("title", title);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent chooser = Intent.createChooser(intent, "Open with Video Player");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(chooser);
+            return true;
+        } catch (Exception e) {
+            android.util.Log.w("MainActivity", "External player launch failed", e);
+            return false;
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        if (localStreamProxy != null) {
+            localStreamProxy.stop();
+        }
+        super.onDestroy();
     }
 
     public void setDevSnifferEnabled(boolean enabled) {
@@ -815,6 +860,7 @@ public class MainActivity extends BridgeActivity {
         // Strict player-only filtering & noise exclusion so MongoDB and local dumps stay small
         if (lower.startsWith("data:") || lower.startsWith("blob:")
                 || lower.contains(PROXY_HOST)
+                || lower.startsWith("http://127.0.0.1:")
                 || lower.contains("soulstash-light-backend")
                 || lower.contains("soulstash-backend")
                 || lower.contains("tmdb-proxy")

@@ -143,3 +143,26 @@ export async function exportAndClearCoreDumps() {
   if (!isNativeApk()) throw new Error('Only available in Android APK');
   return DevSniffer.exportAndClearDumps();
 }
+
+let cachedProxyBaseUrl = '';
+
+export function getCachedLocalProxyBaseUrl() {
+  return cachedProxyBaseUrl;
+}
+
+export async function warmLocalProxyBaseUrl() {
+  if (!isNativeApk()) return '';
+  if (cachedProxyBaseUrl) return cachedProxyBaseUrl;
+  try {
+    const res = await DevSniffer.getProxyBase?.();
+    if (res?.baseUrl) {
+      cachedProxyBaseUrl = String(res.baseUrl).replace(/\/+$/, '');
+    }
+  } catch { /* fallback to shouldInterceptRequest */ }
+  return cachedProxyBaseUrl;
+}
+
+export async function openExternalVideoPlayer({ url, title = 'Soulstash Stream', mimeType = 'video/*' }) {
+  if (!isNativeApk()) throw new Error('External player is only available in the Android APK');
+  return DevSniffer.openExternalPlayer({ url, title, mimeType });
+}

@@ -90,4 +90,26 @@ public class DevSnifferPlugin extends Plugin {
         }
         call.resolve(new JSObject().put("ok", true));
     }
+
+    @PluginMethod
+    public void getProxyBase(PluginCall call) {
+        MainActivity activity = (MainActivity) getActivity();
+        String base = activity != null ? activity.getLocalProxyBaseUrl() : "";
+        call.resolve(new JSObject().put("baseUrl", base));
+    }
+
+    @PluginMethod
+    public void openExternalPlayer(PluginCall call) {
+        String url = call.getString("url", "");
+        String title = call.getString("title", "Soulstash Stream");
+        String mimeType = call.getString("mimeType", "video/*");
+        MainActivity activity = (MainActivity) getActivity();
+        if (activity == null || url == null || url.isEmpty()) {
+            call.reject("Missing stream URL");
+            return;
+        }
+        boolean ok = activity.launchExternalVideoPlayer(url, title, mimeType);
+        if (ok) call.resolve(new JSObject().put("ok", true));
+        else call.reject("No external player app found");
+    }
 }
