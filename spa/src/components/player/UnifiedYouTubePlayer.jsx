@@ -224,6 +224,10 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
           onError: (ev) => {
             if (cancelled) return;
             const code = ev?.data || 'error';
+            stateRef.current.paused = true;
+            stateRef.current.readyState = 0;
+            emit('canplay');
+            emit('error');
             setYtError(`YouTube playback blocked (${code}).`);
             cbsRef.current.onError?.(code);
           }
