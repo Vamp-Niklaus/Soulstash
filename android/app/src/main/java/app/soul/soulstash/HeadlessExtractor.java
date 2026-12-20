@@ -90,6 +90,15 @@ public class HeadlessExtractor {
     private FrameLayout previewWrapper;
     private TextView previewBadge;
     private boolean docStartRegistered = false;
+    private boolean bridgeVbRegistered = false;
+    private boolean bridgeVbSupported = false;
+    private volatile boolean vbFallbackStarted = false;
+    private volatile boolean vbSawBase = false;
+    private volatile String vbLastFramePath = "";
+    private volatile long vbLastMsgMs = 0L;
+    private final List<JSONObject> vbBufferedMsgs = new ArrayList<>();
+    private final List<JSObject> capturedServerOutcomes = new ArrayList<>();
+    private Runnable vbFallbackRunnable;
     private boolean previewVisible = false;
     private LiveListener liveListener;
 
@@ -570,6 +579,280 @@ public class HeadlessExtractor {
         }
     }
 
+    /**
+     * WP3 Strategy A: Register document-start injection + WebMessageListener ONCE on the
+     * app's own Capacitor bridge WebView. Runs directly inside the visible VidBolt <iframe>
+     * with real Chromium TLS, cookies, Referer & fresh x-vb-token.
+     */
+    public void registerOnBridgeWebView(WebView bridgeWebView) {
+        if (bridgeVbRegistered || bridgeWebView == null) return;
+        bridgeVbRegistered = true;
+        boolean hasDocStart = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT);
+        boolean hasMsgListener = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER);
+        if (!hasDocStart || !hasMsgListener) {
+            bridgeVbSupported = false;
+            Log.w(TAG, "vb_inject_unsupported:docStart=" + hasDocStart + ":msgListener=" + hasMsgListener);
+            emitLive("error", "vidbolt", "vb_inject_unsupported:docStart=" + hasDocStart + ":msgListener=" + hasMsgListener);
+            return;
+        }
+        try {
+            WebViewCompat.addWebMessageListener(
+                bridgeWebView,
+                "SoulstashVB",
+                VIDBOLT_ORIGINS,
+                (WebView view, WebMessageCompat message, Uri sourceOrigin, boolean isMainFrame, JavaScriptReplyProxy replyProxy) -> {
+                    String raw = message.getData();
+                    if (raw == null || raw.isEmpty()) return;
+                    mainHandler.post(() -> handleStrategyAVbMessage(raw, sourceOrigin != null ? sourceOrigin.toString() : ""));
+                }
+            );
+
+            String script =
+                "(function(){"
+                + "if(window.__ssVB) return; window.__ssVB=1;"
+                + "var send=function(o){try{o.framePath=location.pathname;window.SoulstashVB.postMessage(JSON.stringify(o));}catch(e){}};"
+                + "var wait=function(ms){return new Promise(function(r){setTimeout(r,ms);});};"
+                + "var base=null; var of=window.fetch;"
+                + "window.fetch=function(input,init){"
+                + "  try{"
+                + "    var u=typeof input==='string'?input:(input&&input.url);"
+                + "    if(u&&u.indexOf('/api/resolve')>-1&&u.indexOf('only=')<0&&!base){"
+                + "      var h={}; var ih=(init&&init.headers)||{};"
+                + "      if(ih.forEach) ih.forEach(function(v,k){h[k]=v;}); else for(var k in ih) h[k]=ih[k];"
+                + "      base={url:u,headers:h};"
+                + "      send({type:'vb_base',url:u,headerNames:Object.keys(h)});"
+                + "    }"
+                + "  }catch(e){}"
+                + "  return of.apply(this,arguments);"
+                + "};"
+                + "(async function run(){"
+                + "  send({type:'vb_inject_ok',url:location.origin+location.pathname});"
+                + "  for(var i=0;i<80&&!(window.__VB__&&window.__vbTok&&base);i++) await wait(100);"
+                + "  var vb=window.__VB__;"
+                + "  if(!vb||!base){send({type:'vb_fail',reason:'no_page_data',hasVB:!!vb,hasTok:!!window.__vbTok,hasBase:!!base});return;}"
+                + "  var out=[]; var srvs=Array.isArray(vb.servers)?vb.servers:[];"
+                + "  for(var idx=0;idx<srvs.length;idx++){"
+                + "    var s=srvs[idx]; if(!s||!s.id) continue;"
+                + "    var sep=base.url.indexOf('?')>-1?'&':'?';"
+                + "    var target=base.url+sep+'only='+encodeURIComponent(s.id);"
+                + "    var rec={id:s.id,name:s.name||s.id,attempt:1};"
+                + "    for(var att=1;att<=2;att++){"
+                + "      rec.attempt=att;"
+                + "      var t0=Date.now(); var ac=new AbortController(); var to=setTimeout(function(){ac.abort();},12000);"
+                + "      try{"
+                + "        var r=await of.call(window,target,{headers:base.headers,signal:ac.signal});"
+                + "        rec.http=r.status; rec.ms=Date.now()-t0; rec.retryAfter=r.headers.get('retry-after')||'';"
+                + "        var txt=await r.text(); rec.bytes=txt.length;"
+                + "        if(r.ok){"
+                + "          try{"
+                + "            var j=JSON.parse(txt);"
+                + "            rec.keys=Object.keys(j);"
+                + "            rec.streamKeys=j.stream?Object.keys(j.stream):[];"
+                + "            rec.sourceCount=(j.stream&&j.stream.sources&&j.stream.sources.length)||0;"
+                + "            rec.json=txt.length<40000?j:null;"
+                + "            rec.bodyHead=txt.slice(0,220);"
+                + "          }catch(e){rec.parseError=String(e);rec.bodyHead=txt.slice(0,220);}"
+                + "          break;"
+                + "        } else {"
+                + "          rec.bodyHead=txt.slice(0,200);"
+                + "          if(r.status>=500&&att<2){await wait(2000);continue;}"
+                + "          break;"
+                + "        }"
+                + "      }catch(e){"
+                + "        rec.ms=Date.now()-t0; rec.error=String(e&&e.name||e);"
+                + "        if(att<2){await wait(2000);continue;}"
+                + "      }finally{clearTimeout(to);}"
+                + "    }"
+                + "    out.push(rec);"
+                + "    send({type:'vb_srv',rec:rec});"
+                + "    if(rec.http===429){send({type:'vb_rate_limited',serverId:s.id});break;}"
+                + "    if(idx<srvs.length-1) await wait(600);"
+                + "  }"
+                + "  send({type:'vb_done',title:vb.title||null,servers:out});"
+                + "})();"
+                + "})();";
+
+            WebViewCompat.addDocumentStartJavaScript(bridgeWebView, script, VIDBOLT_ORIGINS);
+            bridgeVbSupported = true;
+            Log.i(TAG, "Registered Strategy A SoulstashVB on bridge WebView");
+        } catch (Exception e) {
+            bridgeVbSupported = false;
+            Log.w(TAG, "vb_inject_unsupported:err=" + e.getMessage(), e);
+        }
+    }
+
+    private void handleStrategyAVbMessage(String raw, String sourceOrigin) {
+        try {
+            JSONObject msg = new JSONObject(raw);
+            String type = msg.optString("type");
+            String framePath = msg.optString("framePath", "");
+            long now = System.currentTimeMillis();
+
+            // Buffer messages arriving before extract() starts so nothing from the visible iframe is lost
+            if (!active || !activeProvider.contains("vidbolt")) {
+                if (now - vbLastMsgMs > 15000 || (!framePath.isEmpty() && !framePath.equals(vbLastFramePath))) {
+                    vbBufferedMsgs.clear();
+                }
+                vbLastFramePath = framePath;
+                vbLastMsgMs = now;
+                if (vbBufferedMsgs.size() < 40) vbBufferedMsgs.add(msg);
+                return;
+            }
+
+            // Ignore stale frame messages if active URL points to a different title/episode
+            String activePath = "";
+            try { activePath = Uri.parse(activeUrl).getPath(); } catch (Exception ignored) {}
+            if (!framePath.isEmpty() && activePath != null && !activePath.isEmpty() && !activePath.equals(framePath)) {
+                return;
+            }
+            processStrategyAVbMsgForActiveJob(activeGen, msg, sourceOrigin);
+        } catch (Exception e) {
+            logLine("vb_bridge_parse_err:" + e.getMessage());
+        }
+    }
+
+    private void processStrategyAVbMsgForActiveJob(int gen, JSONObject msg, String sourceOrigin) {
+        if (!active || activeGen != gen) {
+            emitLive("log", "vidbolt", "vb_abort:gen_changed:gen=" + gen);
+            return;
+        }
+        String type = msg.optString("type");
+        String baseOrigin = (sourceOrigin != null && !sourceOrigin.isEmpty()) ? originOf(sourceOrigin) : originOf(activeUrl);
+        if (baseOrigin.isEmpty()) baseOrigin = "https://vidbolt.xyz";
+
+        if ("vb_inject_ok".equals(type)) {
+            logLine("vb_inject_ok:" + msg.optString("url"));
+            return;
+        }
+        if ("vb_base".equals(type)) {
+            vbSawBase = true;
+            if (vbFallbackRunnable != null) {
+                mainHandler.removeCallbacks(vbFallbackRunnable);
+                vbFallbackRunnable = null;
+            }
+            JSONArray hNames = msg.optJSONArray("headerNames");
+            String hStr = hNames != null ? hNames.toString() : "[]";
+            logLine("vb_base:" + shorten(msg.optString("url"), 110) + ":hdrs=" + hStr);
+            return;
+        }
+        if ("vb_rate_limited".equals(type)) {
+            logLine("vb_rate_limited:" + msg.optString("serverId"));
+            return;
+        }
+        if ("vb_fail".equals(type)) {
+            logLine("vb_fail:reason=" + msg.optString("reason")
+                + ":hasVB=" + msg.optBoolean("hasVB")
+                + ":hasTok=" + msg.optBoolean("hasTok")
+                + ":hasBase=" + msg.optBoolean("hasBase"));
+            triggerVidBoltStrategyB(gen, "strategy_a_" + msg.optString("reason"));
+            return;
+        }
+        if ("vb_srv".equals(type)) {
+            JSONObject rec = msg.optJSONObject("rec");
+            if (rec == null) return;
+            String sid = rec.optString("id", "unknown");
+            String sname = rec.optString("name", sid);
+            int att = rec.optInt("attempt", 1);
+            int http = rec.optInt("http", 0);
+            long ms = rec.optLong("ms", 0);
+            int bytes = rec.optInt("bytes", 0);
+            int srcCount = rec.optInt("sourceCount", 0);
+            String err = rec.optString("error", "");
+            JSONArray keysArr = rec.optJSONArray("keys");
+            String keysStr = keysArr != null ? keysArr.toString().replace("\"", "") : "";
+
+            String outcome;
+            if (!err.isEmpty()) outcome = err.toLowerCase(Locale.ROOT).contains("abort") ? "timeout" : "error";
+            else if (http == 403 || http == 429) outcome = "blocked";
+            else if (http == 200 && srcCount > 0) outcome = "ok";
+            else if (http == 200) outcome = "empty";
+            else outcome = "error";
+
+            String httpDisp = http > 0 ? String.valueOf(http) : (err.isEmpty() ? "err" : err);
+            logLine("vidbolt:" + sid + ":a" + att + ":http=" + httpDisp + ":ms=" + ms + ":bytes=" + bytes + ":keys=" + keysStr + ":sources=" + srcCount + ":outcome=" + outcome);
+
+            JSObject soJs = new JSObject();
+            soJs.put("sourceId", "vidbolt");
+            soJs.put("serverId", sid);
+            soJs.put("serverName", sname);
+            soJs.put("status", outcome);
+            soJs.put("http", http);
+            soJs.put("ms", ms);
+            soJs.put("bytes", bytes);
+            soJs.put("sources", srcCount);
+            soJs.put("lastError", "ok".equals(outcome) || "empty".equals(outcome) ? "" : ("http-" + httpDisp));
+            synchronized (lock) {
+                capturedServerOutcomes.add(soJs);
+            }
+
+            if ("ok".equals(outcome)) {
+                JSONObject j = rec.optJSONObject("json");
+                JSONObject streamObj = j != null ? j.optJSONObject("stream") : null;
+                if (streamObj != null) {
+                    JSONArray sources = streamObj.optJSONArray("sources");
+                    if (sources != null) {
+                        for (int si = 0; si < sources.length(); si++) {
+                            JSONObject src = sources.optJSONObject(si);
+                            if (src == null) continue;
+                            String su = src.optString("url");
+                            String sq = src.optString("quality", "");
+                            String sl = src.isNull("language") ? "" : src.optString("language", "");
+                            if (sl.contains(",")) sl = "";
+                            if (su != null && su.startsWith("http")) {
+                                addStream(su, sname, sl, sq, baseOrigin + "/", baseOrigin);
+                            }
+                        }
+                    }
+                    JSONArray subs = streamObj.optJSONArray("subtitles");
+                    if (subs != null) {
+                        for (int subi = 0; subi < subs.length(); subi++) {
+                            JSONObject sub = subs.optJSONObject(subi);
+                            if (sub == null) continue;
+                            String subUrl = sub.optString("url");
+                            String subLabel = sub.optString("label", sub.optString("language", sname));
+                            if (subUrl != null && subUrl.startsWith("http")) {
+                                addSubtitle(subUrl, subLabel, baseOrigin + "/", baseOrigin);
+                            }
+                        }
+                    }
+                }
+            } else if (!"empty".equals(outcome)) {
+                String bodyHead = rec.optString("bodyHead", "");
+                if (!bodyHead.isEmpty()) logLine("vidbolt:" + sid + ":body=" + shorten(bodyHead.replaceAll("\\s+", " "), 140));
+            }
+            return;
+        }
+        if ("vb_done".equals(type)) {
+            int okC = 0, emptyC = 0, blockedC = 0;
+            synchronized (lock) {
+                for (JSObject o : capturedServerOutcomes) {
+                    String st = o.optString("status");
+                    if ("ok".equals(st)) okC++;
+                    else if ("empty".equals(st)) emptyC++;
+                    else if ("blocked".equals(st)) blockedC++;
+                }
+            }
+            logLine("vb_done:ok=" + okC + ":empty=" + emptyC + ":blocked=" + blockedC);
+            if (vbFallbackRunnable != null) {
+                mainHandler.removeCallbacks(vbFallbackRunnable);
+                vbFallbackRunnable = null;
+            }
+            boolean hasStreams = !capturedStreams.isEmpty();
+            finishJob(gen, hasStreams, hasStreams ? "vb_inject_done" : "vb_empty");
+        }
+    }
+
+    private void triggerVidBoltStrategyB(int gen, String why) {
+        if (!active || activeGen != gen || vbFallbackStarted) return;
+        vbFallbackStarted = true;
+        if (vbFallbackRunnable != null) {
+            mainHandler.removeCallbacks(vbFallbackRunnable);
+            vbFallbackRunnable = null;
+        }
+        logLine("vb_fallback_strategy_b:" + why);
+        extractVidBoltDirect(gen, activeUrl, "", "", 0, 0);
+    }
+
     public void extract(String provider, String url, String mediaType, String tmdbId, int season, int episode, int timeoutMs, Callback callback) {
         final int gen = generation.incrementAndGet();
         final int clampedTimeout = Math.max(5000, Math.min(timeoutMs > 0 ? timeoutMs : 15000, 22000));
@@ -600,8 +883,11 @@ public class HeadlessExtractor {
                 capturedSubtitles.clear();
                 capturedApis.clear();
                 capturedLogs.clear();
+                capturedServerOutcomes.clear();
                 seenKeys.clear();
             }
+            vbFallbackStarted = false;
+            vbSawBase = false;
             dfsClicks = 0;
             active = true;
             jobUsedWebView = false;
@@ -631,10 +917,33 @@ public class HeadlessExtractor {
             try {
                 if (activeProvider.contains("vidbolt")) {
                     jobUsedWebView = false;
-                    // Direct native resolver using exact Sec-Fetch-Dest: iframe (HTML -> 200)
-                    // and x-vb-token + Sec-Fetch-Mode: cors (all 7 servers -> HTTP 200 in ~2s!).
-                    // Zero WebView blank screen, zero clicks needed, works for movie, TV & anime!
-                    extractVidBoltDirect(gen, activeUrl, mediaType, tmdbId, season, episode);
+                    if (!bridgeVbSupported) {
+                        logLine("vb_inject_unsupported");
+                        triggerVidBoltStrategyB(gen, "inject_unsupported");
+                        return;
+                    }
+                    // Drain any buffered Strategy A messages already sent by the visible iframe!
+                    String activePath = "";
+                    try { activePath = Uri.parse(activeUrl).getPath(); } catch (Exception ignored) {}
+                    List<JSONObject> replay = new ArrayList<>();
+                    if (System.currentTimeMillis() - vbLastMsgMs < 20000
+                        && (vbLastFramePath.isEmpty() || activePath == null || activePath.isEmpty() || activePath.equals(vbLastFramePath))) {
+                        replay.addAll(vbBufferedMsgs);
+                    }
+                    vbBufferedMsgs.clear();
+                    for (JSONObject m : replay) {
+                        if (!active || activeGen != gen) return;
+                        processStrategyAVbMsgForActiveJob(gen, m, originOf(activeUrl));
+                    }
+                    // If replay didn't already finish the job, wait up to 8s for vb_base before Strategy B fallback
+                    if (active && activeGen == gen && !vbSawBase && !vbFallbackStarted) {
+                        vbFallbackRunnable = () -> {
+                            if (active && activeGen == gen && !vbSawBase) {
+                                triggerVidBoltStrategyB(gen, "no_base_8s");
+                            }
+                        };
+                        mainHandler.postDelayed(vbFallbackRunnable, 8000);
+                    }
                 } else {
                     jobUsedWebView = true;
                     webView.loadUrl(activeUrl);
@@ -865,6 +1174,10 @@ public class HeadlessExtractor {
             mainHandler.removeCallbacks(timeoutRunnable);
             timeoutRunnable = null;
         }
+        if (vbFallbackRunnable != null) {
+            mainHandler.removeCallbacks(vbFallbackRunnable);
+            vbFallbackRunnable = null;
+        }
         if (injectRunnable != null) {
             mainHandler.removeCallbacks(injectRunnable);
             injectRunnable = null;
@@ -894,6 +1207,10 @@ public class HeadlessExtractor {
         if (timeoutRunnable != null) {
             mainHandler.removeCallbacks(timeoutRunnable);
             timeoutRunnable = null;
+        }
+        if (vbFallbackRunnable != null) {
+            mainHandler.removeCallbacks(vbFallbackRunnable);
+            vbFallbackRunnable = null;
         }
         if (injectRunnable != null) {
             mainHandler.removeCallbacks(injectRunnable);
@@ -927,16 +1244,19 @@ public class HeadlessExtractor {
         JSArray subsArr = new JSArray();
         JSArray apisArr = new JSArray();
         JSArray logsArr = new JSArray();
+        JSArray outcomesArr = new JSArray();
         synchronized (lock) {
             for (JSObject s : capturedStreams) streamsArr.put(s);
             for (JSObject sub : capturedSubtitles) subsArr.put(sub);
             for (JSObject a : capturedApis) apisArr.put(a);
             for (String lg : capturedLogs) logsArr.put(lg);
+            for (JSObject o : capturedServerOutcomes) outcomesArr.put(o);
         }
         res.put("streams", streamsArr);
         res.put("subtitles", subsArr);
         res.put("apis", apisArr);
         res.put("logs", logsArr);
+        res.put("serverOutcomes", outcomesArr);
         return res;
     }
 

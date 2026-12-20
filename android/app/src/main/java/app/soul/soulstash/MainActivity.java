@@ -259,6 +259,9 @@ public class MainActivity extends BridgeActivity {
             android.webkit.WebSettings webSettings = this.bridge.getWebView().getSettings();
             webSettings.setSupportMultipleWindows(true);
             webSettings.setJavaScriptCanOpenWindowsAutomatically(false);
+            // WP3 Strategy A: register document-start script + WebMessageListener once on the bridge WebView
+            // so VidBolt extraction runs directly inside the app's own working VidBolt <iframe>.
+            getHeadlessExtractor().registerOnBridgeWebView(this.bridge.getWebView());
 
             // Handle iframe fullscreen (Android native) by extending Capacitor's BridgeWebChromeClient
             this.bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
