@@ -728,7 +728,8 @@ public class HeadlessExtractor {
             logLine("vb_html:http=" + htmlCode + ":tok=" + (!tok.isEmpty()) + ":srvs=" + TextUtils.join(",", serverIds) + ":q=" + baseQuery);
 
             if (tok.isEmpty() || serverIds.isEmpty()) {
-                mainHandler.post(() -> finishJob(gen, false, "vb_html_" + htmlCode));
+                final int fHtmlCode = htmlCode;
+                mainHandler.post(() -> finishJob(gen, false, "vb_html_" + fHtmlCode));
                 return;
             }
 
