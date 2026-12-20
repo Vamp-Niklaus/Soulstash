@@ -94,6 +94,7 @@ public class HeadlessExtractor {
     private LiveListener liveListener;
 
     private volatile boolean active = false;
+    private volatile boolean jobUsedWebView = false;
     private volatile int activeGen = 0;
     private volatile String activeProvider = "";
     private volatile String activeUrl = "";
@@ -574,7 +575,7 @@ public class HeadlessExtractor {
         final int clampedTimeout = Math.max(5000, Math.min(timeoutMs > 0 ? timeoutMs : 15000, 22000));
 
         mainHandler.post(() -> {
-            cancelInternal(false, false);
+            cancelInternal(false, false, "new_generation");
             try {
                 ensureWebView();
                 if (webView != null) {
@@ -603,6 +604,7 @@ public class HeadlessExtractor {
             }
             dfsClicks = 0;
             active = true;
+            jobUsedWebView = false;
             activeGen = gen;
             activeProvider = provider == null ? "" : provider.toLowerCase(Locale.ROOT);
             activeUrl = url == null ? "" : url;
@@ -628,11 +630,13 @@ public class HeadlessExtractor {
             Log.i(TAG, "Starting extraction gen=" + gen + " provider=" + activeProvider + " url=" + activeUrl);
             try {
                 if (activeProvider.contains("vidbolt")) {
+                    jobUsedWebView = false;
                     // Direct native resolver using exact Sec-Fetch-Dest: iframe (HTML -> 200)
                     // and x-vb-token + Sec-Fetch-Mode: cors (all 7 servers -> HTTP 200 in ~2s!).
                     // Zero WebView blank screen, zero clicks needed, works for movie, TV & anime!
                     extractVidBoltDirect(gen, activeUrl, mediaType, tmdbId, season, episode);
                 } else {
+                    jobUsedWebView = true;
                     webView.loadUrl(activeUrl);
                 }
             } catch (Exception e) {
@@ -664,6 +668,7 @@ public class HeadlessExtractor {
                 conn.setRequestProperty("Sec-Fetch-Dest", "iframe");
                 conn.setRequestProperty("Sec-Fetch-Mode", "navigate");
                 conn.setRequestProperty("Sec-Fetch-Site", "cross-site");
+                logLine("vb_fetch_start:" + shorten(targetUrl, 120));
                 htmlCode = conn.getResponseCode();
                 java.io.InputStream is = (htmlCode >= 200 && htmlCode < 400) ? conn.getInputStream() : conn.getErrorStream();
                 if (is != null) {
@@ -680,7 +685,10 @@ public class HeadlessExtractor {
                 if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {}
             }
 
-            if (!active || activeGen != gen) return;
+            if (!active || activeGen != gen) {
+                emitLive("log", "vidbolt", "vb_abort:gen_changed:gen=" + gen);
+                return;
+            }
 
             String tok = "";
             Matcher tm = VB_TOK_PATTERN.matcher(html);
@@ -741,7 +749,10 @@ public class HeadlessExtractor {
 
             int okServers = 0;
             for (int i = 0; i < serverIds.size(); i++) {
-                if (!active || activeGen != gen) return;
+                if (!active || activeGen != gen) {
+                emitLive("log", "vidbolt", "vb_abort:gen_changed:gen=" + gen);
+                return;
+            }
                 String sid = serverIds.get(i);
                 String sname = serverNames.get(i);
                 String apiUrl = fOrigin + "/api/resolve?" + baseQuery + "&hevc=0&only=" + sid;
@@ -825,14 +836,19 @@ public class HeadlessExtractor {
     }
 
     public void cancel() {
+        cancel("native_cancel");
+    }
+
+    public void cancel(String reason) {
+        final String r = (reason == null || reason.isEmpty()) ? "unknown" : reason;
         generation.incrementAndGet();
-        mainHandler.post(() -> cancelInternal(true, true));
+        mainHandler.post(() -> cancelInternal(true, true, r));
     }
 
     public void destroy() {
         generation.incrementAndGet();
         mainHandler.post(() -> {
-            cancelInternal(true, true);
+            cancelInternal(true, true, "destroy");
             detachPreview();
             if (webView != null) {
                 try {
@@ -844,7 +860,7 @@ public class HeadlessExtractor {
         });
     }
 
-    private void cancelInternal(boolean invokeCallback, boolean loadBlank) {
+    private void cancelInternal(boolean invokeCallback, boolean loadBlank, String reason) {
         if (timeoutRunnable != null) {
             mainHandler.removeCallbacks(timeoutRunnable);
             timeoutRunnable = null;
@@ -853,17 +869,23 @@ public class HeadlessExtractor {
             mainHandler.removeCallbacks(injectRunnable);
             injectRunnable = null;
         }
+        boolean wasActive = active;
+        int prevGen = activeGen;
+        String prevProv = activeProvider;
         Callback prev = activeCallback;
         active = false;
         activeCallback = null;
-        if (webView != null) {
+        if (wasActive || !"new_generation".equals(reason)) {
+            emitLive("log", prevProv, "cancelled:gen=" + prevGen + ":wasActive=" + wasActive + ":provider=" + prevProv + ":reason=" + reason);
+        }
+        if (webView != null && jobUsedWebView) {
             try {
                 webView.stopLoading();
                 if (loadBlank) webView.loadUrl("about:blank");
             } catch (Exception ignored) {}
         }
         if (invokeCallback && prev != null) {
-            prev.onComplete(buildResult(false, "cancelled"));
+            prev.onComplete(buildResult(false, "cancelled:" + reason));
         }
     }
 
@@ -883,7 +905,7 @@ public class HeadlessExtractor {
         activeCallback = null;
         JSObject res = buildResult(ok, note);
         emitLive(ok ? "done" : "error", finishedProvider, "finish:note=" + note + ":ok=" + ok + ":streams=" + capturedStreams.size() + ":clicks=" + dfsClicks);
-        if (webView != null) {
+        if (webView != null && jobUsedWebView) {
             try {
                 webView.stopLoading();
                 webView.loadUrl("about:blank");

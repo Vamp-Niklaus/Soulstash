@@ -172,9 +172,9 @@ export async function extractProviderStreams({ provider, url, mediaType = 'movie
   return DevSniffer.extractStreams({ provider, url, mediaType, tmdbId: String(tmdbId || ''), season: Number(season || 0), episode: Number(episode || 0), timeoutMs });
 }
 
-export async function cancelProviderExtraction() {
+export async function cancelProviderExtraction(reason = 'unknown') {
   if (!isNativeApk()) return;
-  try { await DevSniffer.cancelExtract?.(); } catch { /* ignore */ }
+  try { await DevSniffer.cancelExtract?.({ reason: String(reason || 'unknown') }); } catch { /* ignore */ }
 }
 
 export async function setExtractorPreviewVisible(visible) {

@@ -133,9 +133,10 @@ public class DevSnifferPlugin extends Plugin {
 
     @PluginMethod
     public void cancelExtract(PluginCall call) {
+        String reason = call.getString("reason", "plugin_cancel");
         MainActivity activity = (MainActivity) getActivity();
         if (activity != null) {
-            activity.getHeadlessExtractor().cancel();
+            activity.getHeadlessExtractor().cancel(reason);
         }
         call.resolve(new JSObject().put("ok", true));
     }
