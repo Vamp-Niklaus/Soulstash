@@ -745,6 +745,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const handlePlayerBackEvent = useCallback((event) => {
     event?.preventDefault?.();
     lastBackHandledAtRef.current = Date.now();
+    if (window.__ssOverlayBack?.()) {
+      return;
+    }
     if (sourcesExpanded) {
       setSourcesExpanded(false);
       return;
@@ -764,9 +767,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   useEffect(() => {
     window.addEventListener('soulstash:player-back', handlePlayerBackEvent);
     window.addEventListener('soulstash:native-back', handlePlayerBackEvent);
+    const onDirectWake = () => setNativeChrome(true);
+    window.addEventListener('soulstash:direct-wake', onDirectWake);
     return () => {
       window.removeEventListener('soulstash:player-back', handlePlayerBackEvent);
       window.removeEventListener('soulstash:native-back', handlePlayerBackEvent);
+      window.removeEventListener('soulstash:direct-wake', onDirectWake);
     };
   }, [handlePlayerBackEvent]);
 
@@ -1591,7 +1597,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       setActiveUrl(url);
     };
 
-    playable.slice(0, 6).forEach((s) => {
+    const racePool = playable.filter((s) => !/youtube|youtu\.be/i.test(String(s.url || s.id || s.key || '')));
+    if (!racePool.length) return undefined;
+    racePool.slice(0, 6).forEach((s) => {
       const c = new AbortController();
       controllers.push(c);
       fetch(s.url, { mode: 'no-cors', signal: c.signal, cache: 'no-store' })
@@ -1898,6 +1906,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     enabled: isBetaApk && Boolean(activeUrl) && !isDirectMediaUrl(activeUrl),
     onProbeEvent: (ev) => {
       pushDevUiEvent(ev.type, ev);
+      if ((ev.type === 'extract_done' && Number(ev.count || 0) === 0) || ev.type === 'extract_err') {
+        const failedLabel = activeSource?.label || ev.provider || 'Source';
+        setSwitchStatus('');
+        showSwitchToast(`${failedLabel} not working — try another source or server`, 3500);
+      }
       // Auto-persist extractor lifecycle & errors into the local Beta coredump file
       // so Settings -> Export Coredump ALWAYS has real logs even in Production Mode!
       if (isBetaApk && (ev.type === 'extract_start' || ev.type === 'extract_done' || ev.type === 'extract_err')) {

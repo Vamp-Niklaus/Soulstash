@@ -192,6 +192,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   const wake = () => {
     setVisible(true);
     setWakeTick((t) => t + 1);
+    window.dispatchEvent(new Event('soulstash:direct-wake'));
   };
 
   useEffect(() => {
@@ -343,29 +344,65 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
 
   useEffect(() => {
     if (controlChrome) {
-      if (!chromeOpen || snap.paused || menu || draggingSeekRef.current) return undefined;
+      if (!chromeOpen || menu || draggingSeekRef.current) return undefined;
       const t = window.setTimeout(() => {
-        if (!isTv && overlayRef.current?.contains(document.activeElement)) {
+        if (overlayRef.current?.contains(document.activeElement)) {
           try { document.activeElement.blur(); } catch (_) {}
         }
         onHideChromeRef.current?.();
-      }, 2000);
+      }, 3200);
       return () => window.clearTimeout(t);
     }
-    if (snap.paused || menu) {
+    if (menu) {
       setVisible(true);
       return undefined;
     }
     if (draggingSeekRef.current) return undefined;
     const t = window.setTimeout(() => {
-      if (isTv && overlayRef.current?.contains(document.activeElement)) return;
-      if (!isTv && overlayRef.current?.contains(document.activeElement)) {
+      if (overlayRef.current?.contains(document.activeElement)) {
         try { document.activeElement.blur(); } catch (_) {}
       }
       setVisible(false);
-    }, 2000);
+    }, 3200);
     return () => window.clearTimeout(t);
   }, [controlChrome, chromeOpen, snap.paused, menu, wakeTick, isTv]);
+
+  // Register synchronous back handler for Android TV hardware Back / Capacitor backButton
+  useEffect(() => {
+    const handleBack = () => {
+      if (screenLocked) {
+        setUnlockWakeTick((k) => k + 1);
+        return true;
+      }
+      if (menu) {
+        setMenu(null);
+        return true;
+      }
+      if (shown) {
+        if (overlayRef.current?.contains(document.activeElement)) {
+          try { document.activeElement.blur(); } catch (_) {}
+        }
+        setVisible(false);
+        onHideChromeRef.current?.();
+        return true;
+      }
+      return false;
+    };
+    window.__ssOverlayBack = handleBack;
+    const onPlayerBack = (e) => {
+      if (handleBack()) {
+        e.preventDefault();
+        e.stopImmediatePropagation?.();
+      }
+    };
+    window.addEventListener('soulstash:player-back', onPlayerBack, true);
+    window.addEventListener('soulstash:native-back', onPlayerBack, true);
+    return () => {
+      if (window.__ssOverlayBack === handleBack) delete window.__ssOverlayBack;
+      window.removeEventListener('soulstash:player-back', onPlayerBack, true);
+      window.removeEventListener('soulstash:native-back', onPlayerBack, true);
+    };
+  }, [screenLocked, menu, shown]);
 
   const el = () => videoRef.current;
 
@@ -1028,7 +1065,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
               </div>
             ) : (
               <div
-                key={`${menu}:${item.id || item.label}:${item.value || ''}:${idx}`}
+                key={`${menu}:${item.id || item.label}:${idx}`}
                 className="flex items-center gap-1"
               >
                 <button
