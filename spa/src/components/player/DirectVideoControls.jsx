@@ -117,15 +117,20 @@ function readFavSources() {
   }
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], onOpenExternal = null }) {
+export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], onOpenExternal = null, statusText = '', statusToast = '' }) {
   const [screenLocked, setScreenLocked] = useState(false);
   const [unlockShown, setUnlockShown] = useState(true);
   const [unlockWakeTick, setUnlockWakeTick] = useState(0);
+  const [slidePct, setSlidePct] = useState(0);
+  const slideTrackRef = useRef(null);
+  const slidingRef = useRef(false);
   const lastAdvTimeRef = useRef(-1);
   useEffect(() => {
-    if (!screenLocked) { setUnlockShown(true); return undefined; }
+    if (!screenLocked) { setUnlockShown(true); setSlidePct(0); slidingRef.current = false; return undefined; }
     setUnlockShown(true);
-    const t = window.setTimeout(() => setUnlockShown(false), 2000);
+    const t = window.setTimeout(() => {
+      if (!slidingRef.current) setUnlockShown(false);
+    }, 2200);
     return () => window.clearTimeout(t);
   }, [screenLocked, unlockWakeTick]);
   const [seenServerCount, setSeenServerCount] = useState(servers.length);
@@ -705,10 +710,22 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     : KARTOONS_ICONS.volumeUp;
 
   if (screenLocked) {
+    const handleSlideMove = (clientX) => {
+      const rect = slideTrackRef.current?.getBoundingClientRect();
+      if (!rect || rect.width <= 0) return;
+      const pct = Math.max(0, Math.min(1, (clientX - rect.left - 14) / Math.max(1, rect.width - 28)));
+      setSlidePct(pct);
+      setUnlockWakeTick((k) => k + 1);
+      if (pct >= 0.78) {
+        slidingRef.current = false;
+        setSlidePct(0);
+        setScreenLocked(false);
+      }
+    };
     return (
       <div
         data-direct-player="true"
-        className="absolute inset-0 z-20 flex items-center justify-start p-4"
+        className="absolute inset-0 z-20 flex items-start justify-end p-2.5 sm:p-3"
         onClick={(e) => {
           e.stopPropagation();
           setUnlockWakeTick((k) => k + 1);
@@ -718,20 +735,50 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           setUnlockWakeTick((k) => k + 1);
         }}
       >
-        <button
-          type="button"
-          onClick={(e) => {
+        <div
+          ref={slideTrackRef}
+          onPointerDown={(e) => {
             e.stopPropagation();
-            setScreenLocked(false);
+            slidingRef.current = true;
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+            setUnlockWakeTick((k) => k + 1);
+            handleSlideMove(e.clientX);
           }}
-          className={`flex items-center gap-2 rounded-full border border-white/25 bg-black/75 px-3.5 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-sm hover:bg-black/90 transition-opacity duration-300 ${
+          onPointerMove={(e) => {
+            if (!slidingRef.current) return;
+            e.stopPropagation();
+            handleSlideMove(e.clientX);
+          }}
+          onPointerUp={(e) => {
+            e.stopPropagation();
+            slidingRef.current = false;
+            setSlidePct(0);
+            setUnlockWakeTick((k) => k + 1);
+          }}
+          onPointerCancel={() => {
+            slidingRef.current = false;
+            setSlidePct(0);
+          }}
+          className={`relative flex h-8 w-36 items-center overflow-hidden rounded-full border border-white/25 bg-black/75 shadow-lg backdrop-blur-sm transition-opacity duration-300 select-none ${
             unlockShown ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
           }`}
-          aria-label="Unlock screen"
+          style={{ touchAction: 'none' }}
+          aria-label="Slide to unlock screen"
         >
-          <i className="fas fa-lock-open text-emerald-400 text-xs" />
-          <span>Unlock</span>
-        </button>
+          <div
+            className="absolute inset-y-0 left-0 rounded-full bg-emerald-400/25"
+            style={{ width: `${Math.max(12, slidePct * 100)}%` }}
+          />
+          <span className="pointer-events-none relative z-10 w-full pl-8 pr-2 text-center text-[10px] font-semibold tracking-wide text-white/80">
+            Slide to unlock
+          </span>
+          <div
+            className="absolute left-1 z-20 flex h-6 w-6 items-center justify-center rounded-full bg-white text-black shadow"
+            style={{ transform: `translateX(${slidePct * 112}px)`, transition: slidingRef.current ? 'none' : 'transform 160ms ease' }}
+          >
+            <i className="fas fa-lock-open text-[9px]" />
+          </div>
+        </div>
       </div>
     );
   }
@@ -1018,15 +1065,22 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         </div>
       )}
 
-      {/* Buffering overlay with running.gif */}
-      {snap.waiting && (
-        <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5 p-3">
+      {/* Buffering overlay with running.gif + live switch status */}
+      {(snap.waiting || Boolean(statusText)) && (
+        <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5 p-3 text-center">
           <img src={KARTOONS_ICONS.buffering} alt="Buffering..." className="h-[60px] sm:h-[80px] w-auto object-contain" />
-          <div className="text-[10px] sm:text-[11px] font-medium text-white" style={{ textShadow: '0 0 4px rgba(0,0,0,0.8)' }}>
-            Buffering...
+          <div className="text-[10px] sm:text-[11px] font-medium text-white max-w-[260px]" style={{ textShadow: '0 0 4px rgba(0,0,0,0.8)' }}>
+            {statusText || 'Buffering...'}
           </div>
         </div>
       )}
+
+      {/* Transient bottom toast (e.g. Same stream — change in Servers tab) */}
+      {statusToast ? (
+        <div className="pointer-events-none absolute bottom-16 left-1/2 z-30 -translate-x-1/2 rounded-full border border-white/20 bg-black/85 px-3.5 py-1.5 text-[11px] font-medium text-white/95 shadow-lg backdrop-blur-sm whitespace-nowrap">
+          {statusToast}
+        </div>
+      ) : null}
 
       {/* Bottom: Kartoons seek bar & transport row */}
       <div

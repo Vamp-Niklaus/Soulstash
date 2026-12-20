@@ -102,6 +102,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const canUploadMongoDump = isBetaApk && auth.isLoggedIn && auth.user?.admin === true;
   const [unifiedOverrideUrl, setUnifiedOverrideUrl] = useState('');
   const [unifiedError, setUnifiedError] = useState('');
+  const [switchStatus, setSwitchStatus] = useState('');
+  const [switchToast, setSwitchToast] = useState('');
+  const switchToastTimerRef = useRef(0);
+  const showSwitchToast = useCallback((msg, ms = 2600) => {
+    window.clearTimeout(switchToastTimerRef.current);
+    setSwitchToast(String(msg || ''));
+    if (msg) {
+      switchToastTimerRef.current = window.setTimeout(() => setSwitchToast(''), ms);
+    }
+  }, []);
   const [preferredAudioLang, setPreferredAudioLang] = useState('hi');
   const preferredQualityRef = useRef(0);
   const [prodWaitTimedOut, setProdWaitTimedOut] = useState(false);
@@ -1102,7 +1112,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // resolves, fails, or this window ends.
   useEffect(() => {
     if (kartoonResolveDone) return undefined;
-    const timer = window.setTimeout(() => setKartoonGraceOver(true), 6000);
+    const timer = window.setTimeout(() => setKartoonGraceOver(true), 3500);
     return () => window.clearTimeout(timer);
   }, [request, kartoonRetryKey, kartoonResolveDone]);
 
@@ -2091,14 +2101,21 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, [probedEntries, activeServerId, unifiedOverrideUrl, preserveCurrentTime]);
 
   const handleSelectMatrixServer = useCallback((srvId) => {
+    const srv = mergedUnifiedServers.find((s) => s.id === srvId);
+    const nextUrl = srv ? (srv.proxiedUrl || srv.manifestUrl || '') : '';
+    const curPlayUrl = unifiedOverrideUrl || activeUrl || '';
+    if (nextUrl && curPlayUrl && nextUrl === curPlayUrl) {
+      showSwitchToast('Same stream — change in Servers tab');
+      return;
+    }
     preserveCurrentTime();
     setActiveServerId(srvId);
     setUnifiedError('');
-    const srv = mergedUnifiedServers.find((s) => s.id === srvId);
-    if (unifiedOverrideUrl && srv?.manifestUrl && (srv.protocol === 'hls' || srv.protocol === 'mp4' || /\.m3u8|\.mp4|\/v\/main\/|\/vd\/|\/vdb\//i.test(srv.manifestUrl))) {
-      setUnifiedOverrideUrl(srv.proxiedUrl || srv.manifestUrl);
+    if (srv?.manifestUrl && (srv.protocol === 'hls' || srv.protocol === 'mp4' || /\.m3u8|\.mp4|\/v\/main\/|\/vd\/|\/vdb\//i.test(srv.manifestUrl))) {
+      setSwitchStatus(`Switching to ${srv.label || 'server'}...`);
+      setUnifiedOverrideUrl(nextUrl);
     }
-  }, [mergedUnifiedServers, unifiedOverrideUrl, preserveCurrentTime]);
+  }, [mergedUnifiedServers, unifiedOverrideUrl, activeUrl, preserveCurrentTime, showSwitchToast]);
   const handleToggleUnifiedMode = useCallback(() => {
     if (unifiedOverrideUrl) {
       setUnifiedOverrideUrl('');
@@ -2199,10 +2216,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       if (langMatches.length > 0 && (prodMode || unifiedOverrideRef.current)) {
         preserveCurrentTime();
         const pick = langMatches[0];
+        const nextName = pick.bestEntry?.serverLabel || 'backup';
+        setSwitchStatus(`${curSrv?.label || 'Stream'} failed — falling back to ${nextName}...`);
         setActiveServerId(`probe-${pick.bestEntry?.providerId}-${pick.bestEntry?.serverId}`);
         setUnifiedError('');
         setUnifiedOverrideUrl(pick.playUrl);
-        pushDevUiEvent('lang_fallback', { lang: wantLang, quality: pick.quality, server: pick.bestEntry?.serverLabel });
+        pushDevUiEvent('lang_fallback', { lang: wantLang, quality: pick.quality, server: nextName });
         return;
       }
       if (prodMode) {
@@ -2213,13 +2232,17 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         if (nextSrv) {
           preserveCurrentTime();
           const nextUrl = nextSrv.proxiedUrl || nextSrv.manifestUrl;
+          setSwitchStatus(`${curSrv?.label || 'Stream'} failed — falling back to ${nextSrv.label || 'next'}...`);
           setActiveServerId(nextSrv.id);
           setUnifiedError('');
           setUnifiedOverrideUrl(nextUrl);
           return;
         }
       }
-      const msg = `Unified stream failed (${String(reason || 'error')}). Try another server or switch back to Native.`;
+      setSwitchStatus('');
+      const msg = prodMode
+        ? `Stream failed (${String(reason || 'error')}). Try another server or source.`
+        : `Unified stream failed (${String(reason || 'error')}). Try another server or switch back to Native.`;
       setIsStreamLoading(false);
       setUnifiedError(msg);
       return;
@@ -2871,8 +2894,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   }
                 }}
                 onPause={() => setIsDirectVideoPlaying(false)}
-                onLoadedData={() => setIsStreamLoading(false)}
-                onCanPlay={() => setIsStreamLoading(false)}
+                onLoadedData={() => { setIsStreamLoading(false); setSwitchStatus(''); }}
+                onCanPlay={() => { setIsStreamLoading(false); setSwitchStatus(''); }}
                 referrerPolicy="no-referrer"
                 className="w-full h-full bg-black object-contain"
                 style={stageStyle('video')}
@@ -2903,20 +2926,24 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                     >
                       Retry
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setMatrixOpen(true)}
-                      className="rounded-full bg-blue-600/90 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-500"
-                    >
-                      Open Matrix
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setUnifiedOverrideUrl(''); setUnifiedError(''); }}
-                      className="rounded-full bg-emerald-600/90 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
-                    >
-                      Back to Native
-                    </button>
+                    {!prodMode && (
+                      <button
+                        type="button"
+                        onClick={() => setMatrixOpen(true)}
+                        className="rounded-full bg-blue-600/90 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-500"
+                      >
+                        Open Matrix
+                      </button>
+                    )}
+                    {!prodMode && (
+                      <button
+                        type="button"
+                        onClick={() => { setUnifiedOverrideUrl(''); setUnifiedError(''); }}
+                        className="rounded-full bg-emerald-600/90 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                      >
+                        Back to Native
+                      </button>
+                    )}
                     {isBetaApk && (
                       <button
                         type="button"
@@ -2943,24 +2970,36 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onHideChrome={() => setNativeChrome(false)}
                 onShownChange={setDirectControlsShown}
                 lockObjectFit={gestures.fitMode !== 'normal'}
-                servers={unifiedOverrideUrl ? mergedUnifiedServers : []}
+                servers={mergedUnifiedServers}
                 activeServerId={activeServerId || providerAdapter.activeServer?.id || null}
                 onSelectServer={handleSelectMatrixServer}
-                sourceGroups={unifiedOverrideUrl ? unifiedSourceGroups : null}
+                sourceGroups={unifiedSourceGroups}
                 sourceStates={sourceStates}
                 onRetrySource={(src) => retrySource(src)}
                 activeSourceUrl={activeUrl}
                 onSelectSource={(src, grp) => {
-                  if (!src?.url || src.url === activeUrl) return;
+                  if (!src?.url) return;
+                  if (src.url === activeUrl) {
+                    showSwitchToast('Same stream — change in Servers tab');
+                    return;
+                  }
                   if (isBetaApk) cancelProviderExtraction('user_switch_source').catch(() => {});
                   if (grp) setSelectedGroup(grp);
-                  setUnifiedOverrideUrl('');
+                  setSwitchStatus(`Switching to ${src.label || 'source'}...`);
                   setUnifiedError('');
+                  // Keep direct media (e.g., Kartoon) in Unified player without falling back to iframe
+                  if (isDirectMediaUrl(src.url)) {
+                    setUnifiedOverrideUrl('');
+                  } else if (!prodMode) {
+                    setUnifiedOverrideUrl('');
+                  }
                   handleSelectSource(src);
                 }}
-                extraLanguages={unifiedOverrideUrl ? extraUnifiedLanguages : []}
+                extraLanguages={extraUnifiedLanguages}
                 extraQualities={extraUnifiedQualities}
                 onOpenExternal={isBetaApk ? handleOpenExternalPlayer : null}
+                statusText={switchStatus}
+                statusToast={switchToast}
               />
             </div>
           </div>
@@ -3198,7 +3237,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           onRetry={(pid) => retrySource(pid || providerAdapter.providerId)}
         />
       )}
-      {!menuOpen && (
+      {!menuOpen && !(prodMode && canUseVideoJs) && (
         <div
           className={`absolute left-3 z-20 flex items-center gap-2 transition-opacity duration-300 ${
             menuBtnVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
