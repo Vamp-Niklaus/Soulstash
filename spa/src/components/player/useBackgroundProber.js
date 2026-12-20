@@ -1,12 +1,17 @@
-// Per-Source Stream Extractor State Machine & N-Dimensional Matrix Builder (Beta.13).
+// Priority Parallel Multi-Source Stream Extractor & N-Dimensional Matrix Builder.
 //
 // Core rules:
-//   1. ONE source at a time: only the currently selected source runs (idle -> loading -> done | failed).
-//      NO auto-advancing through other sources. "Others" displays cached results only.
-//   2. Tapping another source starts extraction for that source; failed sources expose Retry.
-//   3. Precision Matrix is HONEST: only marks ok=true when real streams actually resolved.
-//      404 / 403 / 429 / vb_fail / timeout-with-0-streams are all recorded as fail.
-//   4. Tokens are never cached; server list/metadata cache lasts 30m so signed URLs stay fresh.
+//   1. Runs ALL available sources automatically in parallel (no waiting for user clicks).
+//      - Anime priority tier 0 (equal): Gogo + VidBolt (including AniList/MAL variants)
+//      - Non-anime priority tier 0 (equal): VidBolt + VidSrc PM
+//      - Currently active source is boosted right behind tier 0 (or to the front on tap).
+//   2. Uses up to 3 native Android WebView extractor slots (slot 0 dedicated to VidBolt Strategy A
+//      while VidBolt is active, slots 1..2 for parallel non-VidBolt workers) PLUS direct JS fetch
+//      for VIDOUT so servers, streams, and audio options populate as fast as possible.
+//   3. Automatic retry: if a source fails to return any streams, retries up to MAX_FAILS (5) times
+//      with short backoff before marking failed (manual Retry resets counter to 0).
+//   4. Precision Matrix is HONEST: only marks ok=true when real streams actually resolved.
+//   5. Tokens are never cached; metadata cache lasts 24h (signed URL freshness checked per entry).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -24,7 +29,8 @@ import {
 import { getServerReliability, isLanguageLabel, normalizeLanguage, recordServerOutcome } from './precisionMatrix.js';
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h metadata cache (never caches __vbTok)
-const PROBE_START_DELAY_MS = 250;
+const MAX_FAILS = 5;
+const WORKER_SLOTS = [0, 1, 2];
 
 function cacheKeyForRequest(request) {
   if (!request) return '';
@@ -53,7 +59,7 @@ function readCache(key) {
 function writeCache(key, entries) {
   if (!key) return;
   try {
-    localStorage.setItem(key, JSON.stringify({ ts: Date.now(), entries: entries.slice(0, 32) }));
+    localStorage.setItem(key, JSON.stringify({ ts: Date.now(), entries: entries.slice(0, 64) }));
   } catch { /* ignore quota */ }
 }
 
@@ -132,314 +138,319 @@ function qualityScore(q) {
   return m ? Number(m[1]) : 0;
 }
 
-export function useBackgroundProber({ request, sources = [], activeUrl = '', enabled = true, onProbeEvent = null }) {
+function isSkippableSource(src) {
+  const u = String(src?.url || '').trim();
+  if (!u || !u.startsWith('http')) return true;
+  if (/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(u)) return true;
+  if (/\.(m3u8|mp4)(\?|$)/i.test(u)) return true;
+  const cfg = resolveProviderConfig(src);
+  if (!cfg || cfg.captcha || cfg.id === 'generic' || cfg.id === 'kartoons') return true;
+  return false;
+}
+
+function priorityTier(job, isAnime, activeUrl) {
+  if (activeUrl && job.url === activeUrl) return 0;
+  if (isAnime) {
+    if (job.providerId === 'gogo' || job.providerId === 'vidbolt') return 0;
+  } else {
+    if (job.providerId === 'vidbolt' || job.providerId === 'vidsrc_pm') return 0;
+  }
+  return 1;
+}
+
+function aggregateProviderState(prevMap, pid) {
+  const entries = Object.values(prevMap).filter((v) => v && v.providerId === pid && v.isJob);
+  if (!entries.length) return null;
+  const totalCount = entries.reduce((sum, x) => sum + (Number(x.count) || 0), 0);
+  if (entries.some((x) => x.state === 'loading')) {
+    const active = entries.find((x) => x.state === 'loading');
+    return { ...active, count: totalCount, isJob: false };
+  }
+  if (entries.some((x) => x.state === 'retrying')) {
+    const ret = entries.find((x) => x.state === 'retrying');
+    return { ...ret, count: totalCount, isJob: false };
+  }
+  if (entries.some((x) => x.state === 'done' && x.count > 0)) {
+    const ok = entries.find((x) => x.state === 'done' && x.count > 0);
+    return { ...ok, state: 'done', count: totalCount, isJob: false };
+  }
+  if (entries.some((x) => x.state === 'done')) {
+    return { ...entries[0], state: 'done', count: totalCount, isJob: false };
+  }
+  if (entries.every((x) => x.state === 'failed')) {
+    return { ...entries[0], state: 'failed', count: 0, isJob: false };
+  }
+  return { ...entries[0], state: 'idle', count: totalCount, isJob: false };
+}
+
+export function useBackgroundProber({ request, sources = [], activeUrl = '', isAnime = false, enabled = true, onProbeEvent = null }) {
   const cKey = useMemo(() => cacheKeyForRequest(request), [request]);
   const [probedEntries, setProbedEntries] = useState(() => readCache(cKey));
   const [probedSubtitles, setProbedSubtitles] = useState([]);
   const [sourceStates, setSourceStates] = useState({});
-  const [probeStatus, setProbeStatus] = useState({ active: false, currentLabel: '', providerId: '', done: 0, total: 1 });
-  const [retryNonce, setRetryNonce] = useState(0);
+  const [probeStatus, setProbeStatus] = useState({ active: false, currentLabel: '', providerId: '', done: 0, total: 0 });
 
-  const inFlightRef = useRef(new Set());
-  const doneProvidersRef = useRef(new Set());
-  const runSeqRef = useRef(0);
+  const sessionRef = useRef(0);
+  const busySlotsRef = useRef(new Map()); // slot -> jobKey
+  const inFlightJobsRef = useRef(new Set()); // jobKey
+  const doneJobsRef = useRef(new Set()); // jobKey
+  const failCountsRef = useRef(new Map()); // jobKey -> count
+  const retryTimersRef = useRef(new Map()); // jobKey -> timerId
+  const retryAfterRef = useRef(new Map()); // jobKey -> epoch ms
+  const jobsMapRef = useRef(new Map()); // jobKey -> job object
+  const directVidoutStartedRef = useRef(false);
+  const directVidoutDoneRef = useRef(false);
+  const activeVidboltUrlRef = useRef('');
+
   const requestRef = useRef(request);
   const sourcesRef = useRef(sources);
-  const activeCfgRef = useRef(null);
+  const activeUrlRef = useRef(activeUrl);
+  const isAnimeRef = useRef(isAnime);
   const onProbeEventRef = useRef(onProbeEvent);
+  const cKeyRef = useRef(cKey);
   requestRef.current = request;
   sourcesRef.current = sources;
+  activeUrlRef.current = activeUrl;
+  isAnimeRef.current = isAnime;
   onProbeEventRef.current = onProbeEvent;
+  cKeyRef.current = cKey;
 
-  useEffect(() => {
-    const cached = readCache(cKey);
-    setProbedEntries(cached);
-    setProbedSubtitles([]);
-    inFlightRef.current.clear();
-    const now = Date.now();
-    const byProv = new Map();
-    for (const e of cached) {
-      if (!e?.providerId) continue;
-      if (!byProv.has(e.providerId)) byProv.set(e.providerId, []);
-      byProv.get(e.providerId).push(e);
-    }
-    const freshDone = new Set();
-    const initStates = {};
-    for (const [pid, list] of byProv.entries()) {
-      const isSignedFresh = list.every((x) => {
-        const fu = Number(x.freshUntil || 0);
-        return fu > 0 ? fu > now : (now - Number(x.probedAt || 0)) < 20 * 60 * 1000;
-      });
-      const isComplete = list.length >= 2 || list.some((x) => (x.languages?.length || 0) >= 2);
-      if (isSignedFresh && isComplete) freshDone.add(pid);
-      initStates[pid] = { state: 'done', count: list.length, note: 'cached', error: '', ms: 0, dfsClicks: 0, updatedAt: now };
-    }
-    doneProvidersRef.current = freshDone;
-    setSourceStates(initStates);
-    setProbeStatus({ active: false, currentLabel: '', providerId: '', done: 0, total: 1 });
-  }, [cKey]);
-
-  const setOneState = useCallback((providerId, patch) => {
-    if (!providerId) return;
-    setSourceStates((prev) => ({
-      ...prev,
-      [providerId]: {
+  const setJobState = useCallback((job, patch) => {
+    if (!job?.url || !job?.providerId) return;
+    setSourceStates((prev) => {
+      const next = { ...prev };
+      next[job.url] = {
         state: 'idle',
+        providerId: job.providerId,
+        isJob: true,
         count: 0,
+        attempts: failCountsRef.current.get(job.key) || 0,
+        maxAttempts: MAX_FAILS,
         note: '',
         error: '',
         ms: 0,
         dfsClicks: 0,
-        ...(prev[providerId] || {}),
+        ...(prev[job.url] || {}),
         ...patch,
         updatedAt: Date.now()
-      }
-    }));
+      };
+      const agg = aggregateProviderState(next, job.providerId);
+      if (agg) next[job.providerId] = agg;
+      return next;
+    });
   }, []);
 
-  const retrySource = useCallback((target) => {
-    const pid = typeof target === 'string'
-      ? target
-      : (target ? resolveProviderConfig(target).id : resolveProviderConfig(activeUrl).id);
-    if (!pid) return;
-    inFlightRef.current.delete(`${cKey}|${pid}`);
-    doneProvidersRef.current.delete(pid);
-    setOneState(pid, { state: 'idle', error: '', note: '' });
-    setRetryNonce((n) => n + 1);
-  }, [activeUrl, cKey, setOneState]);
+  const updateProbeSummary = useCallback(() => {
+    const total = jobsMapRef.current.size;
+    const done = doneJobsRef.current.size;
+    const running = inFlightJobsRef.current.size;
+    const firstActiveKey = Array.from(inFlightJobsRef.current)[0];
+    const firstJob = firstActiveKey ? jobsMapRef.current.get(firstActiveKey) : null;
+    setProbeStatus({
+      active: running > 0,
+      currentLabel: firstJob?.label || '',
+      providerId: firstJob?.providerId || '',
+      done,
+      total: Math.max(total, 1)
+    });
+  }, []);
 
-  const activeCfg = useMemo(() => (activeUrl ? resolveProviderConfig(activeUrl) : null), [activeUrl]);
-  activeCfgRef.current = activeCfg;
-  const activeRunKey = useMemo(() => {
-    if (!enabled || !isNativeApk() || !activeUrl || !activeCfg) return '';
-    return `${cKey}|${activeCfg.id}|${activeUrl}|r${retryNonce}`;
-  }, [enabled, cKey, activeCfg, activeUrl, retryNonce]);
-
-  useEffect(() => {
-    const cfg = activeCfgRef.current;
-    if (!activeRunKey || !enabled || !isNativeApk() || !cfg) return undefined;
-    if (cfg.captcha || cfg.id === 'generic' || cfg.id === 'kartoons') return undefined;
-
-    const pid = cfg.id;
-    const flightKey = `${cKey}|${pid}`;
-    if (inFlightRef.current.has(flightKey) || doneProvidersRef.current.has(pid)) return undefined;
-
-    let cancelled = false;
-    let settled = false;
-    let startTimer = 0;
-    let watchdogTimer = 0;
-    const runSeq = ++runSeqRef.current;
-    const timeoutMs = pid === 'vidbolt' ? 36000 : 15000;
-
-    inFlightRef.current.add(flightKey);
-    setOneState(pid, { state: 'loading', error: '', note: 'loading' });
-    setProbeStatus({ active: true, currentLabel: cfg.label, providerId: pid, done: 0, total: 1 });
-
-    const finishRun = (state, patch = {}, addToDone = true) => {
-      window.clearTimeout(watchdogTimer);
-      if (runSeqRef.current !== runSeq) {
-        onProbeEventRef.current?.({ type: 'stale_result', provider: pid, runSeq, currentSeq: runSeqRef.current });
-        return;
+  const mergeEntries = useCallback((newItems, expectedSession) => {
+    if (!newItems?.length || sessionRef.current !== expectedSession) return;
+    setProbedEntries((prev) => {
+      const map = new Map(prev.map((x) => [`${x.providerId}:${x.serverId}`, x]));
+      for (const item of newItems) {
+        const k = `${item.providerId}:${item.serverId}`;
+        const prevItem = map.get(k);
+        if (!prevItem) {
+          map.set(k, item);
+        } else {
+          const langMap = new Map((prevItem.languages || []).map((l) => [`${l.code}:${l.quality || ''}`, l]));
+          for (const l of (item.languages || [])) {
+            langMap.set(`${l.code}:${l.quality || ''}`, l);
+          }
+          const qualSet = new Set([...(prevItem.qualities || []), ...(item.qualities || [])].filter(Boolean));
+          map.set(k, {
+            ...prevItem,
+            ...item,
+            languages: Array.from(langMap.values()),
+            qualities: Array.from(qualSet).sort((a, b) => qualityScore(b) - qualityScore(a))
+          });
+        }
       }
+      const next = Array.from(map.values()).sort((a, b) => {
+        const rDiff = getServerReliability(b.providerId, b.serverLabel) - getServerReliability(a.providerId, a.serverLabel);
+        if (Math.abs(rDiff) > 0.05) return rDiff;
+        return qualityScore(b.qualities?.[0]) - qualityScore(a.qualities?.[0]);
+      });
+      writeCache(cKeyRef.current, next);
+      return next;
+    });
+  }, []);
+
+  const mergeSubtitles = useCallback((rawSubs, pid, expectedSession) => {
+    if (!rawSubs?.length || sessionRef.current !== expectedSession) return;
+    setProbedSubtitles((prev) => {
+      const byUrl = new Map(prev.map((s) => [s.url, s]));
+      let added = false;
+      for (const sub of rawSubs) {
+        const u = String(sub?.url || '').trim();
+        if (!u || !u.startsWith('http') || byUrl.has(u)) continue;
+        const headers = sub.referer ? { referer: sub.referer, origin: sub.origin || '' } : {};
+        byUrl.set(u, {
+          url: u,
+          label: String(sub.label || sub.language || 'Subtitle').trim(),
+          proxiedUrl: buildNativeProxyUrl(u, headers),
+          providerId: pid
+        });
+        added = true;
+      }
+      if (!added) return prev;
+      const counts = new Map();
+      const all = Array.from(byUrl.values());
+      for (const s of all) {
+        const key = s.label.toLowerCase();
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      const seenIdx = new Map();
+      return all.map((s) => {
+        const key = s.label.toLowerCase();
+        if (counts.get(key) <= 1) return { ...s, displayLabel: s.label };
+        const idx = (seenIdx.get(key) || 0) + 1;
+        seenIdx.set(key, idx);
+        return { ...s, displayLabel: `${s.label} ${idx}` };
+      });
+    });
+  }, []);
+
+  const pumpRef = useRef(() => {});
+
+  const runJobOnSlot = useCallback((slot, job, expectedSession) => {
+    const pid = job.providerId;
+    const cfg = job.cfg;
+    const timeoutMs = pid === 'vidbolt' ? 32000 : 14000;
+    let settled = false;
+
+    busySlotsRef.current.set(slot, job.key);
+    inFlightJobsRef.current.add(job.key);
+    if (pid === 'vidbolt') activeVidboltUrlRef.current = job.url;
+    setJobState(job, {
+      state: 'loading',
+      note: failCountsRef.current.get(job.key) ? `retry-${(failCountsRef.current.get(job.key) || 0) + 1}` : 'loading',
+      error: '',
+      attempts: (failCountsRef.current.get(job.key) || 0) + 1,
+      maxAttempts: MAX_FAILS
+    });
+    updateProbeSummary();
+
+    const finishJob = (ok, patch = {}, failTag = '') => {
+      window.clearTimeout(watchdogTimer);
       if (settled) return;
       settled = true;
-      inFlightRef.current.delete(flightKey);
-      if (addToDone) doneProvidersRef.current.add(pid);
-      setOneState(pid, { state, ...patch });
-      setProbeStatus({ active: false, currentLabel: '', providerId: pid, done: 1, total: 1 });
-    };
+      if (busySlotsRef.current.get(slot) === job.key) busySlotsRef.current.delete(slot);
+      inFlightJobsRef.current.delete(job.key);
+      if (sessionRef.current !== expectedSession) return;
 
-    watchdogTimer = window.setTimeout(() => {
-      if (cancelled || settled) return;
-      onProbeEventRef.current?.({ type: 'extract_err', provider: pid, err: 'watchdog' });
-      cancelProviderExtraction('watchdog');
-      finishRun('failed', { count: 0, note: 'watchdog', error: 'watchdog' }, true);
-    }, timeoutMs + 3000);
+      if (ok) {
+        failCountsRef.current.delete(job.key);
+        retryAfterRef.current.delete(job.key);
+        doneJobsRef.current.add(job.key);
+        setJobState(job, { state: 'done', ...patch, error: '', attempts: patch.attempts || 1 });
+        updateProbeSummary();
+        pumpRef.current();
+        return;
+      }
 
-    const mergeEntries = (newItems) => {
-      if (!newItems.length || cancelled || runSeqRef.current !== runSeq) return;
-      setProbedEntries((prev) => {
-        const map = new Map(prev.map((x) => [`${x.providerId}:${x.serverId}`, x]));
-        for (const item of newItems) {
-          const k = `${item.providerId}:${item.serverId}`;
-          const prevItem = map.get(k);
-          if (!prevItem) {
-            map.set(k, item);
-          } else {
-            const langMap = new Map((prevItem.languages || []).map((l) => [`${l.code}:${l.quality || ''}`, l]));
-            for (const l of (item.languages || [])) {
-              langMap.set(`${l.code}:${l.quality || ''}`, l);
-            }
-            const qualSet = new Set([...(prevItem.qualities || []), ...(item.qualities || [])].filter(Boolean));
-            map.set(k, {
-              ...prevItem,
-              ...item,
-              languages: Array.from(langMap.values()),
-              qualities: Array.from(qualSet).sort((a, b) => qualityScore(b) - qualityScore(a))
-            });
-          }
-        }
-        const next = Array.from(map.values()).sort((a, b) => {
-          const rDiff = getServerReliability(b.providerId, b.serverLabel) - getServerReliability(a.providerId, a.serverLabel);
-          if (Math.abs(rDiff) > 0.05) return rDiff;
-          return qualityScore(b.qualities?.[0]) - qualityScore(a.qualities?.[0]);
+      const nextFails = (failCountsRef.current.get(job.key) || 0) + 1;
+      failCountsRef.current.set(job.key, nextFails);
+      if (nextFails < MAX_FAILS) {
+        const delayMs = Math.min(1000 * nextFails, 4500);
+        retryAfterRef.current.set(job.key, Date.now() + delayMs);
+        setJobState(job, {
+          state: 'retrying',
+          ...patch,
+          error: failTag || patch.error || 'retry',
+          attempts: nextFails,
+          maxAttempts: MAX_FAILS
         });
-        writeCache(cKey, next);
-        return next;
-      });
+        const oldT = retryTimersRef.current.get(job.key);
+        if (oldT) window.clearTimeout(oldT);
+        const t = window.setTimeout(() => {
+          retryTimersRef.current.delete(job.key);
+          if (sessionRef.current === expectedSession) pumpRef.current();
+        }, delayMs + 50);
+        retryTimersRef.current.set(job.key, t);
+      } else {
+        retryAfterRef.current.delete(job.key);
+        doneJobsRef.current.add(job.key);
+        setJobState(job, {
+          state: 'failed',
+          ...patch,
+          error: failTag || patch.error || 'no-stream',
+          attempts: nextFails,
+          maxAttempts: MAX_FAILS
+        });
+        onProbeEventRef.current?.({
+          type: 'extract_err',
+          provider: pid,
+          url: job.url,
+          err: failTag || 'max-retries',
+          finalFailure: true,
+          attempts: nextFails
+        });
+      }
+      updateProbeSummary();
+      pumpRef.current();
     };
 
-    const onProgressiveLive = (e) => {
-      const ev = e?.detail;
-      if (!ev || ev.kind !== 'vb_srv_streams' || !Array.isArray(ev.streams) || !ev.streams.length) return;
-      if (cancelled || runSeqRef.current !== runSeq || pid !== 'vidbolt') return;
-      const sname = niceCapitalize(ev.serverName || ev.serverId || 'Server');
-      const srvId = `vidbolt-${sname.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'main'}`;
-      const matchedSource = (sourcesRef.current || []).find((s) => s?.url === activeUrl);
-      const langs = [];
-      const quals = [];
-      let firstProto = 'hls';
-      let firstRaw = '';
-      let firstProxied = '';
-      let firstHeaders = {};
-      for (const st of ev.streams) {
-        const rawUrl = String(st?.url || '');
-        if (!rawUrl) continue;
-        const proto = st.protocol || (/\.mp4/i.test(rawUrl) ? 'mp4' : 'hls');
-        if (proto === 'dash') continue;
-        const isNoRef = Boolean(st.noReferer) || (proto === 'mp4' && /hakunaymatata/i.test(rawUrl));
-        const headers = isNoRef ? {} : { referer: st.referer || '', origin: st.origin || '' };
-        const proxiedUrl = proto === 'mp4' ? buildNoRefProxyUrl(rawUrl) : buildNativeProxyUrl(rawUrl, headers);
-        if (!firstRaw) { firstRaw = rawUrl; firstProxied = proxiedUrl; firstProto = proto; firstHeaders = headers; }
-        const q = st.quality ? String(st.quality).trim() : (proto === 'mp4' ? 'MP4' : '');
-        if (q && !quals.includes(q)) quals.push(q);
-        if (st.language) {
-          const nl = normalizeLanguage(st.language, st.language);
-          if (!langs.some((x) => `${x.code}:${x.quality || ''}` === `${nl.code}:${q}`)) {
-            langs.push({ ...nl, quality: q || proto.toUpperCase(), url: rawUrl, proxiedUrl, protocol: proto });
-          }
-        }
-      }
-      if (!firstRaw) return;
-      mergeEntries([{
-        sourceUrl: activeUrl,
-        sourceLabel: matchedSource?.label || cfg.label,
-        providerId: 'vidbolt',
-        serverId: srvId,
-        serverLabel: sname,
-        protocol: firstProto,
-        manifestUrl: firstRaw,
-        proxiedUrl: firstProxied,
-        headers: firstHeaders,
-        languages: langs,
-        qualities: quals.sort((a, b) => qualityScore(b) - qualityScore(a)),
-        hasSubtitles: false,
-        freshUntil: Number(ev.freshUntil || 0) || 0,
-        probedAt: Date.now()
-      }]);
-    };
-    window.addEventListener('soulstash:extractor-live', onProgressiveLive);
+    const watchdogTimer = window.setTimeout(() => {
+      if (settled || sessionRef.current !== expectedSession) return;
+      onProbeEventRef.current?.({ type: 'extract_err', provider: pid, url: job.url, err: 'watchdog', slot });
+      cancelProviderExtraction('watchdog', slot);
+      finishJob(false, { count: 0, note: 'watchdog' }, 'watchdog');
+    }, timeoutMs + 3500);
 
-    const runSingleSource = async () => {
-      await warmLocalProxyBaseUrl().catch(() => {});
-      if (cancelled || runSeqRef.current !== runSeq) return;
-
-      const curReq = requestRef.current;
-      const curSources = sourcesRef.current || [];
-      onProbeEventRef.current?.({ type: 'extract_start', provider: pid, url: activeUrl, runSeq });
-
-      // Special instant direct API engine when user selects VIDOUT;
-      // if Watchout2025 GitHub returns 404/empty (as seen in beta.16), fall through to WebView/wecollege.net!
-      if (pid === 'vidout') {
-        try {
-          const items = await extractVidoutDirect(curReq);
-          if (cancelled || runSeqRef.current !== runSeq) return;
-          if (items.length) {
-            const enriched = await Promise.all(items.map(async (it) => {
-              const meta = await fetchManifestMeta(it.proxiedUrl);
-              const langs = (meta.languages || []).map((l) => ({
-                ...normalizeLanguage(l.code, l.name),
-                quality: meta.qualities?.[0] || 'HLS',
-                url: it.manifestUrl,
-                proxiedUrl: it.proxiedUrl,
-                protocol: 'hls'
-              }));
-              return { ...it, ...meta, languages: langs, probedAt: Date.now() };
-            }));
-            mergeEntries(enriched);
-            onProbeEventRef.current?.({ type: 'extract_done', provider: pid, count: enriched.length, note: 'direct_ok', ms: 0, logs: [`vidout_direct:ok=${enriched.length}`] });
-            finishRun('done', { count: enriched.length, note: 'direct_ok', error: '' }, true);
-            return;
-          }
-          onProbeEventRef.current?.({ type: 'vidout_fallback_wv', provider: pid, logs: ['vidout_direct:empty->falling_back_to_webview'] });
-        } catch {
-          // fall through to WebView extractor
-        }
-      }
-
-      // Single-source extractor run (NO auto-advance to other sources!)
+    (async () => {
       try {
+        await warmLocalProxyBaseUrl().catch(() => {});
+        if (settled || sessionRef.current !== expectedSession) return;
+
+        const curReq = requestRef.current;
         const isTv = curReq?.mediaType === 'tv' || Number(curReq?.seasonNumber || 0) > 0;
-        const matchedSource = curSources.find((s) => s?.url === activeUrl);
+        onProbeEventRef.current?.({ type: 'extract_start', provider: pid, url: job.url, slot });
+
         const res = await extractProviderStreams({
           provider: pid,
-          url: activeUrl,
+          url: job.url,
           mediaType: isTv ? 'tv' : 'movie',
           tmdbId: curReq?.tmdbId || '',
           season: Number(curReq?.seasonNumber || 0) || 0,
           episode: Number(curReq?.episodeNumber || 0) || 0,
-          timeoutMs
+          timeoutMs,
+          slot
         });
-        if (cancelled || runSeqRef.current !== runSeq) return;
+        if (settled || sessionRef.current !== expectedSession) return;
 
         const streams = Array.isArray(res?.streams) ? res.streams : [];
         const rawSubs = Array.isArray(res?.subtitles) ? res.subtitles : [];
-        if (rawSubs.length > 0 && !cancelled && runSeqRef.current === runSeq) {
-          setProbedSubtitles((prev) => {
-            const byUrl = new Map(prev.map((s) => [s.url, s]));
-            for (const sub of rawSubs) {
-              const u = String(sub?.url || '').trim();
-              if (!u || !u.startsWith('http') || byUrl.has(u)) continue;
-              const headers = sub.referer ? { referer: sub.referer, origin: sub.origin || '' } : {};
-              byUrl.set(u, {
-                url: u,
-                label: String(sub.label || sub.language || 'Subtitle').trim(),
-                proxiedUrl: buildNativeProxyUrl(u, headers),
-                providerId: pid
-              });
-            }
-            // Number duplicate labels cleanly: "English 1", "English 2", ...
-            const counts = new Map();
-            const all = Array.from(byUrl.values());
-            for (const s of all) {
-              const key = s.label.toLowerCase();
-              counts.set(key, (counts.get(key) || 0) + 1);
-            }
-            const seenIdx = new Map();
-            return all.map((s) => {
-              const key = s.label.toLowerCase();
-              if (counts.get(key) <= 1) return { ...s, displayLabel: s.label };
-              const idx = (seenIdx.get(key) || 0) + 1;
-              seenIdx.set(key, idx);
-              return { ...s, displayLabel: `${s.label} ${idx}` };
-            });
-          });
-        }
+        if (rawSubs.length > 0) mergeSubtitles(rawSubs, pid, expectedSession);
+
         const logs = Array.isArray(res?.logs) ? res.logs : [];
         const serverOutcomes = Array.isArray(res?.serverOutcomes) ? res.serverOutcomes : [];
         const note = String(res?.note || '');
         const dfsClicks = Number(res?.dfsClicks || 0) || 0;
         const ms = Number(res?.elapsedMs || 0) || 0;
 
-        // WP6: record exact per-server outcomes (ok / empty / blocked / timeout / error), never fake ':extractor'
         for (const so of serverOutcomes) {
           if (!so?.serverId) continue;
-          recordServerOutcome(pid, so.serverId, so.status || 'error', so.lastError || '', cKey);
+          recordServerOutcome(pid, so.serverId, so.status || 'error', so.lastError || '', cKeyRef.current);
         }
 
         onProbeEventRef.current?.({
           type: 'extract_done',
           provider: pid,
+          url: job.url,
+          slot,
           count: streams.length,
           note,
           dfsClicks,
@@ -462,7 +473,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
                   : note === 'timeout'
                     ? 'timeout'
                     : 'no-stream';
-          finishRun('failed', { count: 0, note, error: failTag, ms, dfsClicks }, true);
+          finishJob(false, { count: 0, note, ms, dfsClicks }, failTag);
           return;
         }
 
@@ -495,8 +506,8 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
           let entry = grouped.get(srvId);
           if (!entry) {
             entry = {
-              sourceUrl: activeUrl,
-              sourceLabel: matchedSource?.label || cfg.label,
+              sourceUrl: job.url,
+              sourceLabel: job.label || cfg.label,
               providerId: pid,
               serverId: srvId,
               serverLabel: srvLabel,
@@ -559,39 +570,276 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
           return entry;
         }));
 
-        if (cancelled || runSeqRef.current !== runSeq) return;
-        // Record per-server ok only for non-VidBolt (or when native didn't emit explicit serverOutcomes)
+        if (settled || sessionRef.current !== expectedSession) return;
         if (!serverOutcomes.length) {
           for (const entry of enrichedList) {
-            recordServerOutcome(pid, entry.serverLabel, 'ok', '', cKey);
+            recordServerOutcome(pid, entry.serverLabel, 'ok', '', cKeyRef.current);
           }
         }
-        mergeEntries(enrichedList);
-        finishRun('done', { count: enrichedList.length, note: note || 'ok', error: '', ms, dfsClicks }, true);
+        mergeEntries(enrichedList, expectedSession);
+        finishJob(true, { count: enrichedList.length, note: note || 'ok', ms, dfsClicks });
       } catch (err) {
-        if (!cancelled && runSeqRef.current === runSeq) {
-          onProbeEventRef.current?.({ type: 'extract_err', provider: pid, err: String(err?.message || err) });
-          finishRun('failed', { count: 0, note: 'error', error: String(err?.message || err) }, true);
+        if (!settled && sessionRef.current === expectedSession) {
+          onProbeEventRef.current?.({ type: 'extract_err', provider: pid, url: job.url, err: String(err?.message || err) });
+          finishJob(false, { count: 0, note: 'error' }, String(err?.message || err));
         }
       }
-    };
+    })();
+  }, [mergeEntries, mergeSubtitles, setJobState, updateProbeSummary]);
 
-    startTimer = window.setTimeout(() => {
-      if (!cancelled && runSeqRef.current === runSeq) runSingleSource();
-    }, PROBE_START_DELAY_MS);
+  const pumpQueue = useCallback(() => {
+    if (!enabled || !isNativeApk()) return;
+    const now = Date.now();
+    const expectedSession = sessionRef.current;
+
+    const allJobs = Array.from(jobsMapRef.current.values());
+    const pending = allJobs.filter((j) => {
+      if (doneJobsRef.current.has(j.key) || inFlightJobsRef.current.has(j.key)) return false;
+      // Direct JS vidout runs separately first; only fall back to WebView if direct finished empty
+      if (j.providerId === 'vidout' && !directVidoutDoneRef.current) return false;
+      const ra = retryAfterRef.current.get(j.key) || 0;
+      return ra <= now;
+    });
+    if (!pending.length) return;
+
+    pending.sort((a, b) => {
+      const ta = priorityTier(a, isAnimeRef.current, activeUrlRef.current);
+      const tb = priorityTier(b, isAnimeRef.current, activeUrlRef.current);
+      if (ta !== tb) return ta - tb;
+      const fa = failCountsRef.current.get(a.key) || 0;
+      const fb = failCountsRef.current.get(b.key) || 0;
+      if (fa !== fb) return fa - fb; // fresh attempts before retries within the same tier
+      return a.order - b.order;
+    });
+
+    const hasPendingVidbolt = pending.some((j) => j.providerId === 'vidbolt');
+
+    for (const slot of WORKER_SLOTS) {
+      if (busySlotsRef.current.has(slot)) continue;
+      let pickIdx = -1;
+      if (slot === 0) {
+        // Reserve slot 0 for VidBolt (Strategy A bridge WebView) whenever a VidBolt job is pending
+        pickIdx = pending.findIndex((j) => j.providerId === 'vidbolt');
+        if (pickIdx < 0 && !hasPendingVidbolt) {
+          pickIdx = pending.findIndex((j) => j.providerId !== 'vidbolt');
+        }
+      } else {
+        // Worker slots 1 & 2 handle all non-VidBolt providers in parallel
+        pickIdx = pending.findIndex((j) => j.providerId !== 'vidbolt');
+      }
+      if (pickIdx < 0) continue;
+      const job = pending.splice(pickIdx, 1)[0];
+      runJobOnSlot(slot, job, expectedSession);
+    }
+  }, [enabled, runJobOnSlot]);
+
+  pumpRef.current = pumpQueue;
+
+  // Reset queue & native slots when the media item (cKey) changes or on unmount
+  useEffect(() => {
+    const session = ++sessionRef.current;
+    busySlotsRef.current.clear();
+    inFlightJobsRef.current.clear();
+    failCountsRef.current.clear();
+    retryAfterRef.current.clear();
+    jobsMapRef.current.clear();
+    directVidoutStartedRef.current = false;
+    directVidoutDoneRef.current = false;
+    activeVidboltUrlRef.current = '';
+    for (const t of retryTimersRef.current.values()) window.clearTimeout(t);
+    retryTimersRef.current.clear();
+
+    const cached = readCache(cKey);
+    setProbedEntries(cached);
+    setProbedSubtitles([]);
+
+    const now = Date.now();
+    const byUrl = new Map();
+    for (const e of cached) {
+      if (!e?.sourceUrl) continue;
+      if (!byUrl.has(e.sourceUrl)) byUrl.set(e.sourceUrl, []);
+      byUrl.get(e.sourceUrl).push(e);
+    }
+    const freshDone = new Set();
+    const initStates = {};
+    for (const [sUrl, list] of byUrl.entries()) {
+      const pid = list[0]?.providerId;
+      const isSignedFresh = list.every((x) => {
+        const fu = Number(x.freshUntil || 0);
+        return fu > 0 ? fu > now : (now - Number(x.probedAt || 0)) < 20 * 60 * 1000;
+      });
+      const isComplete = list.length >= 2 || list.some((x) => (x.languages?.length || 0) >= 2);
+      if (pid && isSignedFresh && isComplete) {
+        freshDone.add(`${pid}|${sUrl}`);
+      }
+      initStates[sUrl] = {
+        state: 'done',
+        providerId: pid,
+        isJob: true,
+        count: list.length,
+        attempts: 1,
+        maxAttempts: MAX_FAILS,
+        note: 'cached',
+        error: '',
+        ms: 0,
+        dfsClicks: 0,
+        updatedAt: now
+      };
+    }
+    doneJobsRef.current = freshDone;
+    setSourceStates(initStates);
+    setProbeStatus({ active: false, currentLabel: '', providerId: '', done: 0, total: 1 });
+
+    // Listen to live progressive Strategy A streams for VidBolt
+    const onProgressiveLive = (e) => {
+      const ev = e?.detail;
+      if (!ev || ev.kind !== 'vb_srv_streams' || !Array.isArray(ev.streams) || !ev.streams.length) return;
+      if (sessionRef.current !== session) return;
+      const vbUrl = activeVidboltUrlRef.current || activeUrlRef.current;
+      const sname = niceCapitalize(ev.serverName || ev.serverId || 'Server');
+      const srvId = `vidbolt-${sname.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'main'}`;
+      const matchedSource = (sourcesRef.current || []).find((s) => s?.url === vbUrl);
+      const langs = [];
+      const quals = [];
+      let firstProto = 'hls';
+      let firstRaw = '';
+      let firstProxied = '';
+      let firstHeaders = {};
+      for (const st of ev.streams) {
+        const rawUrl = String(st?.url || '');
+        if (!rawUrl) continue;
+        const proto = st.protocol || (/\.mp4/i.test(rawUrl) ? 'mp4' : 'hls');
+        if (proto === 'dash') continue;
+        const isNoRef = Boolean(st.noReferer) || (proto === 'mp4' && /hakunaymatata/i.test(rawUrl));
+        const headers = isNoRef ? {} : { referer: st.referer || '', origin: st.origin || '' };
+        const proxiedUrl = proto === 'mp4' ? buildNoRefProxyUrl(rawUrl) : buildNativeProxyUrl(rawUrl, headers);
+        if (!firstRaw) { firstRaw = rawUrl; firstProxied = proxiedUrl; firstProto = proto; firstHeaders = headers; }
+        const q = st.quality ? String(st.quality).trim() : (proto === 'mp4' ? 'MP4' : '');
+        if (q && !quals.includes(q)) quals.push(q);
+        if (st.language) {
+          const nl = normalizeLanguage(st.language, st.language);
+          if (!langs.some((x) => `${x.code}:${x.quality || ''}` === `${nl.code}:${q}`)) {
+            langs.push({ ...nl, quality: q || proto.toUpperCase(), url: rawUrl, proxiedUrl, protocol: proto });
+          }
+        }
+      }
+      if (!firstRaw) return;
+      mergeEntries([{
+        sourceUrl: vbUrl,
+        sourceLabel: matchedSource?.label || 'VidBolt',
+        providerId: 'vidbolt',
+        serverId: srvId,
+        serverLabel: sname,
+        protocol: firstProto,
+        manifestUrl: firstRaw,
+        proxiedUrl: firstProxied,
+        headers: firstHeaders,
+        languages: langs,
+        qualities: quals.sort((a, b) => qualityScore(b) - qualityScore(a)),
+        hasSubtitles: false,
+        freshUntil: Number(ev.freshUntil || 0) || 0,
+        probedAt: Date.now()
+      }], session);
+    };
+    window.addEventListener('soulstash:extractor-live', onProgressiveLive);
 
     return () => {
-      cancelled = true;
       window.removeEventListener('soulstash:extractor-live', onProgressiveLive);
-      window.clearTimeout(startTimer);
-      window.clearTimeout(watchdogTimer);
-      if (!settled) {
-        inFlightRef.current.delete(flightKey);
-        cancelProviderExtraction('effect_cleanup');
-        setOneState(pid, { state: 'idle', note: 'cancelled' });
-      }
+      for (const t of retryTimersRef.current.values()) window.clearTimeout(t);
+      retryTimersRef.current.clear();
+      cancelProviderExtraction('session_cleanup', -1);
     };
-  }, [activeRunKey, cKey, enabled]);
+  }, [cKey, mergeEntries]);
+
+  // Register every source automatically and launch parallel extraction immediately (no waiting for clicks!)
+  useEffect(() => {
+    if (!enabled || !isNativeApk() || !sources.length) return;
+    const expectedSession = sessionRef.current;
+
+    let added = false;
+    sources.forEach((src, idx) => {
+      if (isSkippableSource(src)) return;
+      const cfg = resolveProviderConfig(src);
+      const pid = cfg.id;
+      const url = String(src.url).trim();
+      const key = `${pid}|${url}`;
+      if (!jobsMapRef.current.has(key)) {
+        jobsMapRef.current.set(key, {
+          key,
+          providerId: pid,
+          cfg,
+          url,
+          label: src.label || cfg.label,
+          order: idx
+        });
+        added = true;
+      }
+    });
+
+    // Fire VIDOUT direct JS API in parallel (0 WebView slots needed)
+    const vidoutJob = Array.from(jobsMapRef.current.values()).find((j) => j.providerId === 'vidout');
+    if (vidoutJob && !directVidoutStartedRef.current && !doneJobsRef.current.has(vidoutJob.key)) {
+      directVidoutStartedRef.current = true;
+      setJobState(vidoutJob, { state: 'loading', note: 'direct' });
+      (async () => {
+        try {
+          await warmLocalProxyBaseUrl().catch(() => {});
+          const items = await extractVidoutDirect(requestRef.current);
+          if (sessionRef.current !== expectedSession) return;
+          if (items.length) {
+            const enriched = await Promise.all(items.map(async (it) => {
+              const meta = await fetchManifestMeta(it.proxiedUrl);
+              const langs = (meta.languages || []).map((l) => ({
+                ...normalizeLanguage(l.code, l.name),
+                quality: meta.qualities?.[0] || 'HLS',
+                url: it.manifestUrl,
+                proxiedUrl: it.proxiedUrl,
+                protocol: 'hls'
+              }));
+              return { ...it, ...meta, languages: langs, probedAt: Date.now() };
+            }));
+            if (sessionRef.current !== expectedSession) return;
+            mergeEntries(enriched, expectedSession);
+            doneJobsRef.current.add(vidoutJob.key);
+            directVidoutDoneRef.current = true;
+            setJobState(vidoutJob, { state: 'done', count: enriched.length, note: 'direct_ok', error: '', attempts: 1 });
+            updateProbeSummary();
+            return;
+          }
+        } catch { /* fall through to WebView slot */ }
+        if (sessionRef.current !== expectedSession) return;
+        directVidoutDoneRef.current = true;
+        setJobState(vidoutJob, { state: 'idle', note: 'fallback_wv' });
+        pumpRef.current();
+      })();
+    }
+
+    if (added) updateProbeSummary();
+    pumpQueue();
+  }, [enabled, sources, activeUrl, isAnime, mergeEntries, pumpQueue, setJobState, updateProbeSummary]);
+
+  const retrySource = useCallback((target) => {
+    const targetUrl = typeof target === 'object' ? String(target?.url || '') : '';
+    const pid = typeof target === 'string'
+      ? target
+      : (target ? resolveProviderConfig(target).id : resolveProviderConfig(activeUrlRef.current).id);
+    const matching = Array.from(jobsMapRef.current.values()).filter((j) =>
+      targetUrl ? j.url === targetUrl : j.providerId === pid
+    );
+    for (const job of matching) {
+      failCountsRef.current.delete(job.key);
+      retryAfterRef.current.delete(job.key);
+      doneJobsRef.current.delete(job.key);
+      const t = retryTimersRef.current.get(job.key);
+      if (t) {
+        window.clearTimeout(t);
+        retryTimersRef.current.delete(job.key);
+      }
+      job.order = -1; // jump to front of next available slot
+      setJobState(job, { state: 'idle', error: '', note: '', attempts: 0 });
+    }
+    pumpRef.current();
+  }, [setJobState]);
 
   const probedLanguages = useMemo(() => {
     const map = new Map();

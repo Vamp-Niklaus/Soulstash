@@ -123,20 +123,23 @@ public class DevSnifferPlugin extends Plugin {
         int season = call.getInt("season", 0);
         int episode = call.getInt("episode", 0);
         int timeoutMs = call.getInt("timeoutMs", 12000);
+        int slot = call.getInt("slot", 0);
         MainActivity activity = (MainActivity) getActivity();
         if (activity == null || url == null || url.isEmpty()) {
             call.reject("Missing provider URL");
             return;
         }
-        activity.getHeadlessExtractor().extract(provider, url, mediaType, tmdbId, season, episode, timeoutMs, call::resolve);
+        activity.getExtractorForSlot(slot).extract(provider, url, mediaType, tmdbId, season, episode, timeoutMs, call::resolve);
     }
 
     @PluginMethod
     public void cancelExtract(PluginCall call) {
         String reason = call.getString("reason", "plugin_cancel");
+        int slot = call.getInt("slot", -1);
         MainActivity activity = (MainActivity) getActivity();
         if (activity != null) {
-            activity.getHeadlessExtractor().cancel(reason);
+            if (slot < 0) activity.cancelAllExtractors(reason);
+            else activity.getExtractorForSlot(slot).cancel(reason);
         }
         call.resolve(new JSObject().put("ok", true));
     }

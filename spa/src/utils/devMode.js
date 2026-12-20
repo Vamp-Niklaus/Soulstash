@@ -167,14 +167,14 @@ export async function openExternalVideoPlayer({ url, title = 'Soulstash Stream',
   return DevSniffer.openExternalPlayer({ url, title, mimeType, preferPackage });
 }
 
-export async function extractProviderStreams({ provider, url, mediaType = 'movie', tmdbId = '', season = 0, episode = 0, timeoutMs = 12000 }) {
+export async function extractProviderStreams({ provider, url, mediaType = 'movie', tmdbId = '', season = 0, episode = 0, timeoutMs = 12000, slot = 0 }) {
   if (!isNativeApk()) return { ok: false, streams: [], subtitles: [] };
-  return DevSniffer.extractStreams({ provider, url, mediaType, tmdbId: String(tmdbId || ''), season: Number(season || 0), episode: Number(episode || 0), timeoutMs });
+  return DevSniffer.extractStreams({ provider, url, mediaType, tmdbId: String(tmdbId || ''), season: Number(season || 0), episode: Number(episode || 0), timeoutMs, slot: Number(slot || 0) });
 }
 
-export async function cancelProviderExtraction(reason = 'unknown') {
+export async function cancelProviderExtraction(reason = 'unknown', slot = -1) {
   if (!isNativeApk()) return;
-  try { await DevSniffer.cancelExtract?.({ reason: String(reason || 'unknown') }); } catch { /* ignore */ }
+  try { await DevSniffer.cancelExtract?.({ reason: String(reason || 'unknown'), slot: Number(slot) }); } catch { /* ignore */ }
 }
 
 export async function setExtractorPreviewVisible(visible) {

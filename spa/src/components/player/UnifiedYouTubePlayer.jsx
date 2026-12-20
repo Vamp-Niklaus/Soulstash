@@ -54,7 +54,7 @@ export function extractYouTubeVideoId(url) {
 }
 
 export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlayer(
-  { url, autoPlay = true, onPlaying, onPause, onTimeUpdate, onEnded, onWaiting, onError },
+  { url, autoPlay = true, style, onPlaying, onPause, onTimeUpdate, onEnded, onWaiting, onError },
   ref
 ) {
   const hostRef = useRef(null);
@@ -176,6 +176,7 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
           rel: 0,
           playsinline: 1,
           iv_load_policy: 3,
+          cc_load_policy: 0,
           origin: typeof window !== 'undefined' ? window.location.origin : ''
         },
         events: {
@@ -183,6 +184,19 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
             if (cancelled) return;
             stateRef.current.ready = true;
             stateRef.current.readyState = 4;
+            try {
+              const iframeEl = ev.target.getIframe?.();
+              if (iframeEl) {
+                iframeEl.style.pointerEvents = 'none';
+                iframeEl.setAttribute('tabindex', '-1');
+                iframeEl.setAttribute('aria-hidden', 'true');
+              }
+            } catch {}
+            try {
+              ev.target.unloadModule?.('captions');
+              ev.target.unloadModule?.('cc');
+              ev.target.setOption?.('captions', 'track', {});
+            } catch {}
             try {
               const dur = Number(ev.target.getDuration?.() || 0);
               if (dur > 0) stateRef.current.duration = dur;
@@ -200,6 +214,11 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
             if (s === YTState.PLAYING) {
               stateRef.current.paused = false;
               stateRef.current.readyState = 4;
+              try {
+                ev.target.unloadModule?.('captions');
+                ev.target.unloadModule?.('cc');
+                ev.target.setOption?.('captions', 'track', {});
+              } catch {}
               try { stateRef.current.duration = Number(ev.target.getDuration?.() || stateRef.current.duration); } catch {}
               emit('playing');
               emit('play');
@@ -263,7 +282,11 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
   return (
     <div className="relative h-full w-full bg-black overflow-hidden">
       {/* pointer-events-none prevents YouTube's tap overlay from stealing focus from Soulstash controls */}
-      <div ref={hostRef} className="h-full w-full pointer-events-none" />
+      <div
+        ref={hostRef}
+        className="h-full w-full pointer-events-none origin-center transition-transform duration-150"
+        style={style}
+      />
       {ytError ? (
         <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/90 px-6 text-center">
           <p className="text-sm text-amber-200">{ytError}</p>

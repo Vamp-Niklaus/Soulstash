@@ -83,6 +83,9 @@ public class MainActivity extends BridgeActivity {
     private final Object dumpFileLock = new Object();
     private LocalStreamProxy localStreamProxy;
     private HeadlessExtractor headlessExtractor;
+    // Extra lazy-initialized worker slots for true parallel multi-source extraction (slots 1..2).
+    // Slot 0 (headlessExtractor) remains dedicated to Strategy A / VidBolt on the bridge WebView.
+    private final HeadlessExtractor[] workerExtractors = new HeadlessExtractor[2];
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -436,6 +439,27 @@ public class MainActivity extends BridgeActivity {
         return headlessExtractor;
     }
 
+    public synchronized HeadlessExtractor getExtractorForSlot(int slot) {
+        if (slot <= 0) return getHeadlessExtractor();
+        int idx = Math.min(slot - 1, workerExtractors.length - 1);
+        if (workerExtractors[idx] == null) {
+            workerExtractors[idx] = new HeadlessExtractor(this);
+            workerExtractors[idx].setLiveListener(this::emitExtractorLiveEvent);
+        }
+        return workerExtractors[idx];
+    }
+
+    public void cancelAllExtractors(String reason) {
+        if (headlessExtractor != null) {
+            headlessExtractor.cancel(reason);
+        }
+        for (HeadlessExtractor worker : workerExtractors) {
+            if (worker != null) {
+                worker.cancel(reason);
+            }
+        }
+    }
+
     public void setExtractorPreviewVisible(boolean visible) {
         getHeadlessExtractor().setPreviewVisible(this, visible);
     }
@@ -487,6 +511,12 @@ public class MainActivity extends BridgeActivity {
     public void onDestroy() {
         if (headlessExtractor != null) {
             headlessExtractor.destroy();
+        }
+        for (int i = 0; i < workerExtractors.length; i++) {
+            if (workerExtractors[i] != null) {
+                workerExtractors[i].destroy();
+                workerExtractors[i] = null;
+            }
         }
         if (localStreamProxy != null) {
             localStreamProxy.stop();

@@ -3,6 +3,7 @@ import { handleDirectOverlayKey, seekVideo, changeVideoVolume } from './directOv
 import { getMediaDuration, seekTo } from './hlsSession.js';
 import { applyPlayerPrefs, saveRatePref, saveVolumePref } from './playerPrefs.js';
 import { normalizeLanguage } from './precisionMatrix.js';
+import { resolveProviderConfig } from './providerMatrix.js';
 import { Capacitor } from '@capacitor/core';
 
 const isNative = Capacitor.isNativePlatform();
@@ -106,14 +107,17 @@ function bufferedEndAt(el) {
   return 0;
 }
 
-const FAV_SOURCES_KEY = 'ss_fav_sources_v1';
-function readFavSources() {
+const FAV_SOURCE_KEY = 'ss_fav_source_v1';
+const LEGACY_FAV_SOURCES_KEY = 'ss_fav_sources_v1';
+function readFavSource() {
   try {
-    const raw = localStorage.getItem(FAV_SOURCES_KEY);
+    const single = localStorage.getItem(FAV_SOURCE_KEY);
+    if (single !== null) return single || '';
+    const raw = localStorage.getItem(LEGACY_FAV_SOURCES_KEY);
     const arr = raw ? JSON.parse(raw) : [];
-    return new Set(Array.isArray(arr) ? arr : []);
+    return Array.isArray(arr) && arr.length ? String(arr[0] || '') : '';
   } catch {
-    return new Set();
+    return '';
   }
 }
 
@@ -162,14 +166,17 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     return () => window.clearTimeout(t);
   }, [screenLocked, unlockWakeTick]);
   const [seenServerCount, setSeenServerCount] = useState(servers.length);
-  const [favSources, setFavSources] = useState(readFavSources);
+  const [favSource, setFavSource] = useState(readFavSource);
   const hasNewServer = servers.length > seenServerCount;
+  // Single favorite source: starring a new source automatically unstars the previous one.
   const toggleFavSource = (key) => {
-    setFavSources((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      try { localStorage.setItem(FAV_SOURCES_KEY, JSON.stringify(Array.from(next))); } catch {}
+    setFavSource((prev) => {
+      const next = prev === key ? '' : key;
+      try {
+        localStorage.setItem(FAV_SOURCE_KEY, next);
+        localStorage.setItem(LEGACY_FAV_SOURCES_KEY, JSON.stringify(next ? [next] : []));
+      } catch {}
+      try { window.dispatchEvent(new Event('ss-fav-source-changed')); } catch {}
       return next;
     });
   };
@@ -839,26 +846,31 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           const list = Array.isArray(sourceGroups[key]) ? sourceGroups[key] : [];
           if (!list.length) continue;
           const sorted = [...list].sort((a, b) => {
-            const af = favSources.has(a.id || a.label) ? 1 : 0;
-            const bf = favSources.has(b.id || b.label) ? 1 : 0;
+            const af = favSource && favSource === (a.id || a.label) ? 1 : 0;
+            const bf = favSource && favSource === (b.id || b.label) ? 1 : 0;
             return bf - af;
           });
           out.push({ type: 'header', id: `src-hdr-${key}`, label: titleText });
           for (const src of sorted) {
             const favKey = src.id || src.label;
-            const pid = (src.providerId || src.id || '').toLowerCase().replace(/-.*$/, '');
-            const st = sourceStates && (sourceStates[pid] || sourceStates[(src.providerId || '').toLowerCase()]);
+            const resolvedPid = resolveProviderConfig(src)?.id || '';
+            const st = sourceStates && (
+              sourceStates[src.url]
+              || (resolvedPid && sourceStates[resolvedPid])
+              || sourceStates[(src.providerId || '').toLowerCase()]
+            );
             const statusText = st?.state === 'loading' ? '…'
-              : st?.state === 'done' ? (st.count > 0 ? `${st.count}` : 'ok')
-                : st?.state === 'failed' ? '!'
-                  : undefined;
+              : st?.state === 'retrying' ? `↻${st.attempts || 1}`
+                : st?.state === 'done' ? (st.count > 0 ? `${st.count}` : 'ok')
+                  : st?.state === 'failed' ? '!'
+                    : undefined;
             out.push({
               id: `src-${key}-${src.url}`,
               label: src.label || 'Source',
               value: statusText,
               statusState: st?.state || 'idle',
               active: src.url === activeSourceUrl,
-              fav: favSources.has(favKey),
+              fav: Boolean(favSource && favSource === favKey),
               onToggleFav: () => toggleFavSource(favKey),
               onRetry: (st?.state === 'failed' && onRetrySource) ? () => onRetrySource(src) : null,
               onSelect: () => { if (src.url !== activeSourceUrl) onSelectSource?.(src, key); }
@@ -1177,7 +1189,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
                   ) : item.value !== undefined ? (
                     <span className={`shrink-0 text-[10px] font-semibold ${
                       item.statusState === 'failed' ? 'text-rose-400'
-                        : item.statusState === 'loading' ? 'text-amber-300'
+                        : (item.statusState === 'loading' || item.statusState === 'retrying') ? 'text-amber-300'
                           : item.statusState === 'done' ? 'text-emerald-400'
                             : 'text-[#3b82f6]'
                     }`}>{item.value}</span>

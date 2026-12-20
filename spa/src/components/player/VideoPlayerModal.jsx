@@ -117,6 +117,38 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const [preferredAudioLang, setPreferredAudioLang] = useState('hi');
   const preferredQualityRef = useRef(0);
   const [prodWaitTimedOut, setProdWaitTimedOut] = useState(false);
+  const startupTriedUrlsRef = useRef(new Set());
+  const [startupStatusMsg, setStartupStatusMsg] = useState('');
+  const [favSourceKey, setFavSourceKey] = useState(() => {
+    try {
+      const single = localStorage.getItem('ss_fav_source_v1');
+      if (single !== null) return single || '';
+      const raw = localStorage.getItem('ss_fav_sources_v1');
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) && arr.length ? String(arr[0] || '') : '';
+    } catch { return ''; }
+  });
+  useEffect(() => {
+    const syncFav = () => {
+      try {
+        const single = localStorage.getItem('ss_fav_source_v1');
+        if (single !== null) { setFavSourceKey(single || ''); return; }
+        const raw = localStorage.getItem('ss_fav_sources_v1');
+        const arr = raw ? JSON.parse(raw) : [];
+        setFavSourceKey(Array.isArray(arr) && arr.length ? String(arr[0] || '') : '');
+      } catch { setFavSourceKey(''); }
+    };
+    window.addEventListener('ss-fav-source-changed', syncFav);
+    window.addEventListener('storage', syncFav);
+    return () => {
+      window.removeEventListener('ss-fav-source-changed', syncFav);
+      window.removeEventListener('storage', syncFav);
+    };
+  }, []);
+  useEffect(() => {
+    startupTriedUrlsRef.current = new Set();
+    setStartupStatusMsg('');
+  }, [request?.tmdbId, request?.kartoonsSlug, request?.seasonNumber, request?.episodeNumber]);
   const [activeServerId, setActiveServerId] = useState(null);
   const [matrixOpen, setMatrixOpen] = useState(false);
   const [devDumpStatus, setDevDumpStatus] = useState(null);
@@ -1579,10 +1611,21 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       return undefined;
     }
 
+    const favSource = favSourceKey
+      ? playable.find((s) => (s.id || s.label) === favSourceKey && !failedUrls.has(s.url) && !/youtube|youtu\.be/i.test(String(s.url || '')))
+      : null;
+    if (favSource) {
+      setActiveUrl(favSource.url);
+      setVerifiedUrls((prev) => new Set(prev).add(favSource.url));
+      setStartupStatusMsg(`Trying ${favSource.label || 'favorite'}…`);
+      return undefined;
+    }
+
     const vidboltSource = playable.find(isVidboltSource);
     if (vidboltSource && !failedUrls.has(vidboltSource.url)) {
       setActiveUrl(vidboltSource.url);
       setVerifiedUrls((prev) => new Set(prev).add(vidboltSource.url));
+      setStartupStatusMsg(`Trying ${vidboltSource.label || 'VidBolt'}…`);
       return undefined;
     }
 
@@ -1644,6 +1687,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
 
   const defaultSource =
     (request?.isTrailer ? displayedSources.find((s) => s.id === 'youtube') : null) ||
+    (favSourceKey ? displayedSources.find((s) => s.url && !s.failed && (s.id || s.label) === favSourceKey && !/youtube|youtu\.be/i.test(s.url)) : null) ||
     preferredDefault ||
     displayedSources.find((s) => s.url && !s.failed && isKartoonSource(s)) ||
     displayedSources.find((s) => s.url && !s.failed && isVidboltSource(s)) ||
@@ -1858,14 +1902,39 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     setProdWaitTimedOut(false);
   }, [activeUrl]);
 
-  // Safety timer so Production Mode reveals Native iframe if no direct HLS/MP4 is captured within 9s
+  // Auto-advance across ALL non-YouTube sources during startup buffering so we never get stuck
+  // waiting on one slow/dead source (e.g. "VidNest Anime (Hindi) didn't return a playable stream yet.").
+  // Shows live progress ("VidBolt failed — trying Gogo Server (Dub)…") and plays the instant ANY source works.
   useEffect(() => {
     if (!prodMode || !activeUrl || unifiedOverrideUrl || isDirectMediaUrl(activeUrl)) {
+      if (unifiedOverrideUrl || isDirectMediaUrl(activeUrl)) setStartupStatusMsg('');
       return undefined;
     }
-    const timer = window.setTimeout(() => setProdWaitTimedOut(true), 9000);
+    if (/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl)) return undefined;
+    startupTriedUrlsRef.current.add(activeUrl);
+    const curLabel = activeSource?.label || 'Source';
+    if (!startupStatusMsg) setStartupStatusMsg(`Trying ${curLabel}…`);
+
+    const timer = window.setTimeout(() => {
+      const candidates = displayedSources.filter(
+        (s) => s?.url && !failedUrls.has(s.url) && !/youtube|youtu\.be/i.test(s.url)
+      );
+      const next = candidates.find((s) => !startupTriedUrlsRef.current.has(s.url));
+      if (next && !hasManualSourceSelection) {
+        startupTriedUrlsRef.current.add(next.url);
+        const msg = `${curLabel} failed — trying ${next.label || 'next source'}…`;
+        setStartupStatusMsg(msg);
+        setSwitchStatus(msg);
+        setProdWaitTimedOut(false);
+        setActiveUrl(next.url);
+        setVerifiedUrls((prev) => new Set(prev).add(next.url));
+      } else {
+        setStartupStatusMsg(`${curLabel} failed — still checking all sources…`);
+        setProdWaitTimedOut(true);
+      }
+    }, 6500);
     return () => window.clearTimeout(timer);
-  }, [prodMode, activeUrl, unifiedOverrideUrl]);
+  }, [prodMode, activeUrl, unifiedOverrideUrl, displayedSources, failedUrls, activeSource?.label, hasManualSourceSelection]);
 
   const effectiveUrl = unifiedOverrideUrl || activeUrl;
   const isYouTubeActive = !unifiedOverrideUrl && Boolean(extractYouTubeVideoId(activeUrl));
@@ -1901,14 +1970,24 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     if (isBetaApk) warmLocalProxyBaseUrl().catch(() => {});
   }, [isBetaApk]);
 
+  const isAnimeTitle = useMemo(() => (
+    animeSources.length > 0
+    || Boolean(request?.isAnime)
+    || (Array.isArray(request?.genres) && request.genres.some((g) => /animation|anime/i.test(String(g?.name || g))))
+    || displayedSources.some((s) => /gogo|vidbolt-ani|vidhawk|tryembed|multinime|vidstreaming/i.test(String(s?.id || s?.key || s?.url || '')))
+  ), [animeSources.length, request, displayedSources]);
+
   const { probedEntries, probedLanguages, probedSubtitles, probeStatus, sourceStates, retrySource } = useBackgroundProber({
     request,
     sources: displayedSources,
     activeUrl,
-    enabled: isBetaApk && Boolean(activeUrl) && !isDirectMediaUrl(activeUrl),
+    isAnime: isAnimeTitle,
+    enabled: isBetaApk && displayedSources.length > 0,
     onProbeEvent: (ev) => {
       pushDevUiEvent(ev.type, ev);
-      if ((ev.type === 'extract_done' && Number(ev.count || 0) === 0) || ev.type === 'extract_err') {
+      // Only toast when the currently active source permanently fails all retries
+      // (background parallel workers retry silently so they don't spam the user).
+      if (ev.type === 'extract_err' && ev.finalFailure && ev.url && ev.url === activeUrl) {
         const failedLabel = activeSource?.label || ev.provider || 'Source';
         setSwitchStatus('');
         showSwitchToast(`${failedLabel} not working — try another source or server`, 3500);
@@ -2170,6 +2249,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     if (targetUrl) {
       autoUnifiedDoneForUrlRef.current = activeUrl;
       if (targetServerId) setActiveServerId(targetServerId);
+      setStartupStatusMsg('');
+      setSwitchStatus('');
       setUnifiedOverrideUrl(targetUrl);
       pushDevUiEvent('prod_auto_unified', {
         provider: providerAdapter.providerId,
@@ -2862,13 +2943,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           <div ref={directWrapRef} className="relative flex h-full w-full items-center justify-center bg-black">
             <div
               className="relative w-full overflow-hidden"
-              style={isAndroidViewport ? { aspectRatio: '16 / 9', maxHeight: '100%' } : { height: '100%' }}
+              style={(isAndroidViewport && !isYouTubeActive) ? { aspectRatio: '16 / 9', maxHeight: '100%' } : { height: '100%' }}
             >
               {isYouTubeActive ? (
                 <UnifiedYouTubePlayer
                   ref={directVideoRef}
                   url={activeUrl}
                   autoPlay
+                  style={stageStyle('iframe')}
                   onPlaying={() => { setIsStreamLoading(false); setSwitchStatus(''); setIsDirectVideoPlaying(true); }}
                   onPause={() => setIsDirectVideoPlaying(false)}
                   onWaiting={() => setIsStreamLoading(true)}
@@ -3169,12 +3251,15 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               title="Soulstash Player"
             />
             {!canUseVideoJs && prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl) && (
-              <div className={`absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black px-6 text-center ${prodWaitTimedOut ? 'pointer-events-auto' : 'pointer-events-none'}`}>
+              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black px-6 text-center pointer-events-none">
                 {!prodWaitTimedOut ? (
                   <>
                     <img src="/kartoons-icons/running.gif" alt="Loading..." className="h-14 w-14 object-contain" />
-                    <div className="text-xs font-medium tracking-widest text-white/60 uppercase">
-                      Finding best stream…
+                    <div className="text-xs font-medium tracking-widest text-white/60 uppercase max-w-md">
+                      {startupStatusMsg
+                        || (probeStatus?.active && probeStatus.currentLabel
+                          ? `Checking ${probeStatus.currentLabel} (${probeStatus.done}/${probeStatus.total})…`
+                          : 'Finding best stream…')}
                     </div>
                   </>
                 ) : (
@@ -3183,37 +3268,80 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                     <div className="max-w-sm text-sm font-medium text-white/85">
                       {activeSource?.label || 'This source'} didn’t return a playable stream yet.
                     </div>
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const curIdx = displayedSources.findIndex((s) => s.url === activeUrl);
-                          const next = displayedSources.slice(curIdx + 1).find((s) => s.url && !failedUrls.has(s.url) && !/youtube|youtu\.be/i.test(s.url))
-                            || displayedSources.find((s) => s.url && s.url !== activeUrl && !failedUrls.has(s.url) && !/youtube|youtu\.be/i.test(s.url));
-                          if (next) {
-                            setProdWaitTimedOut(false);
-                            setSwitchStatus(`Switching to ${next.label || 'next source'}...`);
-                            handleSelectSource(next);
-                          } else {
-                            setMenuOpen(true);
-                          }
-                        }}
-                        className="rounded-full bg-white px-4 py-2 text-xs font-semibold text-black hover:bg-white/90"
-                      >
-                        Try Next Source
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProdWaitTimedOut(false);
-                          retrySource(activeSource || activeUrl);
-                        }}
-                        className="rounded-full border border-white/25 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20"
-                      >
-                        Retry
-                      </button>
-                    </div>
                   </>
+                )}
+              </div>
+            )}
+            {!canUseVideoJs && prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl) && (
+              <div className="absolute inset-0 z-20">
+                <DirectVideoControls
+                  videoRef={directVideoRef}
+                  hlsRef={hlsInstanceRef}
+                  isTv={isTv}
+                  title={request?.seriesTitle || request?.title || ''}
+                  onToggleFullscreen={inlineOpen ? enterPlayerFullscreen : (inlineCapableRef.current ? exitPlayerFullscreen : toggleUnifiedFs)}
+                  fullscreenActive={inlineCapableRef.current ? !inlineOpen : isUnifiedFs}
+                  onNextEpisode={canShowNextEpisode ? handleNextEpisodeClick : undefined}
+                  gestureBind={null}
+                  controlChrome={false}
+                  chromeOpen={false}
+                  onShownChange={setDirectControlsShown}
+                  lockObjectFit={gestures.fitMode !== 'normal'}
+                  servers={mergedUnifiedServers}
+                  activeServerId={activeServerId || providerAdapter.activeServer?.id || null}
+                  onSelectServer={handleSelectMatrixServer}
+                  sourceGroups={unifiedSourceGroups}
+                  sourceStates={sourceStates}
+                  onRetrySource={(src) => retrySource(src)}
+                  activeSourceUrl={activeUrl}
+                  onSelectSource={(src, grp) => {
+                    if (!src?.url) return;
+                    if (src.url === activeUrl) {
+                      showSwitchToast('Same stream — change in Servers tab');
+                      return;
+                    }
+                    if (grp) setSelectedGroup(grp);
+                    setSwitchStatus(`Switching to ${src.label || 'source'}...`);
+                    setUnifiedError('');
+                    handleSelectSource(src);
+                  }}
+                  extraLanguages={extraUnifiedLanguages}
+                  extraQualities={extraUnifiedQualities}
+                  onOpenExternal={isBetaApk ? handleOpenExternalPlayer : null}
+                  statusText={switchStatus || startupStatusMsg}
+                  statusToast={switchToast}
+                />
+                {prodWaitTimedOut && (
+                  <div className="pointer-events-none absolute inset-x-0 bottom-24 z-30 flex flex-wrap items-center justify-center gap-2 px-6">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const curIdx = displayedSources.findIndex((s) => s.url === activeUrl);
+                        const next = displayedSources.slice(curIdx + 1).find((s) => s.url && !failedUrls.has(s.url) && !/youtube|youtu\.be/i.test(s.url))
+                          || displayedSources.find((s) => s.url && s.url !== activeUrl && !failedUrls.has(s.url) && !/youtube|youtu\.be/i.test(s.url));
+                        if (next) {
+                          setProdWaitTimedOut(false);
+                          setSwitchStatus(`Switching to ${next.label || 'next source'}...`);
+                          handleSelectSource(next);
+                        } else {
+                          setMenuOpen(true);
+                        }
+                      }}
+                      className="pointer-events-auto rounded-full bg-white px-4 py-2 text-xs font-semibold text-black hover:bg-white/90"
+                    >
+                      Try Next Source
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProdWaitTimedOut(false);
+                        retrySource(activeSource || activeUrl);
+                      }}
+                      className="pointer-events-auto rounded-full border border-white/25 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20"
+                    >
+                      Retry
+                    </button>
+                  </div>
                 )}
               </div>
             )}
