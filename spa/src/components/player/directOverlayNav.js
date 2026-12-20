@@ -55,6 +55,14 @@ export function handleDirectOverlayKey(key, active, overlay, video, focusEl) {
     const items = itemsIn(menu);
     const idx = items.indexOf(active);
     if (idx < 0 || !items.length) return true;
+    // Up on the first option moves focus back to the trigger button that owns this dropdown
+    if (key === 'ArrowUp' && idx === 0) {
+      const trigger = overlay.querySelector('[data-direct-row="0"] button[aria-expanded="true"]');
+      if (trigger) {
+        focusEl(trigger);
+        return true;
+      }
+    }
     const step = key === 'ArrowDown' ? 1 : -1;
     focusEl(items[(idx + step + items.length) % items.length]);
     return true;

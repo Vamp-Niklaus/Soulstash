@@ -261,7 +261,8 @@ export function resolvePreferredSource(request, playableSources = []) {
   const seen = new Set();
   const addCandidate = (key, origin) => {
     const clean = String(key || '').trim().toLowerCase();
-    if (!clean || seen.has(clean)) return;
+    // Never auto-select YouTube as default from remembered preferences
+    if (!clean || clean === 'youtube' || clean.includes('youtu') || seen.has(clean)) return;
     seen.add(clean);
     rawCandidates.push({ key: clean, origin });
   };
