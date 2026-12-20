@@ -606,9 +606,10 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           e.stopPropagation();
           tapSeek(e.key === 'ArrowRight' ? 'forward' : 'back');
           wake();
-        } else if (e.key === 'Enter' || e.key === 'MediaPlayPause') {
+        } else if (e.key === 'Enter' || e.key === 'MediaPlayPause' || e.key === ' ') {
           e.preventDefault();
           e.stopPropagation();
+          e.stopImmediatePropagation?.();
           togglePlayEl(vEl);
           wake();
           window.requestAnimationFrame(() => {
@@ -657,6 +658,14 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     setAutoNext(next);
     try { localStorage.setItem(AUTONEXT_KEY, next ? '1' : '0'); } catch (_) {}
   };
+
+  useEffect(() => {
+    const ov = overlayRef.current;
+    if (!ov) return undefined;
+    const onCloseMenu = () => setMenu(null);
+    ov.addEventListener('ss-close-menu', onCloseMenu);
+    return () => ov.removeEventListener('ss-close-menu', onCloseMenu);
+  }, []);
 
   const menus = {
     subtitles: {
@@ -808,12 +817,6 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     settings: {
       title: 'Settings',
       items: [
-        {
-          label: 'Subtitles',
-          value: activeSubtitle ? (activeSubtitle.label || activeSubtitle.language || 'On') : 'Off',
-          keepOpen: true,
-          onSelect: () => setMenu('subtitles')
-        },
         ...(audioTracks.length > 0 ? [{
           label: 'Audio',
           value: audioTracks[hls?.audioTrack || 0]?.name || 'Default',
@@ -1066,6 +1069,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
             ) : (
               <div
                 key={`${menu}:${item.id || item.label}:${idx}`}
+                data-menu-row="true"
                 className="flex items-center gap-1"
               >
                 <button
@@ -1082,7 +1086,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
                   } : undefined}
                   onClick={() => {
                     item.onSelect();
-                    if (!item.keepOpen) setMenu(null);
+                    // Keep dropdown open and keep focus right on the chosen item!
                   }}
                   onKeyDown={(e) => {
                     if (item.onStep && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {

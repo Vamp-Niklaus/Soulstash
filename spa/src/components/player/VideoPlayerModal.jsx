@@ -2970,7 +2970,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                     showSwitchToast('Same stream — change in Servers tab');
                     return;
                   }
-                  if (isBetaApk) cancelProviderExtraction('user_switch_source').catch(() => {});
                   if (grp) setSelectedGroup(grp);
                   setSwitchStatus(`Switching to ${src.label || 'source'}...`);
                   setUnifiedError('');
@@ -3096,11 +3095,52 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               title="Soulstash Player"
             />
             {!canUseVideoJs && prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl) && (
-              <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black">
-                <img src="/kartoons-icons/running.gif" alt="Loading..." className="h-14 w-14 object-contain" />
-                <div className="text-xs font-medium tracking-widest text-white/60 uppercase">
-                  {prodWaitTimedOut ? 'Switching to best available stream…' : 'Finding best stream…'}
-                </div>
+              <div className={`absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black px-6 text-center ${prodWaitTimedOut ? 'pointer-events-auto' : 'pointer-events-none'}`}>
+                {!prodWaitTimedOut ? (
+                  <>
+                    <img src="/kartoons-icons/running.gif" alt="Loading..." className="h-14 w-14 object-contain" />
+                    <div className="text-xs font-medium tracking-widest text-white/60 uppercase">
+                      Finding best stream…
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <i className="fas fa-circle-exclamation text-2xl text-amber-400/90" />
+                    <div className="max-w-sm text-sm font-medium text-white/85">
+                      {activeSource?.label || 'This source'} didn’t return a playable stream yet.
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const curIdx = displayedSources.findIndex((s) => s.url === activeUrl);
+                          const next = displayedSources.slice(curIdx + 1).find((s) => s.url && !failedUrls.has(s.url) && !/youtube|youtu\.be/i.test(s.url))
+                            || displayedSources.find((s) => s.url && s.url !== activeUrl && !failedUrls.has(s.url) && !/youtube|youtu\.be/i.test(s.url));
+                          if (next) {
+                            setProdWaitTimedOut(false);
+                            setSwitchStatus(`Switching to ${next.label || 'next source'}...`);
+                            handleSelectSource(next);
+                          } else {
+                            setMenuOpen(true);
+                          }
+                        }}
+                        className="rounded-full bg-white px-4 py-2 text-xs font-semibold text-black hover:bg-white/90"
+                      >
+                        Try Next Source
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProdWaitTimedOut(false);
+                          retrySource(activeSource || activeUrl);
+                        }}
+                        className="rounded-full border border-white/25 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             )}
             </div>
