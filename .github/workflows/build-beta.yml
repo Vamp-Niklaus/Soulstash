@@ -70,6 +70,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -116,7 +117,7 @@ jobs:
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/soulstash-release.keystore"
 
       - name: Build signed release APK
-        timeout-minutes: 12
+        timeout-minutes: 18
         working-directory: android
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/soulstash-release.keystore
@@ -129,18 +130,21 @@ jobs:
           attempt=1
           while [ "$attempt" -le 4 ]; do
             set +e
-            ./gradlew --no-daemon --console=plain assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+            timeout 300 ./gradlew --no-daemon --console=plain assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"
             code=$?
             set -e
             if [ "$code" -eq 0 ]; then
               exit 0
             fi
-            if ! grep -Eq "status code 429|Connection refused|Connection reset|Read timed out|UnknownHostException" "$RUNNER_TEMP/gradle.log" || [ "$attempt" -ge 4 ]; then
+            if [ "$code" -ne 124 ] && ! grep -Eq "status code 429|Connection refused|Connection reset|Read timed out|UnknownHostException" "$RUNNER_TEMP/gradle.log"; then
               exit "$code"
             fi
-            echo "Transient Gradle/network error detected. Retry ${attempt} of 3."
+            if [ "$attempt" -ge 4 ]; then
+              exit "$code"
+            fi
+            echo "Transient Gradle hang/network error (exit $code). Retry ${attempt} of 3."
             attempt=$((attempt + 1))
-            sleep $((attempt * 20))
+            sleep $((attempt * 15))
           done
 
       - name: Rename and Stage Beta APK
