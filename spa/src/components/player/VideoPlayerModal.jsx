@@ -2218,6 +2218,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         const pick = langMatches[0];
         const nextName = pick.bestEntry?.serverLabel || 'backup';
         setSwitchStatus(`${curSrv?.label || 'Stream'} failed — falling back to ${nextName}...`);
+        showSwitchToast(`${curSrv?.label || 'Stream'} not working — falling back to ${nextName}`, 3200);
         setActiveServerId(`probe-${pick.bestEntry?.providerId}-${pick.bestEntry?.serverId}`);
         setUnifiedError('');
         setUnifiedOverrideUrl(pick.playUrl);
@@ -2233,6 +2234,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           preserveCurrentTime();
           const nextUrl = nextSrv.proxiedUrl || nextSrv.manifestUrl;
           setSwitchStatus(`${curSrv?.label || 'Stream'} failed — falling back to ${nextSrv.label || 'next'}...`);
+          showSwitchToast(`${curSrv?.label || 'Stream'} not working — falling back to ${nextSrv.label || 'next'}`, 3200);
           setActiveServerId(nextSrv.id);
           setUnifiedError('');
           setUnifiedOverrideUrl(nextUrl);
@@ -2856,7 +2858,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 }}
                 onTimeUpdate={(e) => {
                   const v = e.currentTarget;
-                  if (!v.paused && v.currentTime > 0) setIsStreamLoading(false);
+                  if (!v.paused && v.currentTime > 0) {
+                    setIsStreamLoading(false);
+                    setSwitchStatus('');
+                  }
                   if (v.currentTime > 5) {
                     latestPlaybackTimeRef.current = v.currentTime;
                     saveWatchProgress(request, v.currentTime, v.duration);
@@ -3097,8 +3102,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               className={`h-full w-full border-0 bg-black ${activeSource?.id?.includes('cinesu') ? 'cine-crop-iframe' : ''}`}
               style={{
                 backgroundColor: 'black',
-                opacity: (prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !prodWaitTimedOut) ? 0 : 1,
-                pointerEvents: (prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !prodWaitTimedOut) ? 'none' : 'auto'
+                opacity: (prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl)) ? 0 : 1,
+                pointerEvents: (prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl)) ? 'none' : 'auto'
               }}
               // Omit fullscreen on Android APK so the source's own fullscreen button cannot hijack Top Layer and hide our Menu; allow true fullscreen on web.
               allow={Capacitor.isNativePlatform()
@@ -3108,11 +3113,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               referrerPolicy={activeUrl.includes('youtube.com') || activeUrl.includes('youtube-nocookie.com') || activeUrl.includes('kartoons') ? 'strict-origin-when-cross-origin' : 'no-referrer'}
               title="Soulstash Player"
             />
-            {!canUseVideoJs && prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !prodWaitTimedOut && (
+            {!canUseVideoJs && prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && (
               <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black">
                 <img src="/kartoons-icons/running.gif" alt="Loading..." className="h-14 w-14 object-contain" />
                 <div className="text-xs font-medium tracking-widest text-white/60 uppercase">
-                  Finding best stream…
+                  {prodWaitTimedOut ? 'Switching to best available stream…' : 'Finding best stream…'}
                 </div>
               </div>
             )}
@@ -3237,7 +3242,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           onRetry={(pid) => retrySource(pid || providerAdapter.providerId)}
         />
       )}
-      {!menuOpen && !(prodMode && canUseVideoJs) && (
+      {!menuOpen && !prodMode && (
         <div
           className={`absolute left-3 z-20 flex items-center gap-2 transition-opacity duration-300 ${
             menuBtnVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'

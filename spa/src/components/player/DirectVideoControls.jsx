@@ -119,6 +119,7 @@ function readFavSources() {
 
 export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], onOpenExternal = null, statusText = '', statusToast = '' }) {
   const [screenLocked, setScreenLocked] = useState(false);
+  const [brightnessPct, setBrightnessPct] = useState(100);
   const [unlockShown, setUnlockShown] = useState(true);
   const [unlockWakeTick, setUnlockWakeTick] = useState(0);
   const [slidePct, setSlidePct] = useState(0);
@@ -238,7 +239,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       if (evType === 'waiting' || evType === 'seeking') waiting = true;
       else if (
         evType === 'playing' || evType === 'canplay' || evType === 'canplaythrough' || evType === 'seeked'
-        || (!el.paused && (el.readyState >= 3 || advanced))
+        || (!el.paused && (el.readyState >= 3 || advanced || curTime > 0.25))
       ) {
         waiting = false;
       }
@@ -481,8 +482,17 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   };
 
   const onOverlayKey = (e) => {
-    if (isTv) return;
     wake();
+    // Back / Escape closes open menu first (never closes the whole player while a menu is open)
+    if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack') {
+      if (menu) {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenu(null);
+        return;
+      }
+    }
+    if (isTv) return;
     const handled = handleDirectOverlayKey(
       e.key,
       document.activeElement,
@@ -495,6 +505,51 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       e.stopPropagation();
     }
   };
+
+  // Global TV / keyboard Back + arrow navigation when controls are hidden or locked
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack') {
+        if (screenLocked) {
+          e.preventDefault();
+          e.stopPropagation();
+          setUnlockWakeTick((k) => k + 1);
+          return;
+        }
+        if (menu) {
+          e.preventDefault();
+          e.stopPropagation();
+          setMenu(null);
+          return;
+        }
+        return;
+      }
+      if (screenLocked) {
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          e.stopPropagation();
+          setUnlockWakeTick((k) => k + 1);
+          if (e.key === 'Enter' || e.key === ' ') {
+            setScreenLocked(false);
+          }
+        }
+        return;
+      }
+      // When nothing is open/visible on screen: Up/Down = volume, Left/Right = seek
+      if (!shown && !menu && (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        const vEl = el();
+        if (!vEl) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === 'ArrowUp') setVolume(Math.min(1, (vEl.muted ? 0 : vEl.volume) + 0.05));
+        else if (e.key === 'ArrowDown') setVolume(Math.max(0, (vEl.muted ? 0 : vEl.volume) - 0.05));
+        else if (e.key === 'ArrowLeft') tapSeek('back');
+        else if (e.key === 'ArrowRight') tapSeek('forward');
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [screenLocked, menu, shown]);
 
   const v = el();
   const subtitleTracks = v ? Array.from(v.textTracks || []).filter((t) => t.kind === 'subtitles' || t.kind === 'captions') : [];
@@ -513,6 +568,16 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     e.playbackRate = next;
     saveRatePref(next);
   };
+  const stepSpeed = (dir) => {
+    const idx = Math.max(0, SPEEDS.indexOf(snap.rate));
+    const next = SPEEDS[(idx + dir + SPEEDS.length) % SPEEDS.length];
+    const e = el();
+    if (!e) return;
+    e.defaultPlaybackRate = next;
+    e.playbackRate = next;
+    saveRatePref(next);
+  };
+  const stepBrightness = (dir) => setBrightnessPct((p) => Math.max(30, Math.min(100, p + dir * 10)));
   const cycleAspect = () => setAspectIndex((i) => (i + 1) % ASPECTS.length);
   const toggleLoop = () => { const e = el(); if (e) e.loop = !e.loop; };
   const toggleAutoNext = () => {
@@ -689,10 +754,11 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           keepOpen: true,
           onSelect: () => setMenu('audio')
         }] : []),
-        { label: 'Playback speed', value: `${snap.rate}x`, keepOpen: true, onSelect: cycleSpeed },
-        { label: 'Aspect ratio', value: ASPECTS[aspectIndex].label, keepOpen: true, onSelect: cycleAspect },
-        { label: 'Loop', value: snap.loop ? 'On' : 'Off', keepOpen: true, onSelect: toggleLoop },
-        { label: 'Auto next', value: autoNext ? 'On' : 'Off', keepOpen: true, onSelect: toggleAutoNext },
+        { label: 'Brightness', value: `‹ ${brightnessPct}% ›`, keepOpen: true, onSelect: () => stepBrightness(brightnessPct >= 100 ? -1 : 1), onStep: stepBrightness },
+        { label: 'Playback speed', value: `‹ ${snap.rate}x ›`, keepOpen: true, onSelect: cycleSpeed, onStep: stepSpeed },
+        { label: 'Aspect ratio', value: `‹ ${ASPECTS[aspectIndex].label} ›`, keepOpen: true, onSelect: cycleAspect, onStep: (d) => setAspectIndex((i) => (i + d + ASPECTS.length) % ASPECTS.length) },
+        { label: 'Loop', value: `‹ ${snap.loop ? 'On' : 'Off'} ›`, keepOpen: true, onSelect: toggleLoop, onStep: toggleLoop },
+        { label: 'Auto next', value: `‹ ${autoNext ? 'On' : 'Off'} ›`, keepOpen: true, onSelect: toggleAutoNext, onStep: toggleAutoNext },
         ...(onOpenExternal ? [{
           label: 'Open in VLC / MX / Next',
           value: '4K/AC3',
@@ -943,6 +1009,13 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
                     item.onSelect();
                     if (!item.keepOpen) setMenu(null);
                   }}
+                  onKeyDown={(e) => {
+                    if (item.onStep && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      item.onStep(e.key === 'ArrowRight' ? 1 : -1);
+                    }
+                  }}
                   className="flex flex-1 min-w-0 items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 sm:py-2 text-left transition-all hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]"
                 >
                   <span className={`truncate ${item.active ? 'font-bold text-[#3b82f6]' : 'text-white'}`}>{item.label}</span>
@@ -1065,6 +1138,14 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         </div>
       )}
 
+      {/* Brightness dimmer overlay controlled by Settings -> Brightness */}
+      {brightnessPct < 100 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 bg-black"
+          style={{ opacity: Math.min(0.7, (100 - brightnessPct) / 100) }}
+        />
+      )}
       {/* Buffering overlay with running.gif + live switch status */}
       {(snap.waiting || Boolean(statusText)) && (
         <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5 p-3 text-center">
@@ -1114,14 +1195,14 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
             const pct = (x) => (dur > 0 ? Math.max(0, Math.min(100, (x / dur) * 100)) : 0);
             return (
               <>
-                <div className="pointer-events-none relative h-1 w-full overflow-hidden rounded-[6px] bg-white/30">
+                <div className="pointer-events-none relative h-1 w-full rounded-[6px] bg-white/30">
                   <div className="absolute inset-y-0 left-0 bg-white/50 rounded-[1.5px]" style={{ width: `${pct(snap.buffered)}%` }} />
-                  <div className="absolute inset-y-0 left-0 bg-[#3b82f6] rounded-[1.5px]" style={{ width: `${pct(shown)}%` }} />
+                  <div className="absolute inset-y-0 left-0 bg-[#3b82f6] rounded-[1.5px]" style={{ width: `${pct(shown)}%` }}>
+                    <div
+                      className={`pointer-events-none absolute right-0 top-1/2 h-2.5 w-2.5 sm:h-3 sm:w-3 -translate-y-1/2 translate-x-1/2 rounded-full bg-[#3b82f6] shadow-[0_0_5px_rgba(0,0,0,0.5)] opacity-100 transition-opacity ${snap.seeking ? 'animate-pulse' : ''}`}
+                    />
+                  </div>
                 </div>
-                <div
-                  className={`pointer-events-none absolute h-2.5 w-2.5 sm:h-3 sm:w-3 -translate-x-1/2 rounded-full bg-[#3b82f6] shadow-[0_0_5px_rgba(0,0,0,0.5)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity ${snap.seeking ? 'opacity-100 animate-pulse' : ''}`}
-                  style={{ left: `${pct(shown)}%` }}
-                />
                 <input
                   type="range"
                   aria-label="Seek"
