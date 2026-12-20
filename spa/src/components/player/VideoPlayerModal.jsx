@@ -19,6 +19,7 @@ import {
   searchKartoonsAll
 } from '../../api/kartoons.js';
 import { findKartoonsMatch } from '../../utils/kartoonsSearch.js';
+import { cleanAnimeTitle, resolveAnimeEntry } from '../../utils/animeResolver.js';
 import { useAppLayoutMode } from '../../hooks/useAppLayoutMode.js';
 import { useAuthSession } from '../../hooks/useAuthSession.js';
 import { restoreAppOrientation } from '../../utils/rotation.js';
@@ -1029,76 +1030,20 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
 
     const fetchAnime = async () => {
       try {
-        const cachedIds = getCachedAnimeIds(request);
-        const hadTag = /\([^)]*\)/.test(rawTitle);
-        if (cachedIds?.notFound && !hadTag) {
-          if (!cancelled) {
-            setAnilistId(null);
-            setAnimeSources([]);
-            setAnimeResolveDone(true);
-          }
-          return;
-        }
-        if (cachedIds?.anilistId > 0) {
-          const resolvedAnilistId = cachedIds.anilistId;
-          const malId = cachedIds.malId || resolvedAnilistId;
-          if (!cancelled) {
-            setAnilistId(resolvedAnilistId);
-            setAnimeSources(buildAnimeSourcesList(resolvedAnilistId, malId, ep));
-            setAnimeResolveDone(true);
-          }
-          fetchMultiNime(resolvedAnilistId);
-          return;
-        }
-
-        let match = null;
-
-        // Step 1: title with format filter
-        if (cleanTitle) {
-          const list1 = await searchAniList(cleanTitle, formatIn);
-          if (list1.length) match = pickBest(list1, [cleanTitle, cleanOrig]);
-        }
-
-        // Step 2: original_name with format filter
-        if (!match && cleanOrig && cleanOrig.toLowerCase() !== cleanTitle.toLowerCase()) {
-          const list2 = await searchAniList(cleanOrig, formatIn);
-          if (list2.length) match = pickBest(list2, [cleanOrig, cleanTitle]);
-        }
-
-        // Step 3: title without format filter
-        if (!match && cleanTitle) {
-          const list3 = await searchAniList(cleanTitle, null);
-          if (list3.length) match = pickBest(list3, [cleanTitle, cleanOrig]);
-        }
-
-        // Step 4: original_name without format filter
-        if (!match && cleanOrig && cleanOrig.toLowerCase() !== cleanTitle.toLowerCase()) {
-          const list4 = await searchAniList(cleanOrig, null);
-          if (list4.length) match = pickBest(list4, [cleanOrig, cleanTitle]);
-        }
-
+        const resolved = await resolveAnimeEntry(request);
         if (cancelled) return;
-
-        if (!match || !match.id) {
-          saveCachedAnimeIds(request, null);
+        if (!resolved?.anilistId) {
           setAnilistId(null);
           setAnimeSources([]);
           setAnimeResolveDone(true);
           return;
         }
-
-        const resolvedAnilistId = match.id;
-        const malId = match.idMal || match.id;
-        saveCachedAnimeIds(request, { anilistId: resolvedAnilistId, malId });
+        const { anilistId: resolvedAnilistId, malId, resolvedEpisode } = resolved;
+        saveCachedAnimeIds(request, { anilistId: resolvedAnilistId, malId: malId || null });
         setAnilistId(resolvedAnilistId);
-
-        console.log(`***************${cleanTitle} / tmdb: ${request.tmdbId}, anilist :${resolvedAnilistId}, mal:${malId}**************`);
-
-        const animeList = buildAnimeSourcesList(resolvedAnilistId, malId, ep);
-        setAnimeSources(animeList);
+        console.log(`[Soulstash Player] Anime resolved: ${cleanAnimeTitle(request.seriesTitle || request.title)} | tmdb=${request.tmdbId} S${request.seasonNumber || 1}E${request.episodeNumber || 1} -> anilist=${resolvedAnilistId} mal=${malId} ep=${resolvedEpisode}`);
+        setAnimeSources(buildAnimeSourcesList(resolvedAnilistId, malId, resolvedEpisode));
         setAnimeResolveDone(true);
-
-        // Fetch MultiNime watch page for FlixCloud mirrors via backend proxy (eliminates CORS errors)
         fetchMultiNime(resolvedAnilistId);
       } catch (err) {
         console.warn('[Soulstash Player] AniList lookup failed:', err.message);
@@ -1465,7 +1410,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     const cleanHindiSources = baseHindi.filter(
       (s) => !animeKeys.has(s.id) && !/^(gogo|tryembed|vidhawk|vidnest-ani|vidnest-pahe)/i.test(s.id || s.key || '')
     );
-    return [...animeSources, ...cleanHindiSources];
+    // Keep TMDB-based sources (vidbolt.xyz/tv/{tmdbId}/{s}/{e}, kartoon) ranked #1;
+    // append AniList/MAL anime-only mirrors (Gogo, VidNest, AnimePahe, VidHawk, TryEmbed) after!
+    return [...cleanHindiSources, ...animeSources];
   }, [hindiSources, animeSources, kartoonSources, effectiveAnilistId]);
 
   const sources = useMemo(

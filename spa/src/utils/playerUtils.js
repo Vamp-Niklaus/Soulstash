@@ -240,19 +240,21 @@ export function findPlayableSourceByKey(playableSources = [], targetKey = '') {
 export function buildAnimeSourcesList(anilistId, malId, ep = 1) {
   const aid = Number(anilistId);
   if (!aid) return [];
-  const resolvedMalId = Number(malId || aid);
-  const episodeNum = ep || 1;
+  const resolvedMalId = Number(malId) > 0 ? Number(malId) : null;
+  const episodeNum = Math.max(1, Number(ep) || 1);
   return [
     { id: 'vidbolt-ani-sub', key: 'vidbolt-ani-sub', label: 'VidBolt Anime (Sub)', url: `https://vidbolt.st/anime/${aid}/${episodeNum}`, embeddable: true },
-    { id: 'vidbolt-ani-mal', key: 'vidbolt-ani-mal', label: 'VidBolt Anime MAL (Sub)', url: `https://vidbolt.st/anime/mal/${resolvedMalId}/${episodeNum}`, embeddable: true },
+    ...(resolvedMalId ? [{ id: 'vidbolt-ani-mal', key: 'vidbolt-ani-mal', label: 'VidBolt Anime MAL (Sub)', url: `https://vidbolt.st/anime/mal/${resolvedMalId}/${episodeNum}`, embeddable: true }] : []),
     { id: 'vidnest-ani-sub', key: 'vidnest-ani-sub', label: 'VidNest Anime (Sub)', url: `https://vidnest.fun/anime/${aid}/${episodeNum}/sub`, embeddable: true },
     { id: 'vidnest-ani-dub', key: 'vidnest-ani-dub', label: 'VidNest Anime (Dub)', url: `https://vidnest.fun/anime/${aid}/${episodeNum}/dub`, embeddable: true },
     { id: 'vidnest-ani-hindi', key: 'vidnest-ani-hindi', label: 'VidNest Anime (Hindi)', url: `https://vidnest.fun/anime/${aid}/${episodeNum}/hindi`, embeddable: true },
     { id: 'vidnest-pahe-sub', key: 'vidnest-pahe-sub', label: 'VidNest AnimePahe (Sub)', url: `https://vidnest.fun/animepahe/${aid}/${episodeNum}/sub`, embeddable: true },
     { id: 'vidnest-pahe-dub', key: 'vidnest-pahe-dub', label: 'VidNest AnimePahe (Dub)', url: `https://vidnest.fun/animepahe/${aid}/${episodeNum}/dub`, embeddable: true },
     { id: 'vidnest-pahe-hindi', key: 'vidnest-pahe-hindi', label: 'VidNest AnimePahe (Hindi)', url: `https://vidnest.fun/animepahe/${aid}/${episodeNum}/hindi`, embeddable: true },
-    { id: 'gogo-server-sub', key: 'gogo-server-sub', label: 'Gogo Server (Sub)', url: `https://gogoanime.me.uk/newplayer.php?mal_id=${resolvedMalId}&ep=${episodeNum}&category=sub`, embeddable: true },
-    { id: 'gogo-server-dub', key: 'gogo-server-dub', label: 'Gogo Server (Dub)', url: `https://gogoanime.me.uk/newplayer.php?mal_id=${resolvedMalId}&ep=${episodeNum}&category=dub`, embeddable: true },
+    ...(resolvedMalId ? [
+      { id: 'gogo-server-sub', key: 'gogo-server-sub', label: 'Gogo Server (Sub)', url: `https://gogoanime.me.uk/newplayer.php?mal_id=${resolvedMalId}&ep=${episodeNum}&category=sub`, embeddable: true },
+      { id: 'gogo-server-dub', key: 'gogo-server-dub', label: 'Gogo Server (Dub)', url: `https://gogoanime.me.uk/newplayer.php?mal_id=${resolvedMalId}&ep=${episodeNum}&category=dub`, embeddable: true }
+    ] : []),
     { id: 'vidhawk-sub', key: 'vidhawk-sub', label: 'VidHawk (Sub)', url: `https://vidhawk.buzz/embed/ani/${aid}/${episodeNum}/sub`, embeddable: true },
     { id: 'vidhawk-dub', key: 'vidhawk-dub', label: 'VidHawk (Dub)', url: `https://vidhawk.buzz/embed/ani/${aid}/${episodeNum}/dub`, embeddable: true },
     { id: 'tryembed-sub', key: 'tryembed-sub', label: 'TryEmbed (Sub)', url: `https://tryembed.us.cc/embed/anime/${aid}/${episodeNum}/sub`, embeddable: true },
