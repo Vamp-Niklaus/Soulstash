@@ -2387,6 +2387,19 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, []);
 
   const canEmbedSource = canUseVideoJs || activeSource?.embeddable !== false;
+  // Keep the VidBolt iframe mounted silently off-screen while Unified Mode is active and Strategy A is still probing,
+  // so React never unmounts/kills the in-iframe fetch loop before Atlas/Comet/Quantum/Vega/Dracula/Stray finish!
+  const keepProbeIframeAlive = Boolean(
+    isBetaApk
+    && canUseVideoJs
+    && unifiedOverrideUrl
+    && /vidbolt\./i.test(resolvedEmbedUrl || '')
+    && sourceStates?.vidbolt?.state === 'loading'
+  );
+  useEffect(() => {
+    if (!keepProbeIframeAlive || !iframeRef.current?.contentWindow) return;
+    try { iframeRef.current.contentWindow.postMessage({ type: 'ss-probe-silent' }, '*'); } catch {}
+  }, [keepProbeIframeAlive]);
   // Modern movie aspect ratio (16:9 widescreen) with increased desktop height and ratio.
   // Dynamically contracts when the bottom sources panel is expanded so sources never clip offscreen.
   const desktopMediaMaxH = sourcesExpanded ? 'min(44vh, 460px)' : 'min(64vh, 660px)';
@@ -2969,9 +2982,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               </a>
             )}
           </div>
-        ) : (
-          <div className={`relative h-full w-full overflow-hidden ${activeSource?.id?.includes('cinesu') ? 'cine-crop-wrapper' : ''}`}>
-            <div className="h-full w-full" style={stageStyle('iframe')}>
+        ) : null}
+        {activeUrl && activeSource?.embeddable !== false && !isDirectMediaUrl(activeUrl) && resolvedEmbedUrl && (!canUseVideoJs || keepProbeIframeAlive) && (
+          <div
+            className={
+              canUseVideoJs && keepProbeIframeAlive
+                ? 'fixed -left-[9999px] top-0 h-px w-px overflow-hidden opacity-0 pointer-events-none'
+                : `relative h-full w-full overflow-hidden ${activeSource?.id?.includes('cinesu') ? 'cine-crop-wrapper' : ''}`
+            }
+          >
+            <div className="h-full w-full" style={canUseVideoJs ? undefined : stageStyle('iframe')}>
             <iframe
               ref={iframeRef}
               key={`${resolvedEmbedUrl}:${iframeReloadKey}`}
@@ -3049,7 +3069,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               referrerPolicy={activeUrl.includes('youtube.com') || activeUrl.includes('youtube-nocookie.com') || activeUrl.includes('kartoons') ? 'strict-origin-when-cross-origin' : 'no-referrer'}
               title="Soulstash Player"
             />
-            {prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !prodWaitTimedOut && (
+            {!canUseVideoJs && prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !prodWaitTimedOut && (
               <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black">
                 <img src="/kartoons-icons/running.gif" alt="Loading..." className="h-14 w-14 object-contain" />
                 <div className="text-xs font-medium tracking-widest text-white/60 uppercase">
@@ -3058,7 +3078,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               </div>
             )}
             </div>
-            {gestureOn && Capacitor.isNativePlatform() && (
+            {!canUseVideoJs && gestureOn && Capacitor.isNativePlatform() && (
               <div
                 data-gesture-surface="true"
                 className="absolute inset-0 z-10"

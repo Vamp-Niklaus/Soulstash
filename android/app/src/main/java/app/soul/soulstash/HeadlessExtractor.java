@@ -630,6 +630,8 @@ public class HeadlessExtractor {
                 + "if(window.__ssVB) return; window.__ssVB=1;"
                 + "var send=function(o){try{o.framePath=location.pathname;window.SoulstashVB.postMessage(JSON.stringify(o));}catch(e){}};"
                 + "var wait=function(ms){return new Promise(function(r){setTimeout(r,ms);});};"
+                + "window.addEventListener('message',function(ev){try{if(ev.data&&ev.data.type==='ss-probe-silent'){window.__ssSilent=true;document.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.pause();}catch(e){}});}}catch(e){}});"
+                + "document.addEventListener('play',function(ev){try{if(window.__ssSilent&&ev.target&&ev.target.pause){ev.target.muted=true;ev.target.pause();}}catch(e){}},true);"
                 + "var base=null; var of=window.fetch;"
                 + "window.fetch=function(input,init){"
                 + "  try{"
@@ -673,19 +675,20 @@ public class HeadlessExtractor {
                 + "          break;"
                 + "        } else {"
                 + "          rec.bodyHead=txt.slice(0,200);"
-                + "          if(r.status>=500&&att<2){await wait(1500);continue;}"
+                + "          if(r.status===429&&att<2){var ra=parseInt(r.headers.get('retry-after')||'0',10);await wait(ra>0?Math.min(ra*1000,4000):1800);continue;}"
+                + "          if(r.status>=500&&att<2){await wait(1200);continue;}"
                 + "          break;"
                 + "        }"
                 + "      }catch(e){"
                 + "        rec.ms=Date.now()-t0; rec.error=String(e&&e.name||e);"
                 + "        if(rec.error==='AbortError') break;"
-                + "        if(att<2){await wait(1500);continue;}"
+                + "        if(att<2){await wait(1200);continue;}"
                 + "      }finally{clearTimeout(to);}"
                 + "    }"
                 + "    out.push(rec);"
                 + "    send({type:'vb_srv',rec:rec});"
                 + "    if(rec.http===429){send({type:'vb_rate_limited',serverId:s.id,retryAfter:rec.retryAfter||''});break;}"
-                + "    if(idx<srvs.length-1) await wait(950);"
+                + "    if(idx<srvs.length-1) await wait(650);"
                 + "  }"
                 + "  send({type:'vb_done',title:vb.title||null,servers:out});"
                 + "})();"
@@ -770,6 +773,13 @@ public class HeadlessExtractor {
             JSONObject rec = msg.optJSONObject("rec");
             if (rec == null) return;
             String sid = rec.optString("id", "unknown");
+            synchronized (lock) {
+                for (JSObject prev : capturedServerOutcomes) {
+                    if (sid.equals(prev.optString("serverId")) && "ok".equals(prev.optString("status"))) {
+                        return;
+                    }
+                }
+            }
             String sname = rec.optString("name", sid);
             int att = rec.optInt("attempt", 1);
             int http = rec.optInt("http", 0);
