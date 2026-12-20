@@ -145,6 +145,24 @@ public class LocalStreamProxy {
             }
 
             Uri uri = Uri.parse("http://127.0.0.1" + rawPath);
+            if ("/__frame__".equals(uri.getPath())) {
+                String frameTarget = uri.getQueryParameter("u");
+                if (frameTarget == null || !(frameTarget.startsWith("http://") || frameTarget.startsWith("https://"))) {
+                    writeSimpleError(rawOut, 400, "Bad Request", "Invalid frame URL");
+                    return;
+                }
+                String safeSrc = frameTarget.replace("'", "%27").replace("\"", "%22").replace("<", "").replace(">", "");
+                String html = "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'></head>"
+                    + "<body style='margin:0;background:#0a0a0d;overflow:hidden'>"
+                    + "<iframe src='" + safeSrc + "' allow='autoplay *; encrypted-media *; picture-in-picture *' "
+                    + "style='width:100vw;height:100vh;border:0;display:block'></iframe>"
+                    + "</body></html>";
+                byte[] hb = html.getBytes(StandardCharsets.UTF_8);
+                writeHeaders(rawOut, 200, "OK", "text/html; charset=utf-8", hb.length, null, null);
+                rawOut.write(hb);
+                rawOut.flush();
+                return;
+            }
             String targetUrl = uri.getQueryParameter("u");
             boolean noRef = "1".equals(uri.getQueryParameter("nr"));
             String referer = noRef ? null : uri.getQueryParameter("r");
