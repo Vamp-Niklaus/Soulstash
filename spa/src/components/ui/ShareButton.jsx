@@ -1,8 +1,21 @@
 import { useState } from 'react';
 
+const PUBLIC_SHARE_ORIGIN = 'https://soulstash.onrender.com';
+
 function pageUrl(path) {
-  if (!path) return window.location.href;
-  return new URL(path, window.location.origin).href;
+  if (!path) {
+    const loc = `${window.location.pathname || '/'}${window.location.search || ''}${window.location.hash || ''}`;
+    return new URL(loc, PUBLIC_SHARE_ORIGIN).href;
+  }
+  if (/^https?:\/\//i.test(path)) {
+    try {
+      const u = new URL(path);
+      return new URL(`${u.pathname}${u.search}${u.hash}`, PUBLIC_SHARE_ORIGIN).href;
+    } catch {
+      return path;
+    }
+  }
+  return new URL(path, PUBLIC_SHARE_ORIGIN).href;
 }
 
 async function copyText(value) {

@@ -120,6 +120,14 @@ function readFavSources() {
 export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], onOpenExternal = null, statusText = '', statusToast = '' }) {
   const [screenLocked, setScreenLocked] = useState(false);
   const [brightnessPct, setBrightnessPct] = useState(100);
+  const [volumeToastPct, setVolumeToastPct] = useState(null);
+  const volumeToastTimerRef = useRef(0);
+  const showVolumeToast = (pct) => {
+    setVolumeToastPct(Math.round(pct));
+    window.clearTimeout(volumeToastTimerRef.current);
+    volumeToastTimerRef.current = window.setTimeout(() => setVolumeToastPct(null), 1500);
+  };
+  useEffect(() => () => window.clearTimeout(volumeToastTimerRef.current), []);
   const [unlockShown, setUnlockShown] = useState(true);
   const [unlockWakeTick, setUnlockWakeTick] = useState(0);
   const [slidePct, setSlidePct] = useState(0);
@@ -522,6 +530,13 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           setMenu(null);
           return;
         }
+        if (shown) {
+          e.preventDefault();
+          e.stopPropagation();
+          setVisible(false);
+          onHideChromeRef.current?.();
+          return;
+        }
         return;
       }
       if (screenLocked) {
@@ -535,16 +550,30 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         }
         return;
       }
-      // When nothing is open/visible on screen: Up/Down = volume, Left/Right = seek
-      if (!shown && !menu && (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      // When nothing is open/visible on screen:
+      //   Up/Down = volume-only bar, Left/Right = seek + show controls, Enter/Pause = pause & show all buttons
+      if (!shown && !menu) {
         const vEl = el();
         if (!vEl) return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.key === 'ArrowUp') setVolume(Math.min(1, (vEl.muted ? 0 : vEl.volume) + 0.05));
-        else if (e.key === 'ArrowDown') setVolume(Math.max(0, (vEl.muted ? 0 : vEl.volume) - 0.05));
-        else if (e.key === 'ArrowLeft') tapSeek('back');
-        else if (e.key === 'ArrowRight') tapSeek('forward');
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          e.stopPropagation();
+          const nextVol = e.key === 'ArrowUp'
+            ? Math.min(1, (vEl.muted ? 0 : vEl.volume) + 0.05)
+            : Math.max(0, (vEl.muted ? 0 : vEl.volume) - 0.05);
+          setVolume(nextVol);
+          showVolumeToast(nextVol * 100);
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          e.stopPropagation();
+          tapSeek(e.key === 'ArrowRight' ? 'forward' : 'back');
+          wake();
+        } else if (e.key === 'Enter' || e.key === 'MediaPlayPause') {
+          e.preventDefault();
+          e.stopPropagation();
+          togglePlayEl(vEl);
+          wake();
+        }
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -1138,6 +1167,15 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         </div>
       )}
 
+      {/* Volume-only indicator bar (TV Up/Down when controls are hidden) */}
+      {volumeToastPct !== null && !shown && (
+        <div className="pointer-events-none absolute right-6 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-2 rounded-full border border-white/15 bg-black/75 px-2.5 py-3 shadow-lg backdrop-blur-sm">
+          <div className="relative h-24 w-1.5 overflow-hidden rounded-full bg-white/25">
+            <div className="absolute inset-x-0 bottom-0 rounded-full bg-white" style={{ height: `${volumeToastPct}%` }} />
+          </div>
+          <span className="text-[10px] font-semibold text-white">{volumeToastPct}%</span>
+        </div>
+      )}
       {/* Brightness dimmer overlay controlled by Settings -> Brightness */}
       {brightnessPct < 100 && (
         <div

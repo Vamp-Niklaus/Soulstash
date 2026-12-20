@@ -2821,8 +2821,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             </div>
           </div>
         ) : !activeUrl ? (
-          <div className="flex h-full w-full items-center justify-center px-6 text-center text-sm text-white/65">
-            {errorDisplay || `No playable source is available in the ${selectedGroup === 'hindi' ? 'Hindi' : selectedGroup === 'dubbed' ? 'Dubbed' : 'Subbed / Original'} group.`}
+          <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-6 text-center text-sm text-white/75">
+            <i className="fas fa-film text-2xl text-white/35" />
+            <p className="font-medium">{errorDisplay || 'Not released yet — no stream available.'}</p>
+            <p className="text-xs text-white/45">Try another source or check back later.</p>
           </div>
         ) : canUseVideoJs ? (
           <div ref={directWrapRef} className="relative flex h-full w-full items-center justify-center bg-black">

@@ -13,7 +13,7 @@ export const ApkUpdater = registerPlugin('ApkUpdater');
 
 export function compareVersions(left, right) {
   const parse = (v) => {
-    const s = String(v || '').trim().replace(/^(?:beta-)?v/i, '');
+    const s = String(v || '').trim().replace(/^(?:(?:beta|alpha)-)?v/i, '');
     const [core, pre = ''] = s.split('-', 2);
     const nums = core.split('.').map((n) => Number(n) || 0);
     const betaMatch = pre.match(/(\d+)/);
