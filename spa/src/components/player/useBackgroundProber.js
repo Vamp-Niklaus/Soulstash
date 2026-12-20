@@ -24,7 +24,7 @@ import {
 import { getServerReliability, isLanguageLabel, normalizeLanguage, recordServerOutcome } from './precisionMatrix.js';
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h metadata cache (never caches __vbTok)
-const PROBE_START_DELAY_MS = 1100;
+const PROBE_START_DELAY_MS = 250;
 
 function cacheKeyForRequest(request) {
   if (!request) return '';
@@ -33,7 +33,7 @@ function cacheKeyForRequest(request) {
   const type = request.mediaType || (request.seasonNumber ? 'tv' : 'movie');
   const s = Number(request.seasonNumber || 0) || 0;
   const e = Number(request.episodeNumber || 0) || 0;
-  return `ss_extract_v5:${type}:${id}:${s}:${e}`;
+  return `ss_extract_v6:${type}:${id}:${s}:${e}`;
 }
 
 function readCache(key) {
@@ -154,13 +154,23 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
     const cached = readCache(cKey);
     setProbedEntries(cached);
     inFlightRef.current.clear();
-    const cachedProvs = new Set(cached.map((e) => e.providerId));
-    doneProvidersRef.current = cachedProvs;
-    const initStates = {};
-    for (const pid of cachedProvs) {
-      const cnt = cached.filter((e) => e.providerId === pid).length;
-      initStates[pid] = { state: 'done', count: cnt, note: 'cached', error: '', ms: 0, dfsClicks: 0, updatedAt: Date.now() };
+    const now = Date.now();
+    const byProv = new Map();
+    for (const e of cached) {
+      if (!e?.providerId) continue;
+      if (!byProv.has(e.providerId)) byProv.set(e.providerId, []);
+      byProv.get(e.providerId).push(e);
     }
+    const freshDone = new Set();
+    const initStates = {};
+    for (const [pid, list] of byProv.entries()) {
+      const newestAt = Math.max(...list.map((x) => Number(x.probedAt || 0)));
+      const isSignedFresh = (now - newestAt) < 20 * 60 * 1000;
+      const isComplete = list.length >= 2 || list.some((x) => (x.languages?.length || 0) >= 2);
+      if (isSignedFresh && isComplete) freshDone.add(pid);
+      initStates[pid] = { state: 'done', count: list.length, note: 'cached', error: '', ms: 0, dfsClicks: 0, updatedAt: now };
+    }
+    doneProvidersRef.current = freshDone;
     setSourceStates(initStates);
     setProbeStatus({ active: false, currentLabel: '', providerId: '', done: 0, total: 1 });
   }, [cKey]);
@@ -215,7 +225,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
     let startTimer = 0;
     let watchdogTimer = 0;
     const runSeq = ++runSeqRef.current;
-    const timeoutMs = pid === 'vidbolt' ? 28000 : 15000;
+    const timeoutMs = pid === 'vidbolt' ? 36000 : 15000;
 
     inFlightRef.current.add(flightKey);
     setOneState(pid, { state: 'loading', error: '', note: 'loading' });

@@ -655,7 +655,7 @@ public class HeadlessExtractor {
                 + "    var rec={id:s.id,name:s.name||s.id,attempt:1};"
                 + "    for(var att=1;att<=2;att++){"
                 + "      rec.attempt=att;"
-                + "      var t0=Date.now(); var ac=new AbortController(); var to=setTimeout(function(){ac.abort();},4500);"
+                + "      var t0=Date.now(); var ac=new AbortController(); var to=setTimeout(function(){ac.abort();},7500);"
                 + "      try{"
                 + "        var r=await of.call(window,target,{headers:base.headers,signal:ac.signal});"
                 + "        rec.http=r.status; rec.ms=Date.now()-t0; rec.retryAfter=r.headers.get('retry-after')||'';"
@@ -683,8 +683,8 @@ public class HeadlessExtractor {
                 + "    }"
                 + "    out.push(rec);"
                 + "    send({type:'vb_srv',rec:rec});"
-                + "    if(rec.http===429){send({type:'vb_rate_limited',serverId:s.id});break;}"
-                + "    if(idx<srvs.length-1) await wait(350);"
+                + "    if(rec.http===429){send({type:'vb_rate_limited',serverId:s.id,retryAfter:rec.retryAfter||''});break;}"
+                + "    if(idx<srvs.length-1) await wait(950);"
                 + "  }"
                 + "  send({type:'vb_done',title:vb.title||null,servers:out});"
                 + "})();"
@@ -873,7 +873,7 @@ public class HeadlessExtractor {
 
     public void extract(String provider, String url, String mediaType, String tmdbId, int season, int episode, int timeoutMs, Callback callback) {
         final int gen = generation.incrementAndGet();
-        final int clampedTimeout = Math.max(5000, Math.min(timeoutMs > 0 ? timeoutMs : 15000, 32000));
+        final int clampedTimeout = Math.max(5000, Math.min(timeoutMs > 0 ? timeoutMs : 15000, 42000));
 
         mainHandler.post(() -> {
             cancelInternal(false, false, "new_generation");

@@ -119,6 +119,15 @@ function readFavSources() {
 
 export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], onOpenExternal = null }) {
   const [screenLocked, setScreenLocked] = useState(false);
+  const [unlockShown, setUnlockShown] = useState(true);
+  const [unlockWakeTick, setUnlockWakeTick] = useState(0);
+  const lastAdvTimeRef = useRef(-1);
+  useEffect(() => {
+    if (!screenLocked) { setUnlockShown(true); return undefined; }
+    setUnlockShown(true);
+    const t = window.setTimeout(() => setUnlockShown(false), 2000);
+    return () => window.clearTimeout(t);
+  }, [screenLocked, unlockWakeTick]);
   const [seenServerCount, setSeenServerCount] = useState(servers.length);
   const [favSources, setFavSources] = useState(readFavSources);
   const hasNewServer = servers.length > seenServerCount;
@@ -214,14 +223,23 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return undefined;
+    lastAdvTimeRef.current = el.currentTime || 0;
     const sync = (ev) => setSnap((prev) => {
       const evType = ev?.type;
+      const curTime = el.currentTime || 0;
+      const advanced = !el.paused && Math.abs(curTime - lastAdvTimeRef.current) > 0.05;
+      if (advanced) lastAdvTimeRef.current = curTime;
       let waiting = prev.waiting;
       if (evType === 'waiting' || evType === 'seeking') waiting = true;
-      else if (evType === 'playing' || evType === 'canplay' || evType === 'seeked' || (!el.paused && el.readyState >= 3)) waiting = false;
+      else if (
+        evType === 'playing' || evType === 'canplay' || evType === 'canplaythrough' || evType === 'seeked'
+        || (!el.paused && (el.readyState >= 3 || advanced))
+      ) {
+        waiting = false;
+      }
       return {
         paused: el.paused,
-        time: el.currentTime || 0,
+        time: curTime,
         duration: getMediaDuration(el, hlsRef?.current),
         buffered: bufferedEndAt(el),
         seeking: el.seeking,
@@ -638,7 +656,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
               fav: favSources.has(favKey),
               onToggleFav: () => toggleFavSource(favKey),
               onRetry: (st?.state === 'failed' && onRetrySource) ? () => onRetrySource(src) : null,
-              onSelect: () => { onSelectSource?.(src, key); }
+              onSelect: () => { if (src.url !== activeSourceUrl) onSelectSource?.(src, key); }
             });
           }
         }
@@ -691,13 +709,24 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       <div
         data-direct-player="true"
         className="absolute inset-0 z-20 flex items-center justify-start p-4"
-        onClick={(e) => e.stopPropagation()}
-        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          setUnlockWakeTick((k) => k + 1);
+        }}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          setUnlockWakeTick((k) => k + 1);
+        }}
       >
         <button
           type="button"
-          onClick={() => setScreenLocked(false)}
-          className="flex items-center gap-2 rounded-full border border-white/25 bg-black/75 px-3.5 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-sm hover:bg-black/90"
+          onClick={(e) => {
+            e.stopPropagation();
+            setScreenLocked(false);
+          }}
+          className={`flex items-center gap-2 rounded-full border border-white/25 bg-black/75 px-3.5 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-sm hover:bg-black/90 transition-opacity duration-300 ${
+            unlockShown ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          }`}
           aria-label="Unlock screen"
         >
           <i className="fas fa-lock-open text-emerald-400 text-xs" />

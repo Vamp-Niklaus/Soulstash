@@ -233,7 +233,7 @@ export function startHlsSession({
   let stage = 0;
   let stallSince = 0;
   let lastTime = -1;
-  let lastGoodTime = startAt > 10 ? startAt : 0;
+  let lastGoodTime = startAt >= 1 ? startAt : 0;
   let healthySince = 0;
   let lastEscalateAt = -Infinity;
   let lastMediaFailAt = -Infinity;
@@ -368,7 +368,7 @@ export function startHlsSession({
       return;
     }
     restarts += 1;
-    const position = lastGoodTime > 1 ? lastGoodTime : (startAt > 10 ? startAt : 0);
+    const position = lastGoodTime > 1 ? lastGoodTime : (startAt >= 1 ? startAt : 0);
     log(`restart #${restarts} (${reason}) at ${Math.round(position)}s`);
     if (resumeRef) resumeRef.current = position;
     started = false;
@@ -458,13 +458,15 @@ export function startHlsSession({
     const cur = video.currentTime;
 
     if (!started) {
-      if (video.readyState >= 2) {
+      if (video.readyState >= 2 || (cur > 0.5 && !video.paused && Math.abs(cur - lastTime) > 0.05)) {
         started = true;
         healthySince = t;
         lastTime = cur;
-        log(`first frame after ${Math.round(t - attemptStart)}ms`);
+        onBuffered?.();
+        log(`first frame/audio after ${Math.round(t - attemptStart)}ms`);
         return;
       }
+      if (lastTime < 0 && cur > 0) lastTime = cur;
       // Never restart a load that is still progressing; only give up after a long wait.
       if (t - attemptStart >= STARTUP_HARD_MS) escalate('startup-timeout');
       return;

@@ -1907,6 +1907,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   unifiedOverrideRef.current = unifiedOverrideUrl;
   const unifiedErrorRef = useRef(unifiedError);
   unifiedErrorRef.current = unifiedError;
+  const preferredAudioLangRef = useRef(preferredAudioLang);
+  preferredAudioLangRef.current = preferredAudioLang;
+  const preserveCurrentTime = useCallback(() => {
+    const v = directVideoRef.current;
+    const t = (v && Number.isFinite(v.currentTime) && v.currentTime >= 1) ? v.currentTime : (latestPlaybackTimeRef.current || 0);
+    if (t >= 1) {
+      resumeAfterRetryRef.current = t;
+      latestPlaybackTimeRef.current = t;
+    }
+  }, []);
   const providerAdapter = useMemo(
     () => createProviderAdapter({
       source: activeSource || activeUrl,
@@ -2015,6 +2025,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       onSelect: () => {
         const target = lang.bestEntry;
         if (!target) return;
+        preserveCurrentTime();
         setPreferredAudioLang(String(lang.code || 'hi').toLowerCase());
         const qm = String(lang.quality || '').match(/(\d{3,4})/);
         if (qm) preferredQualityRef.current = Number(qm[1]);
@@ -2029,7 +2040,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         });
       }
     }));
-  }, [probedLanguages, pushDevUiEvent]);
+  }, [probedLanguages, pushDevUiEvent, preserveCurrentTime]);
 
   const extraUnifiedQualities = useMemo(() => {
     const out = [];
@@ -2061,6 +2072,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           active: Boolean(curUrl && targetUrl === curUrl),
           score: Number((q.match(/(\d{3,4})/) || [])[1] || (q.toUpperCase().includes('4K') ? 2160 : 0)),
           onSelect: () => {
+            preserveCurrentTime();
             const qm = q.match(/(\d{3,4})/);
             if (qm) preferredQualityRef.current = Number(qm[1]);
             if (lv.code) setPreferredAudioLang(String(lv.code).toLowerCase());
@@ -2072,16 +2084,17 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       }
     }
     return out.sort((a, b) => (b.score - a.score) || ((a.active ? -1 : 0) - (b.active ? -1 : 0)));
-  }, [probedEntries, activeServerId, unifiedOverrideUrl]);
+  }, [probedEntries, activeServerId, unifiedOverrideUrl, preserveCurrentTime]);
 
   const handleSelectMatrixServer = useCallback((srvId) => {
+    preserveCurrentTime();
     setActiveServerId(srvId);
     setUnifiedError('');
     const srv = mergedUnifiedServers.find((s) => s.id === srvId);
     if (unifiedOverrideUrl && srv?.manifestUrl && (srv.protocol === 'hls' || srv.protocol === 'mp4' || /\.m3u8|\.mp4|\/v\/main\/|\/vd\/|\/vdb\//i.test(srv.manifestUrl))) {
       setUnifiedOverrideUrl(srv.proxiedUrl || srv.manifestUrl);
     }
-  }, [mergedUnifiedServers, unifiedOverrideUrl]);
+  }, [mergedUnifiedServers, unifiedOverrideUrl, preserveCurrentTime]);
   const handleToggleUnifiedMode = useCallback(() => {
     if (unifiedOverrideUrl) {
       setUnifiedOverrideUrl('');
@@ -2164,6 +2177,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           return da - db || qNum(b.quality) - qNum(a.quality);
         });
       if (langMatches.length > 0 && (prodMode || unifiedOverrideRef.current)) {
+        preserveCurrentTime();
         const pick = langMatches[0];
         setActiveServerId(`probe-${pick.bestEntry?.providerId}-${pick.bestEntry?.serverId}`);
         setUnifiedError('');
@@ -2177,6 +2191,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           return u && u !== failedUrl && !failedUnifiedUrlsRef.current.has(u);
         });
         if (nextSrv) {
+          preserveCurrentTime();
           const nextUrl = nextSrv.proxiedUrl || nextSrv.manifestUrl;
           setActiveServerId(nextSrv.id);
           setUnifiedError('');
@@ -2275,14 +2290,23 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     video.removeAttribute('src');
 
     if (!isHls) {
+      const targetResume = resumeAfterRetryRef.current >= 1 ? resumeAfterRetryRef.current : initialResumeTime;
+      const applyMp4Resume = () => {
+        if (targetResume >= 1 && Math.abs((video.currentTime || 0) - targetResume) > 1.5) {
+          try { video.currentTime = targetResume; } catch (_) {}
+        }
+      };
+      video.addEventListener('canplay', applyMp4Resume, { once: true });
       video.src = url;
       video.load();
       safePlay(video);
-      // Plain file that never loads: hand over to the stuck handler.
       const plainWatchdog = window.setTimeout(() => {
         if (video.readyState < 2 && video.currentTime === 0) handleDirectStuckRef.current?.('mp4-timeout');
-      }, 10000);
-      return () => window.clearTimeout(plainWatchdog);
+      }, 14000);
+      return () => {
+        video.removeEventListener('canplay', applyMp4Resume);
+        window.clearTimeout(plainWatchdog);
+      };
     }
 
     let disposed = false;
@@ -2291,16 +2315,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
 
     loadHlsJs().then((Hls) => {
       if (disposed || directVideoRef.current !== video) return;
-      const startAt = resumeAfterRetryRef.current > 10 ? resumeAfterRetryRef.current : initialResumeTime;
+      const startAt = resumeAfterRetryRef.current >= 1 ? resumeAfterRetryRef.current : initialResumeTime;
       session = startHlsSession({
         Hls,
         video,
         url,
-        startAt: startAt > 10 ? startAt : 0,
+        startAt: startAt >= 1 ? startAt : 0,
         isTv,
         resumeRef: resumeAfterRetryRef,
         hlsRef: hlsInstanceRef,
-        preferredLang: preferredAudioLang || 'hi',
+        preferredLang: preferredAudioLangRef.current || 'hi',
         onManifest: () => setVerifiedUrls((prev) => (prev.has(url) ? prev : new Set(prev).add(url))),
         onBuffered: () => setIsStreamLoading(false),
         onEscalate: (errReason) => {
@@ -2314,7 +2338,24 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       hlsSessionActiveRef.current = false;
       if (session) session.destroy();
     };
-  }, [effectiveUrl, unifiedOverrideUrl, preferredAudioLang, canUseVideoJs, hlsForcedUrl]);
+  }, [effectiveUrl, unifiedOverrideUrl, canUseVideoJs, hlsForcedUrl]);
+
+  // Switch HLS audio track in-place without tearing down/restarting playback from 00:00
+  useEffect(() => {
+    const hls = hlsInstanceRef.current;
+    const tracks = hls?.audioTracks;
+    if (!hls || !tracks?.length || !preferredAudioLang) return;
+    const norm = (t) => `${t?.lang || ''} ${t?.name || ''}`.toLowerCase();
+    const code = String(preferredAudioLang).toLowerCase();
+    const idx = code === 'hi'
+      ? tracks.findIndex((t) => /\b(hi|hin|hindi)\b/.test(norm(t)))
+      : code === 'en'
+        ? tracks.findIndex((t) => /\b(en|eng|english)\b/.test(norm(t)))
+        : tracks.findIndex((t) => norm(t).includes(code));
+    if (idx >= 0 && hls.audioTrack !== idx) {
+      hls.audioTrack = idx;
+    }
+  }, [preferredAudioLang]);
 
   useEffect(() => {
     return () => {
@@ -2441,11 +2482,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
 
   const handleSelectSource = useCallback((source) => {
     if (!source?.url || source.failed || failedUrls.has(source.url)) return;
+    if (source.url === activeUrl) return;
     setHasManualSourceSelection(true);
     setActiveUrl(source.url);
     setIframeReloadKey((current) => current + 1);
     recordUserSourcePick(source);
-  }, [failedUrls, recordUserSourcePick]);
+  }, [activeUrl, failedUrls, recordUserSourcePick]);
 
   const resolvedHasNextEpisode = useMemo(() => {
     if (typeof hasNextEpisode === 'boolean') return hasNextEpisode;
@@ -2751,13 +2793,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   handleDirectStuckRef.current?.(code ? `mp4-err-${code}` : 'mp4-error');
                 }}
                 onLoadedMetadata={(e) => {
-                  const resumeAt = resumeAfterRetryRef.current > 10 ? resumeAfterRetryRef.current : initialResumeTime;
-                  if (resumeAt > 10) {
+                  const resumeAt = resumeAfterRetryRef.current >= 1 ? resumeAfterRetryRef.current : initialResumeTime;
+                  if (resumeAt >= 1) {
                     try { e.currentTarget.currentTime = resumeAt; } catch (_) {}
                   }
                 }}
                 onTimeUpdate={(e) => {
                   const v = e.currentTarget;
+                  if (!v.paused && v.currentTime > 0) setIsStreamLoading(false);
                   if (v.currentTime > 5) {
                     latestPlaybackTimeRef.current = v.currentTime;
                     saveWatchProgress(request, v.currentTime, v.duration);
@@ -2817,6 +2860,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                     <button
                       type="button"
                       onClick={() => {
+                        preserveCurrentTime();
                         const retry = unifiedOverrideUrl;
                         setUnifiedError('');
                         setUnifiedOverrideUrl('');
@@ -2874,6 +2918,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onRetrySource={(src) => retrySource(src)}
                 activeSourceUrl={activeUrl}
                 onSelectSource={(src, grp) => {
+                  if (!src?.url || src.url === activeUrl) return;
                   if (isBetaApk) cancelProviderExtraction('user_switch_source').catch(() => {});
                   if (grp) setSelectedGroup(grp);
                   setUnifiedOverrideUrl('');
@@ -3235,8 +3280,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                       data-player-source="true"
                       data-active-source={isActive}
                       onClick={() => {
-                        if (isBetaApk) cancelProviderExtraction('user_switch_source').catch(() => {});
-                        handleSelectSource(source);
+                        if (source.url !== activeUrl) {
+                          if (isBetaApk) cancelProviderExtraction('user_switch_source').catch(() => {});
+                          handleSelectSource(source);
+                        }
                         setMenuOpen(false);
                       }}
                       className={`shrink-0 rounded-full border px-4 py-1.5 text-xs sm:text-sm font-medium transition-colors ${
