@@ -1,0 +1,200 @@
+name: Build Alpha Android APK
+
+on:
+  push:
+    branches: [alpha-december]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  VITE_TMDB_PROXY_URL: ${{ vars.VITE_TMDB_PROXY_URL != '' && vars.VITE_TMDB_PROXY_URL || 'https://soulstash-tmdb-proxy.soulstash-onrender.workers.dev' }}
+  VITE_KARTOONS_PROXY_URL: ${{ vars.VITE_KARTOONS_PROXY_URL != '' && vars.VITE_KARTOONS_PROXY_URL || 'https://soulstash-kartoons-proxy.soulstash-onrender.workers.dev' }}
+  VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL != '' && vars.VITE_API_BASE_URL || 'https://soulstash-light-backend.onrender.com' }}
+
+jobs:
+  check-version:
+    name: Check alpha version update
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      build_android: ${{ steps.check.outputs.build_android }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Check if alpha version needs release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="alpha-v$VERSION"
+          echo "Alpha package version: $VERSION ($TAG)"
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+          build_android=true
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ] && gh release view "$TAG" --json assets > /tmp/release.json 2>/dev/null; then
+            if jq -e 'any(.assets[]; .name | endswith(".apk"))' /tmp/release.json >/dev/null; then
+              build_android=false
+            fi
+          fi
+          echo "build_android=$build_android" >> $GITHUB_OUTPUT
+          if [ "$build_android" = true ]; then
+            echo "Building Alpha Android APK for $TAG"
+            echo "should_build=true" >> $GITHUB_OUTPUT
+          else
+            echo "Alpha release $TAG already has the APK. Skipping build."
+            echo "should_build=false" >> $GITHUB_OUTPUT
+          fi
+
+  android:
+    name: Signed Alpha Android APK
+    runs-on: ubuntu-latest
+    needs: check-version
+    if: needs.check-version.outputs.build_android == 'true'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          cmdline-tools-version: 15859902
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: true
+          packages: platform-tools
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Validate signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing GitHub Actions secret: ${name}"
+              exit 1
+            fi
+          done
+
+      - name: Install JavaScript dependencies
+        run: npm ci
+
+      - name: Sync Android versionName from package.json
+        run: |
+          VERSION="${{ needs.check-version.outputs.version }}"
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION}\"/" android/app/build.gradle
+
+      - name: Build web assets and sync Capacitor
+        run: |
+          npm run build
+          npx cap sync android
+
+      - name: Restore Android signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/soulstash-release.keystore"
+
+      - name: Build signed release APK
+        timeout-minutes: 18
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/soulstash-release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew
+          set -o pipefail
+          attempt=1
+          while [ "$attempt" -le 4 ]; do
+            set +e
+            timeout 300 ./gradlew --no-daemon --console=plain assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+            code=$?
+            set -e
+            if [ "$code" -eq 0 ]; then
+              exit 0
+            fi
+            if [ "$code" -ne 124 ] && ! grep -Eq "status code 429|Connection refused|Connection reset|Read timed out|UnknownHostException" "$RUNNER_TEMP/gradle.log"; then
+              exit "$code"
+            fi
+            if [ "$attempt" -ge 4 ]; then
+              exit "$code"
+            fi
+            echo "Transient Gradle hang/network error (exit $code). Retry ${attempt} of 3."
+            attempt=$((attempt + 1))
+            sleep $((attempt * 15))
+          done
+
+      - name: Rename and Stage Alpha APK
+        run: |
+          VERSION="${{ needs.check-version.outputs.version }}"
+          mkdir -p android-staging
+          cp android/app/build/outputs/apk/release/app-release.apk "android-staging/Soulstash-Alpha-v${VERSION}.apk"
+
+      - name: Upload Alpha Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-alpha-artifacts
+          path: android-staging/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish Alpha GitHub Prerelease
+    runs-on: ubuntu-latest
+    needs: [check-version, android]
+    if: always() && needs.check-version.outputs.should_build == 'true' && needs.android.result == 'success'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download Alpha Android artifacts
+        uses: actions/download-artifact@v4
+        if: needs.android.result == 'success'
+        with:
+          name: android-alpha-artifacts
+          path: dist-release
+
+      - name: Publish Alpha Prerelease to GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          TAG="alpha-v$VERSION"
+          echo "Alpha release assets staged in dist-release:"
+          ls -la dist-release/
+
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Uploading assets to existing alpha release $TAG..."
+            gh release upload "$TAG" dist-release/* --clobber
+          else
+            echo "Creating new alpha prerelease $TAG..."
+            gh release create "$TAG" dist-release/* \
+              --target "${GITHUB_SHA}" \
+              --title "Soulstash Alpha v$VERSION" \
+              --prerelease \
+              --latest=false \
+              --generate-notes
+          fi

@@ -125,10 +125,10 @@ export function UpdateNotificationModal() {
       const releases = await response.json();
       if (!Array.isArray(releases) || !releases.length) return;
 
-      // Beta channel: only notify for prereleases tagged beta-v*
-      const betaReleases = releases.filter((r) => !r.draft && r.prerelease && String(r.tag_name || '').startsWith('beta-v'));
-      betaReleases.sort((a, b) => compareVersions(b.tag_name, a.tag_name));
-      const latest = betaReleases[0];
+      // Alpha channel: only notify for prereleases tagged alpha-v*
+      const alphaReleases = releases.filter((r) => !r.draft && r.prerelease && String(r.tag_name || '').startsWith('alpha-v'));
+      alphaReleases.sort((a, b) => compareVersions(b.tag_name, a.tag_name));
+      const latest = alphaReleases[0];
       if (!latest) return;
 
       const latestTag = latest.tag_name || latest.name || '';

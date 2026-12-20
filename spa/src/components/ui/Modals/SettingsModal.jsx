@@ -22,13 +22,13 @@ async function fetchLatestPublishedRelease(repository, assetExtension = '') {
   if (!response.ok) throw new Error(`Release lookup failed (${response.status})`);
   const releases = await response.json();
   if (!Array.isArray(releases)) return null;
-  // Beta channel: only look at prereleases tagged beta-v*
-  const betaReleases = releases.filter((release) =>
-    !release.draft && release.prerelease && String(release.tag_name || '').startsWith('beta-v')
+  // Alpha channel: only look at prereleases tagged alpha-v*
+  const alphaReleases = releases.filter((release) =>
+    !release.draft && release.prerelease && String(release.tag_name || '').startsWith('alpha-v')
   );
-  betaReleases.sort((a, b) => compareVersions(b.tag_name, a.tag_name));
-  if (!assetExtension) return betaReleases[0] || null;
-  return betaReleases.find((release) =>
+  alphaReleases.sort((a, b) => compareVersions(b.tag_name, a.tag_name));
+  if (!assetExtension) return alphaReleases[0] || null;
+  return alphaReleases.find((release) =>
     Array.isArray(release.assets) && release.assets.some((asset) => asset.name?.toLowerCase().endsWith(assetExtension))
   ) || null;
 }
@@ -475,107 +475,6 @@ export function SettingsModal({
             ) : null}
           </div>
 
-          {canShowDevMode ? (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/20 bg-amber-500/[0.06] px-3.5 py-2.5">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-amber-200">Developer Mode (APK)</div>
-                <div className="text-[10px] text-white/55">Captures stream URLs, subtitles, postMessage, and console logs to Admin Developer Logs.</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !devMode;
-                  setDevMode(next);
-                  toast(next ? 'Developer Mode enabled' : 'Developer Mode disabled');
-                }}
-                className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                  devMode ? 'bg-amber-400 text-black' : 'bg-white/10 text-white/70'
-                }`}
-              >
-                {devMode ? 'On' : 'Off'}
-              </button>
-            </div>
-          ) : null}
-
-          {isNativeApk() ? (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/25 bg-amber-500/[0.06] px-3.5 py-2.5">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-amber-200">Tester Mode (Live)</div>
-                <div className="text-[10px] text-white/55">Shows live behind-the-scenes extractor console, DFS button clicks, HTTP codes, and a toggleable mini WebView preview inside the player.</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !testerLive;
-                  setTesterLive(next);
-                  toast(next ? 'Tester Mode (Live) enabled' : 'Tester Mode (Live) disabled');
-                }}
-                className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                  testerLive ? 'bg-amber-400 text-black' : 'bg-white/10 text-white/70'
-                }`}
-              >
-                {testerLive ? 'ON' : 'OFF'}
-              </button>
-            </div>
-          ) : null}
-
-          {isNativeApk() ? (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/20 bg-emerald-500/[0.06] px-3.5 py-2.5">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-emerald-200">Production Mode (Unified UI)</div>
-                <div className="text-[10px] text-white/55">Hides Matrix/Dump buttons and auto-switches streams into the clean Kartoons Unified Player with Hindi-first audio.</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !prodMode;
-                  setProdMode(next);
-                  toast(next ? 'Production Mode enabled' : 'Testing Mode enabled');
-                }}
-                className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                  prodMode ? 'bg-emerald-400 text-black' : 'bg-white/10 text-white/70'
-                }`}
-              >
-                {prodMode ? 'On' : 'Off'}
-              </button>
-            </div>
-          ) : null}
-
-          {isNativeApk() ? (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-blue-500/20 bg-blue-500/[0.06] px-3.5 py-2.5">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-blue-200">Export Coredump (Beta)</div>
-                <div className="text-[10px] text-white/55">
-                  {dumpInfo.count > 0
-                    ? `${dumpInfo.count} dump(s) · ${Math.max(1, Math.round(dumpInfo.bytes / 1024))} KB saved locally. Moves to Downloads & clears.`
-                    : 'No local coredumps saved yet. Tap Dump inside the player.'}
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={exportingDump || dumpInfo.count === 0}
-                onClick={async () => {
-                  setExportingDump(true);
-                  try {
-                    const res = await exportAndClearCoreDumps();
-                    toast(`Saved ${res?.savedPath || 'to Downloads'} (${res?.count || 0} dumps)`);
-                    setDumpInfo({ bytes: 0, count: 0 });
-                  } catch (err) {
-                    toast(err?.message || 'Export failed');
-                  } finally {
-                    setExportingDump(false);
-                  }
-                }}
-                className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                  dumpInfo.count > 0 && !exportingDump
-                    ? 'bg-blue-500 text-white hover:bg-blue-400'
-                    : 'bg-white/10 text-white/40 cursor-not-allowed'
-                }`}
-              >
-                {exportingDump ? 'Saving...' : 'Export'}
-              </button>
-            </div>
-          ) : null}
         </section>
 
         <div className="h-px bg-white/[0.07]" />

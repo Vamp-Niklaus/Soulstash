@@ -93,13 +93,13 @@ import { loadHlsJs, startHlsSession, safePlay } from './hlsSession.js';
 export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpisode }) {
   const auth = useAuthSession();
   const [devMode] = useDeveloperMode();
-  const [prodMode] = useBetaProductionMode();
-  const [testerLive] = useBetaTesterLive();
+  const prodMode = true;
+  const testerLive = false;
   const isBetaApk = isNativeApk();
   const autoUnifiedDoneForUrlRef = useRef('');
   const failedUnifiedUrlsRef = useRef(new Set());
-  const devCaptureActive = isBetaApk && auth.isLoggedIn && auth.user?.admin === true && devMode;
-  const canUploadMongoDump = isBetaApk && auth.isLoggedIn && auth.user?.admin === true;
+  const devCaptureActive = false;
+  const canUploadMongoDump = false;
   const [unifiedOverrideUrl, setUnifiedOverrideUrl] = useState('');
   const [unifiedError, setUnifiedError] = useState('');
   const [switchStatus, setSwitchStatus] = useState('');
@@ -1948,9 +1948,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     enabled: isBetaApk && Boolean(activeUrl) && !isDirectMediaUrl(activeUrl),
     onProbeEvent: (ev) => {
       pushDevUiEvent(ev.type, ev);
-      // Auto-persist extractor lifecycle & errors into the local Beta coredump file
-      // so Settings -> Export Coredump ALWAYS has real logs even in Production Mode!
-      if (isBetaApk && (ev.type === 'extract_start' || ev.type === 'extract_done' || ev.type === 'extract_err')) {
+      // Alpha production build: skip local beta coredump persistence
+      if (false && isBetaApk && (ev.type === 'extract_start' || ev.type === 'extract_done' || ev.type === 'extract_err')) {
         appendCoreDumpLocally({
           provider: ev.provider || providerAdapter.providerId || 'unknown',
           sourceId: activeSource?.id || '',
@@ -2167,7 +2166,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       const failedUrl = unifiedOverrideRef.current;
       failedUnifiedUrlsRef.current.add(failedUrl);
       const curSrv = mergedUnifiedServers.find((s) => s.id === activeServerId) || providerAdapter.activeServer;
-      if (isBetaApk) {
+      if (false && isBetaApk) {
         appendCoreDumpLocally({
           provider: providerAdapter.providerId || 'unknown',
           sourceId: activeSource?.id || '',
