@@ -4,7 +4,7 @@ import { getCanonicalSourceKey, findPlayableSourceByKey } from './playerUtils.js
 const STREAM_PREFS_KEY = 'soulstash_stream_prefs';
 const STREAM_PREFS_OWNER_KEY = 'soulstash_stream_prefs_owner';
 const STREAM_PREFS_PENDING_KEY = 'soulstash_stream_prefs_pending';
-const ANIME_ID_CACHE_KEY = 'soulstash_anime_id_cache';
+const ANIME_ID_CACHE_KEY = 'soulstash_anime_id_cache_v2';
 
 const MAX_ITEM_STREAMS = 500;
 const MAX_SERIES_LAST = 300;

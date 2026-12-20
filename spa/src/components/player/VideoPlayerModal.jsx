@@ -983,38 +983,19 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       if (!list || !list.length) return null;
       const termNorms = searchTerms.map(norm).filter(Boolean);
 
-      // 1. Exact year + title match
-      if (year) {
-        const yearMatch = list.find((m) => {
-          const mYear = m.seasonYear || m.startDate?.year;
-          const matchesYear = mYear && Math.abs(mYear - year) <= 1;
-          const matchesName = termNorms.some((t) =>
-            norm(m.title?.english) === t || norm(m.title?.romaji) === t || norm(m.title?.native) === t
-          );
-          return matchesYear && matchesName;
-        });
-        if (yearMatch) return yearMatch;
-      }
-
-      // 2. Exact title match
-      const exactMatch = list.find((m) =>
-        termNorms.some((t) =>
-          norm(m.title?.english) === t || norm(m.title?.romaji) === t || norm(m.title?.native) === t
-        )
+      // Strict matching ONLY: require exact normalized title match (and ±1 year when year is known)
+      // so live-action movies like "Home Alone" NEVER falsely match random AniList entries (e.g. 8567).
+      const exactTitleMatch = (m) => termNorms.some((t) =>
+        norm(m.title?.english) === t || norm(m.title?.romaji) === t || norm(m.title?.native) === t
       );
-      if (exactMatch) return exactMatch;
-
-      // 3. Year match
       if (year) {
-        const yearMatch = list.find((m) => {
+        const yearAndTitle = list.find((m) => {
           const mYear = m.seasonYear || m.startDate?.year;
-          return mYear && Math.abs(mYear - year) <= 1;
+          return mYear && Math.abs(mYear - year) <= 1 && exactTitleMatch(m);
         });
-        if (yearMatch) return yearMatch;
+        return yearAndTitle || null;
       }
-
-      // 4. Return top search hit if non-empty
-      return list[0];
+      return list.find(exactTitleMatch) || null;
     };
 
     const fetchMultiNime = async (resolvedAnilistId) => {
@@ -2050,6 +2031,49 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     }));
   }, [probedLanguages, pushDevUiEvent]);
 
+  const extraUnifiedQualities = useMemo(() => {
+    const out = [];
+    const seen = new Set();
+    const curUrl = unifiedOverrideUrl || '';
+    // Prefer active server's variants first, then any probed server's qualities
+    const activeEntry = probedEntries.find((pe) =>
+      `probe-${pe.providerId}-${pe.serverId}` === activeServerId
+      || (curUrl && (pe.proxiedUrl === curUrl || pe.languages?.some((l) => l.proxiedUrl === curUrl)))
+    );
+    const pool = activeEntry ? [activeEntry, ...probedEntries.filter((p) => p !== activeEntry)] : probedEntries;
+    for (const pe of pool) {
+      const langVariants = Array.isArray(pe.languages) && pe.languages.length
+        ? pe.languages
+        : (Array.isArray(pe.qualities) ? pe.qualities.map((q) => ({ code: '', name: '', quality: q, proxiedUrl: pe.proxiedUrl, url: pe.manifestUrl })) : []);
+      for (const lv of langVariants) {
+        const q = String(lv.quality || pe.qualities?.[0] || pe.protocol?.toUpperCase() || '').trim();
+        if (!q || q.toUpperCase() === 'AUTO') continue;
+        const langTag = lv.name || lv.code || '';
+        const key = `${pe.serverId}:${q}:${lv.code || ''}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const targetUrl = lv.proxiedUrl || pe.proxiedUrl || lv.url || pe.manifestUrl;
+        if (!targetUrl) continue;
+        out.push({
+          id: key,
+          label: q,
+          value: [langTag, pe.serverLabel].filter(Boolean).join(' · '),
+          active: Boolean(curUrl && targetUrl === curUrl),
+          score: Number((q.match(/(\d{3,4})/) || [])[1] || (q.toUpperCase().includes('4K') ? 2160 : 0)),
+          onSelect: () => {
+            const qm = q.match(/(\d{3,4})/);
+            if (qm) preferredQualityRef.current = Number(qm[1]);
+            if (lv.code) setPreferredAudioLang(String(lv.code).toLowerCase());
+            setActiveServerId(`probe-${pe.providerId}-${pe.serverId}`);
+            setUnifiedError('');
+            setUnifiedOverrideUrl(targetUrl);
+          }
+        });
+      }
+    }
+    return out.sort((a, b) => (b.score - a.score) || ((a.active ? -1 : 0) - (b.active ? -1 : 0)));
+  }, [probedEntries, activeServerId, unifiedOverrideUrl]);
+
   const handleSelectMatrixServer = useCallback((srvId) => {
     setActiveServerId(srvId);
     setUnifiedError('');
@@ -2857,6 +2881,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   handleSelectSource(src);
                 }}
                 extraLanguages={unifiedOverrideUrl ? extraUnifiedLanguages : []}
+                extraQualities={unifiedOverrideUrl ? extraUnifiedQualities : []}
                 onOpenExternal={isBetaApk ? handleOpenExternalPlayer : null}
               />
             </div>

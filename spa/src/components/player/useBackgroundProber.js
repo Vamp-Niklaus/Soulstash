@@ -215,7 +215,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
     let startTimer = 0;
     let watchdogTimer = 0;
     const runSeq = ++runSeqRef.current;
-    const timeoutMs = pid === 'vidbolt' ? 16000 : 12000;
+    const timeoutMs = pid === 'vidbolt' ? 28000 : 15000;
 
     inFlightRef.current.add(flightKey);
     setOneState(pid, { state: 'loading', error: '', note: 'loading' });
@@ -283,15 +283,13 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
       const curSources = sourcesRef.current || [];
       onProbeEventRef.current?.({ type: 'extract_start', provider: pid, url: activeUrl, runSeq });
 
-      // Special instant direct API engine when user selects VIDOUT
+      // Special instant direct API engine when user selects VIDOUT;
+      // if Watchout2025 GitHub returns 404/empty (as seen in beta.16), fall through to WebView/wecollege.net!
       if (pid === 'vidout') {
         try {
           const items = await extractVidoutDirect(curReq);
           if (cancelled || runSeqRef.current !== runSeq) return;
-          if (!items.length) {
-            onProbeEventRef.current?.({ type: 'extract_done', provider: pid, count: 0, note: 'no-stream', ms: 0, logs: ['vidout_direct:empty'] });
-            finishRun('failed', { count: 0, note: 'no-stream', error: 'No streams returned' }, true);
-          } else {
+          if (items.length) {
             const enriched = await Promise.all(items.map(async (it) => {
               const meta = await fetchManifestMeta(it.proxiedUrl);
               const langs = (meta.languages || []).map((l) => ({
@@ -306,14 +304,12 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
             mergeEntries(enriched);
             onProbeEventRef.current?.({ type: 'extract_done', provider: pid, count: enriched.length, note: 'direct_ok', ms: 0, logs: [`vidout_direct:ok=${enriched.length}`] });
             finishRun('done', { count: enriched.length, note: 'direct_ok', error: '' }, true);
+            return;
           }
-        } catch (err) {
-          if (!cancelled && runSeqRef.current === runSeq) {
-            onProbeEventRef.current?.({ type: 'extract_err', provider: pid, err: String(err?.message || err) });
-            finishRun('failed', { count: 0, note: 'error', error: String(err?.message || err) }, true);
-          }
+          onProbeEventRef.current?.({ type: 'vidout_fallback_wv', provider: pid, logs: ['vidout_direct:empty->falling_back_to_webview'] });
+        } catch {
+          // fall through to WebView extractor
         }
-        return;
       }
 
       // Single-source extractor run (NO auto-advance to other sources!)

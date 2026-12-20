@@ -347,6 +347,16 @@ public class HeadlessExtractor {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (!active || request == null) return;
                 String u = request.getUrl() != null ? request.getUrl().toString() : "";
+                String lu = u.toLowerCase(Locale.ROOT);
+                // Filter out known ad/analytics tracker noise so real stream errors stand out
+                if (!request.isForMainFrame() && (
+                    lu.contains("cloudflareinsights") || lu.contains("mc.yandex") || lu.contains("clarity.ms")
+                    || lu.contains("google-analytics") || lu.contains("intellipopup") || lu.contains("whos.amung.us")
+                    || lu.contains("tagivi.com") || lu.contains("usrpubtrck") || lu.contains("yamaexchange")
+                    || lu.contains("veniammiscast") || lu.contains("dfnljvxvovsrp") || lu.contains("adeadissechl")
+                    || lu.contains("mehnjhabsx") || lu.contains("d3mr7y154d2qg5"))) {
+                    return;
+                }
                 String desc = (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M && error != null)
                     ? (error.getErrorCode() + ":" + error.getDescription()) : "err";
                 logLine("wv_err:main=" + request.isForMainFrame() + ":" + desc + ":" + shorten(u, 90));
@@ -386,22 +396,29 @@ public class HeadlessExtractor {
                 String earlyHook = "(function(){"
                     + "if(window.__ssHooked) return; window.__ssHooked=1;"
                     + "window.__ssDefaultResolveDone=false; window.__ssDiscoveredServers=[];"
+                    + "function srvFromUrl(u){"
+                    + "  var pm=u.match(/[?&]provider=([^&]+)/i); if(pm&&pm[1]) return decodeURIComponent(pm[1]);"
+                    + "  var wm=u.match(/wecollege\\.net\\/([^/]+)\\/sources/i); if(wm&&wm[1]) return wm[1];"
+                    + "  return '';"
+                    + "}"
+                    + "var apiRe=/\\/api\\/(resolve|source|sources|b\\/)|wecollege\\.net\\/[^/]+\\/sources/i;"
                     + "var _f=window.fetch;"
                     + "window.fetch=function(u,opts){"
                     + "  var us=typeof u==='string'?u:(u&&u.url)||'';"
-                    + "  if(/\\/api\\/(resolve|source|sources|b\\/)/i.test(us)){"
+                    + "  if(apiRe.test(us)){"
                     + "    try{ var hk=opts&&opts.headers?Object.keys(opts.headers instanceof Headers?Object.fromEntries(opts.headers.entries()):opts.headers).join(','):''; if(window.SoulstashExtractor) SoulstashExtractor.onLog('hook_req:'+us.slice(0,110)+'|hdrs='+hk); }catch(e){}"
                     + "  }"
                     + "  return _f.apply(this,arguments).then(function(r){"
-                    + "    if(/\\/api\\/(resolve|source|sources|b\\/)/i.test(us)){"
-                    + "      if(window.SoulstashExtractor) SoulstashExtractor.onLog('hook_res:'+us.slice(0,90)+'|http='+r.status);"
+                    + "    if(apiRe.test(us)){"
+                    + "      if(window.SoulstashExtractor) SoulstashExtractor.onLog('hook_res:'+us.slice(0,95)+'|http='+r.status);"
                     + "      if(r.ok && /\\/api\\/resolve/i.test(us)) window.__ssDefaultResolveDone=true;"
                     + "      r.clone().json().then(function(j){"
+                    + "        var srv=srvFromUrl(us)||((j&&typeof j.provider==='string')?j.provider:'')||((j&&typeof j.sourceId==='string')?j.sourceId:'');"
                     + "        if(j && typeof j==='object'){"
-                    + "          if(window.SoulstashExtractor) try{ SoulstashExtractor.onLog('hook_keys:'+Object.keys(j).join(',').slice(0,120)); }catch(e){}"
+                    + "          if(window.SoulstashExtractor) try{ SoulstashExtractor.onLog('hook_keys:'+srv+':'+Object.keys(j).join(',').slice(0,100)); }catch(e){}"
                     + "          if(Array.isArray(j.servers)) window.__ssDiscoveredServers=j.servers.map(function(s){return typeof s==='string'?s:(s&&(s.id||s.value||s.name))||'';}).filter(Boolean);"
                     + "        }"
-                    + "        if(window.__ssCollect) window.__ssCollect(j,'','','',0);"
+                    + "        if(window.__ssCollect) window.__ssCollect(j,srv,'','',0);"
                     + "      }).catch(function(){});"
                     + "    }"
                     + "    return r;"
@@ -638,7 +655,7 @@ public class HeadlessExtractor {
                 + "    var rec={id:s.id,name:s.name||s.id,attempt:1};"
                 + "    for(var att=1;att<=2;att++){"
                 + "      rec.attempt=att;"
-                + "      var t0=Date.now(); var ac=new AbortController(); var to=setTimeout(function(){ac.abort();},12000);"
+                + "      var t0=Date.now(); var ac=new AbortController(); var to=setTimeout(function(){ac.abort();},4500);"
                 + "      try{"
                 + "        var r=await of.call(window,target,{headers:base.headers,signal:ac.signal});"
                 + "        rec.http=r.status; rec.ms=Date.now()-t0; rec.retryAfter=r.headers.get('retry-after')||'';"
@@ -655,18 +672,19 @@ public class HeadlessExtractor {
                 + "          break;"
                 + "        } else {"
                 + "          rec.bodyHead=txt.slice(0,200);"
-                + "          if(r.status>=500&&att<2){await wait(2000);continue;}"
+                + "          if(r.status>=500&&att<2){await wait(1500);continue;}"
                 + "          break;"
                 + "        }"
                 + "      }catch(e){"
                 + "        rec.ms=Date.now()-t0; rec.error=String(e&&e.name||e);"
-                + "        if(att<2){await wait(2000);continue;}"
+                + "        if(rec.error==='AbortError') break;"
+                + "        if(att<2){await wait(1500);continue;}"
                 + "      }finally{clearTimeout(to);}"
                 + "    }"
                 + "    out.push(rec);"
                 + "    send({type:'vb_srv',rec:rec});"
                 + "    if(rec.http===429){send({type:'vb_rate_limited',serverId:s.id});break;}"
-                + "    if(idx<srvs.length-1) await wait(600);"
+                + "    if(idx<srvs.length-1) await wait(350);"
                 + "  }"
                 + "  send({type:'vb_done',title:vb.title||null,servers:out});"
                 + "})();"
@@ -855,7 +873,7 @@ public class HeadlessExtractor {
 
     public void extract(String provider, String url, String mediaType, String tmdbId, int season, int episode, int timeoutMs, Callback callback) {
         final int gen = generation.incrementAndGet();
-        final int clampedTimeout = Math.max(5000, Math.min(timeoutMs > 0 ? timeoutMs : 15000, 22000));
+        final int clampedTimeout = Math.max(5000, Math.min(timeoutMs > 0 ? timeoutMs : 15000, 32000));
 
         mainHandler.post(() -> {
             cancelInternal(false, false, "new_generation");
@@ -1347,9 +1365,9 @@ public class HeadlessExtractor {
     private String buildDfsClickerJs() {
         return "function runDfsClicker(){"
             + "if(window.__ssDfsRunning) return; window.__ssDfsRunning=1;"
-            + "var clicked=new WeakSet(); var stack=[]; var clicks=0; var MAX_CLICKS=16; var MAX_DEPTH=3;"
-            + "var ALLOW=/server|source|provider|mirror|cloud|quality|setting|gear|cog|host|stream|audio|lang|menu|switch|select|orion|atlas|comet|quantum|vega|stray|bigbang|alpha|beta|gamma|omega|titan|lyra|nova|nexus|hls|mp4|1080|720|4k/i;"
-            + "var DENY=/close|dismiss|cancel|back|exit|share|download|cast|airplay|pip|picture|fullscreen|mute|volume|unmute|seek|rewind|forward|skip|pause|play\\b|sponsor|donate|discord|telegram|twitter|reddit|login|sign|report|ad\\b|cookie|accept/i;"
+            + "var clicked=new WeakSet(); var stack=[]; var clicks=0; var MAX_CLICKS=10; var MAX_DEPTH=2;"
+            + "var ALLOW=/server|source|provider|mirror|cloud|quality & server|setting|gear|cog|host|stream|switch|orion|atlas|comet|quantum|vega|stray|bigbang|alpha|beta|gamma|omega|titan|lyra|nova|nexus|zephyr|cinematic|theatrical|miami|reno|vegas|chicago|nashville|boise/i;"
+            + "var DENY=/close|dismiss|cancel|back|exit|share|download|cast|airplay|pip|picture|fullscreen|mute|volume|unmute|seek|rewind|forward|skip|pause|play\\b|sponsor|donate|discord|telegram|twitter|reddit|login|sign|report|ad\\b|cookie|accept|all settings|audio default|subtitles off|^(auto|1080p|720p|480p|360p|4k)$/i;"
             + "function isVisible(el){"
             + "  try{ var r=el.getBoundingClientRect(); if(r.width<14||r.height<14) return false;"
             + "  var cs=getComputedStyle(el); if(cs.display==='none'||cs.visibility==='hidden'||parseFloat(cs.opacity)<0.05) return false; return true; }catch(e){return false;}"

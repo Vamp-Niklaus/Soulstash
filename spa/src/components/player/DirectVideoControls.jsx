@@ -117,7 +117,7 @@ function readFavSources() {
   }
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], onOpenExternal = null }) {
+export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], onOpenExternal = null }) {
   const [screenLocked, setScreenLocked] = useState(false);
   const [seenServerCount, setSeenServerCount] = useState(servers.length);
   const [favSources, setFavSources] = useState(readFavSources);
@@ -564,14 +564,20 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     },
     quality: {
       title: 'Quality',
-      items: qualityLevels.length === 0 ? [] : [
+      items: qualityLevels.length > 0 ? [
         { label: 'Auto', active: !hls || hls.currentLevel === -1, onSelect: () => { if (hls) hls.currentLevel = -1; } },
         ...qualityLevels.map((level, i) => ({
           label: levelLabel(level),
           active: hls?.currentLevel === i,
           onSelect: () => { if (hls) hls.currentLevel = i; }
         }))
-      ]
+      ] : extraQualities.map((q) => ({
+        id: q.id,
+        label: q.label,
+        value: q.value,
+        active: Boolean(q.active),
+        onSelect: q.onSelect
+      }))
     },
     servers: {
       title: 'Servers',
