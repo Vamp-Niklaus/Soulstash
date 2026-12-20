@@ -955,7 +955,7 @@ public class HeadlessExtractor {
     }
 
     private static final Pattern VB_SERVERS_JSON = Pattern.compile("window\\.__VB__\\s*=\\s*(\\{.*?\\});", Pattern.DOTALL);
-    private static final Pattern VB_TOK_PATTERN = Pattern.compile("window\\.__vbTok\\s*=\\s*\"([^\"]+)\"");
+    private static final Pattern VB_TOK_PATTERN = Pattern.compile("window\\.__vbTok\\s*=\\s*[\"']([^\"']+)[\"']");
 
     private void extractVidBoltDirect(int gen, String targetUrl, String mediaType, String tmdbId, int season, int episode) {
         new Thread(() -> {
@@ -965,6 +965,7 @@ public class HeadlessExtractor {
 
             String html = "";
             int htmlCode = 0;
+            long hStart = System.currentTimeMillis();
             java.net.HttpURLConnection conn = null;
             try {
                 conn = (java.net.HttpURLConnection) new java.net.URL(targetUrl).openConnection();
@@ -977,7 +978,7 @@ public class HeadlessExtractor {
                 conn.setRequestProperty("Sec-Fetch-Dest", "iframe");
                 conn.setRequestProperty("Sec-Fetch-Mode", "navigate");
                 conn.setRequestProperty("Sec-Fetch-Site", "cross-site");
-                logLine("vb_fetch_start:" + shorten(targetUrl, 120));
+                logLine("vb_fetch_start:" + shorten(targetUrl, 120) + ":hdrs=[User-Agent,Referer,Accept,Sec-Fetch-Dest,Sec-Fetch-Mode,Sec-Fetch-Site]");
                 htmlCode = conn.getResponseCode();
                 java.io.InputStream is = (htmlCode >= 200 && htmlCode < 400) ? conn.getInputStream() : conn.getErrorStream();
                 if (is != null) {
@@ -996,6 +997,14 @@ public class HeadlessExtractor {
 
             if (!active || activeGen != gen) {
                 emitLive("log", "vidbolt", "vb_abort:gen_changed:gen=" + gen);
+                return;
+            }
+
+            long hMs = System.currentTimeMillis() - hStart;
+            if (htmlCode == 403 || htmlCode == 404) {
+                logLine("vb_html:http=" + htmlCode + ":ms=" + hMs + ":bytes=" + html.length() + ":body=" + shorten(html.replaceAll("\\s+", " "), 200));
+                final int fCode = htmlCode;
+                mainHandler.post(() -> finishJob(gen, false, "failed:blocked:" + fCode));
                 return;
             }
 
@@ -1042,29 +1051,33 @@ public class HeadlessExtractor {
                 }
             }
 
-            logLine("vb_html:http=" + htmlCode + ":tok=" + (!tok.isEmpty()) + ":srvs=" + TextUtils.join(",", serverIds) + ":q=" + baseQuery);
+            logLine("vb_html:http=" + htmlCode + ":ms=" + hMs + ":bytes=" + html.length() + ":tok=" + (!tok.isEmpty()) + ":srvs=" + TextUtils.join(",", serverIds) + ":q=" + baseQuery);
 
-            if (tok.isEmpty() || serverIds.isEmpty()) {
+            if (tok.isEmpty() || serverIds.isEmpty() || baseQuery.isEmpty()) {
+                logLine("vb_html_body:" + shorten(html.replaceAll("\\s+", " "), 200));
                 final int fHtmlCode = htmlCode;
                 mainHandler.post(() -> finishJob(gen, false, "vb_html_" + fHtmlCode));
                 return;
             }
 
-            if (baseQuery.isEmpty()) {
-                String tType = "tv".equalsIgnoreCase(mediaType) ? "tv" : "movie";
-                baseQuery = "type=" + tType + "&id=" + tmdbId
-                    + (season > 0 && episode > 0 ? ("&season=" + season + "&episode=" + episode) : "");
-            }
-
             int okServers = 0;
+            int emptyServers = 0;
+            int blockedServers = 0;
             for (int i = 0; i < serverIds.size(); i++) {
                 if (!active || activeGen != gen) {
-                emitLive("log", "vidbolt", "vb_abort:gen_changed:gen=" + gen);
-                return;
-            }
+                    emitLive("log", "vidbolt", "vb_abort:gen_changed:gen=" + gen);
+                    return;
+                }
                 String sid = serverIds.get(i);
                 String sname = serverNames.get(i);
                 String apiUrl = fOrigin + "/api/resolve?" + baseQuery + "&hevc=0&only=" + sid;
+                long sStart = System.currentTimeMillis();
+                int code = 0;
+                int bodyBytes = 0;
+                int addedCount = 0;
+                String keysStr = "";
+                String outcome = "error";
+                String body = "";
                 java.net.HttpURLConnection sc = null;
                 try {
                     sc = (java.net.HttpURLConnection) new java.net.URL(apiUrl).openConnection();
@@ -1078,9 +1091,11 @@ public class HeadlessExtractor {
                     sc.setRequestProperty("Sec-Fetch-Dest", "empty");
                     sc.setRequestProperty("Sec-Fetch-Mode", "cors");
                     sc.setRequestProperty("Sec-Fetch-Site", "same-origin");
-                    int code = sc.getResponseCode();
+                    if (i == 0) {
+                        logLine("vb_resolve_first:" + shorten(apiUrl, 120) + ":hdrs=[User-Agent,Referer,x-vb-token,Accept,Sec-Fetch-Dest,Sec-Fetch-Mode,Sec-Fetch-Site]");
+                    }
+                    code = sc.getResponseCode();
                     java.io.InputStream is = (code >= 200 && code < 400) ? sc.getInputStream() : sc.getErrorStream();
-                    String body = "";
                     if (is != null) {
                         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
                         byte[] buf = new byte[8192];
@@ -1088,11 +1103,15 @@ public class HeadlessExtractor {
                         while ((n = is.read(buf)) != -1 && bos.size() < 256 * 1024) bos.write(buf, 0, n);
                         is.close();
                         body = bos.toString("UTF-8");
+                        bodyBytes = body.length();
                     }
                     if (code == 200 && !body.isEmpty()) {
                         JSONObject j = new JSONObject(body);
+                        List<String> kList = new ArrayList<>();
+                        java.util.Iterator<String> it = j.keys();
+                        while (it.hasNext() && kList.size() < 10) kList.add(it.next());
+                        keysStr = TextUtils.join(",", kList);
                         JSONObject streamObj = j.optJSONObject("stream");
-                        int addedCount = 0;
                         if (streamObj != null) {
                             JSONArray sources = streamObj.optJSONArray("sources");
                             if (sources != null) {
@@ -1122,25 +1141,60 @@ public class HeadlessExtractor {
                                 }
                             }
                         }
-                        if (addedCount > 0) okServers++;
-                        logLine("vb_srv:" + sid + ":http=" + code + ":sources=" + addedCount);
+                        if (addedCount > 0) {
+                            outcome = "ok";
+                            okServers++;
+                        } else {
+                            outcome = "empty";
+                            emptyServers++;
+                        }
+                    } else if (code == 403 || code == 429) {
+                        outcome = "blocked";
+                        blockedServers++;
                     } else {
-                        logLine("vb_srv:" + sid + ":http=" + code + ":body=" + shorten(body.replaceAll("\\s+", " "), 100));
+                        outcome = "error";
                     }
+                } catch (java.net.SocketTimeoutException te) {
+                    outcome = "timeout";
                 } catch (Exception e) {
-                    logLine("vb_srv:" + sid + ":err=" + shorten(String.valueOf(e.getMessage()), 100));
+                    outcome = "error";
+                    body = String.valueOf(e.getMessage());
                 } finally {
                     if (sc != null) try { sc.disconnect(); } catch (Exception ignored) {}
                 }
+
+                long sMs = System.currentTimeMillis() - sStart;
+                String httpDisp = code > 0 ? String.valueOf(code) : outcome;
+                logLine("vidbolt:" + sid + ":a1:http=" + httpDisp + ":ms=" + sMs + ":bytes=" + bodyBytes + ":keys=" + keysStr + ":sources=" + addedCount + ":outcome=" + outcome);
+                if (!"ok".equals(outcome) && !"empty".equals(outcome) && !body.isEmpty()) {
+                    logLine("vidbolt:" + sid + ":body=" + shorten(body.replaceAll("\\s+", " "), 200));
+                }
+
+                JSObject soJs = new JSObject();
+                soJs.put("sourceId", "vidbolt");
+                soJs.put("serverId", sid);
+                soJs.put("serverName", sname);
+                soJs.put("status", outcome);
+                soJs.put("http", code);
+                soJs.put("ms", sMs);
+                soJs.put("bytes", bodyBytes);
+                soJs.put("sources", addedCount);
+                soJs.put("lastError", ("ok".equals(outcome) || "empty".equals(outcome)) ? "" : ("http-" + httpDisp));
+                synchronized (lock) {
+                    capturedServerOutcomes.add(soJs);
+                }
+
+                if (code == 429) {
+                    logLine("vb_rate_limited:" + sid);
+                    break;
+                }
                 if (i < serverIds.size() - 1) {
-                    try { Thread.sleep(150); } catch (InterruptedException ignored) {}
+                    try { Thread.sleep(600); } catch (InterruptedException ignored) {}
                 }
             }
 
-            final int fOk = okServers;
-            final int fTotal = serverIds.size();
-            logLine("vb_done:ok=" + fOk + "/" + fTotal);
-            mainHandler.post(() -> finishJob(gen, !capturedStreams.isEmpty(), !capturedStreams.isEmpty() ? "vb_direct_ok" : "vb_no_stream"));
+            logLine("vb_done:ok=" + okServers + ":empty=" + emptyServers + ":blocked=" + blockedServers);
+            mainHandler.post(() -> finishJob(gen, !capturedStreams.isEmpty(), !capturedStreams.isEmpty() ? "vb_direct_ok" : "vb_empty"));
         }).start();
     }
 
