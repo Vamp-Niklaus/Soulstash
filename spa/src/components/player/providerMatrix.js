@@ -274,6 +274,102 @@ export const PROVIDER_MATRIX = {
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
   },
 
+  multinime: {
+    id: 'multinime',
+    label: 'MultiNime',
+    priority: 65,
+    embedHosts: ['multinime', 'flixcloud', 'anihdplay'],
+    manifestPatterns: [/\.m3u8/i, /\.mp4/i],
+    subtitlePatterns: [/\.vtt/i, /\.srt/i],
+    serverApiPatterns: [/\/api\//i],
+    requiredHeaders: {},
+    protocol: 'hls',
+    telemetryDialect: 'none',
+    knownServers: [],
+    externalSubtitles: [],
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
+  },
+
+  h1: {
+    id: 'h1',
+    label: 'H1',
+    priority: 74,
+    embedHosts: ['filesforever', 'smwh', 'streamwish', 'hglink', 'swishsrv'],
+    manifestPatterns: [/\.m3u8/i, /\.mp4/i],
+    subtitlePatterns: [/\.vtt/i, /\.srt/i],
+    serverApiPatterns: [],
+    requiredHeaders: {},
+    protocol: 'hls',
+    telemetryDialect: 'none',
+    knownServers: [],
+    externalSubtitles: [],
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
+  },
+
+  h2: {
+    id: 'h2',
+    label: 'H2',
+    priority: 73,
+    embedHosts: ['rpmshre', 'rpmshare', 'rpmvid', 'rpmplay'],
+    manifestPatterns: [/\.m3u8/i, /\.mp4/i],
+    subtitlePatterns: [/\.vtt/i, /\.srt/i],
+    serverApiPatterns: [],
+    requiredHeaders: {},
+    protocol: 'hls',
+    telemetryDialect: 'none',
+    knownServers: [],
+    externalSubtitles: [],
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
+  },
+
+  h3: {
+    id: 'h3',
+    label: 'H3',
+    priority: 72,
+    embedHosts: ['upnshr', 'upns.one', 'upnshare', 'uns.bio'],
+    manifestPatterns: [/\.m3u8/i, /\.mp4/i],
+    subtitlePatterns: [/\.vtt/i, /\.srt/i],
+    serverApiPatterns: [],
+    requiredHeaders: {},
+    protocol: 'hls',
+    telemetryDialect: 'none',
+    knownServers: [],
+    externalSubtitles: [],
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
+  },
+
+  h4: {
+    id: 'h4',
+    label: 'H4',
+    priority: 71,
+    embedHosts: ['strmp2', 'streamp2p', 'p2pplay'],
+    manifestPatterns: [/\.m3u8/i, /\.mp4/i],
+    subtitlePatterns: [/\.vtt/i, /\.srt/i],
+    serverApiPatterns: [],
+    requiredHeaders: {},
+    protocol: 'hls',
+    telemetryDialect: 'none',
+    knownServers: [],
+    externalSubtitles: [],
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
+  },
+
+  h5: {
+    id: 'h5',
+    label: 'H5',
+    priority: 70,
+    embedHosts: ['flls', 'filelions', 'vidhide', 'minochinos'],
+    manifestPatterns: [/\.m3u8/i, /\.mp4/i],
+    subtitlePatterns: [/\.vtt/i, /\.srt/i],
+    serverApiPatterns: [],
+    requiredHeaders: {},
+    protocol: 'hls',
+    telemetryDialect: 'none',
+    knownServers: [],
+    externalSubtitles: [],
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
+  },
+
   vidsrc_pm: {
     id: 'vidsrc_pm',
     label: 'VidSrc PM',
@@ -296,7 +392,7 @@ export const PROVIDER_MATRIX = {
     id: 'framextv',
     label: 'FrameXTV',
     priority: 50,
-    embedHosts: ['framextv.cc', 'vidly.pro'],
+    embedHosts: ['framextv.cc', 'framextv.app', 'vidly.pro'],
     manifestPatterns: [/api\.rousav\.tech\/p\/.*\/(master|video|playlist)/i, /\.m3u8/i],
     subtitlePatterns: [/simp\.rousav\.tech\/.*\/subs\/.*\.vtt/i, /\.vtt/i, /\.srt/i],
     serverApiPatterns: [/vidly\.pro\/api\/sources/i],
@@ -408,9 +504,24 @@ export function resolveProviderConfig(sourceOrUrl) {
     const cfgLabelNorm = cfg.label.toLowerCase().replace(/[^a-z0-9]+/g, '');
     if (normalizedId && normalizedId.includes(cfgIdNorm)) return cfg;
     if (normalizedLabel && normalizedLabel.includes(cfgLabelNorm)) return cfg;
-    if (host && cfg.embedHosts.some((h) => host === h.replace(/^www\./, '') || host.endsWith('.' + h.replace(/^www\./, '')))) {
+    if (host && cfg.embedHosts.some((h) => host === h.replace(/^www\./, '') || host.endsWith('.' + h.replace(/^www\./, '')) || host.includes(h.replace(/^www\./, '')))) {
       return cfg;
     }
+  }
+  // Never leave non-YouTube embed sources unextracted as inert 'generic':
+  // build a dynamic host-scoped config with real Referer/Origin headers!
+  if (host && !/youtube|youtu\.be/i.test(host)) {
+    const origin = `https://${host}`;
+    const core = host.split('.')[0].replace(/[^a-z0-9]/gi, '') || 'source';
+    return {
+      ...PROVIDER_MATRIX.generic,
+      id: core.toLowerCase(),
+      label: label || (core.charAt(0).toUpperCase() + core.slice(1)),
+      protocol: 'hls',
+      embedHosts: [host],
+      requiredHeaders: { referer: `${origin}/`, origin },
+      capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
+    };
   }
   return PROVIDER_MATRIX.generic;
 }

@@ -120,6 +120,25 @@ function readFavSources() {
 export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], onOpenExternal = null, statusText = '', statusToast = '' }) {
   const [screenLocked, setScreenLocked] = useState(false);
   const [brightnessPct, setBrightnessPct] = useState(100);
+  const [subOffsetSec, setSubOffsetSec] = useState(0);
+  const lastAppliedSubOffsetRef = useRef(0);
+  const applySubOffset = (nextOffset) => {
+    const clamped = Math.max(-10, Math.min(10, Math.round(nextOffset * 2) / 2));
+    const delta = clamped - lastAppliedSubOffsetRef.current;
+    lastAppliedSubOffsetRef.current = clamped;
+    setSubOffsetSec(clamped);
+    const vEl = videoRef.current;
+    if (!vEl?.textTracks || Math.abs(delta) < 0.001) return;
+    try {
+      for (const track of Array.from(vEl.textTracks)) {
+        if (!track.cues) continue;
+        for (const cue of Array.from(track.cues)) {
+          cue.startTime = Math.max(0, cue.startTime + delta);
+          cue.endTime = Math.max(0, cue.endTime + delta);
+        }
+      }
+    } catch { /* ignore immutable cues */ }
+  };
   const [volumeToastPct, setVolumeToastPct] = useState(null);
   const volumeToastTimerRef = useRef(0);
   const showVolumeToast = (pct) => {
@@ -667,20 +686,43 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     return () => ov.removeEventListener('ss-close-menu', onCloseMenu);
   }, []);
 
+  // Auto-close dropdown whenever focus leaves both the dropdown AND its trigger button
+  useEffect(() => {
+    if (!menu) return undefined;
+    const onFocusIn = (e) => {
+      const t = e.target;
+      if (!t || !overlayRef.current) return;
+      if (t.closest?.('[data-direct-menu]')) return;
+      if (t.getAttribute?.('aria-expanded') === 'true') return;
+      setMenu(null);
+    };
+    document.addEventListener('focusin', onFocusIn, true);
+    return () => document.removeEventListener('focusin', onFocusIn, true);
+  }, [menu]);
+
   const menus = {
     subtitles: {
       title: 'Subtitles',
-      items: subtitleTracks.length === 0 ? [] : [
+      items: [
         {
-          label: 'Off',
-          active: !activeSubtitle,
-          onSelect: () => subtitleTracks.forEach((t) => { t.mode = 'disabled'; })
+          label: 'Sync',
+          value: `‹ ${subOffsetSec > 0 ? `+${subOffsetSec.toFixed(1)}` : subOffsetSec.toFixed(1)}s ›`,
+          keepOpen: true,
+          onSelect: () => applySubOffset(subOffsetSec >= 10 ? 0 : subOffsetSec + 0.5),
+          onStep: (d) => applySubOffset(subOffsetSec + d * 0.5)
         },
-        ...subtitleTracks.map((t, i) => ({
-          label: t.label || t.language || `Track ${i + 1}`,
-          active: t.mode === 'showing',
-          onSelect: () => subtitleTracks.forEach((x) => { x.mode = x === t ? 'showing' : 'disabled'; })
-        }))
+        ...(subtitleTracks.length > 0 ? [
+          {
+            label: 'Off',
+            active: !activeSubtitle,
+            onSelect: () => subtitleTracks.forEach((t) => { t.mode = 'disabled'; })
+          },
+          ...subtitleTracks.map((t, i) => ({
+            label: t.label || t.language || `Track ${i + 1}`,
+            active: t.mode === 'showing',
+            onSelect: () => subtitleTracks.forEach((x) => { x.mode = x === t ? 'showing' : 'disabled'; })
+          }))
+        ] : [])
       ]
     },
     audio: {
@@ -1023,15 +1065,17 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
               <i className="fas fa-layer-group text-sm sm:text-base text-white" />
             </button>
           )}
-          <button
-            type="button"
-            className={TOP_ICON_BTN}
-            title="Lock screen"
-            aria-label="Lock screen"
-            onClick={() => { setMenu(null); setScreenLocked(true); }}
-          >
-            <i className="fas fa-lock text-sm sm:text-base text-white" />
-          </button>
+          {!isTv && (
+            <button
+              type="button"
+              className={TOP_ICON_BTN}
+              title="Lock screen"
+              aria-label="Lock screen"
+              onClick={() => { setMenu(null); setScreenLocked(true); }}
+            >
+              <i className="fas fa-lock text-sm sm:text-base text-white" />
+            </button>
+          )}
           <button
             type="button"
             className={TOP_ICON_BTN}
