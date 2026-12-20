@@ -25,6 +25,7 @@ import { restoreAppOrientation } from '../../utils/rotation.js';
 import {
   DevSniffer,
   appendCoreDumpLocally,
+  cancelProviderExtraction,
   drainNativeSnifferLogs,
   isNativeApk,
   openExternalVideoPlayer,
@@ -438,6 +439,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       try {
         window.history.back();
       } catch (e) {}
+    }
+    if (isNativeApk()) {
+      cancelProviderExtraction('modal_unmount').catch(() => {});
     }
     if (onCloseRef.current) {
       onCloseRef.current();
@@ -2846,6 +2850,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onRetrySource={(src) => retrySource(src)}
                 activeSourceUrl={activeUrl}
                 onSelectSource={(src, grp) => {
+                  if (isBetaApk) cancelProviderExtraction('user_switch_source').catch(() => {});
                   if (grp) setSelectedGroup(grp);
                   setUnifiedOverrideUrl('');
                   setUnifiedError('');
@@ -3205,6 +3210,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                       data-player-source="true"
                       data-active-source={isActive}
                       onClick={() => {
+                        if (isBetaApk) cancelProviderExtraction('user_switch_source').catch(() => {});
                         handleSelectSource(source);
                         setMenuOpen(false);
                       }}
