@@ -2021,7 +2021,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, [providerAdapter.servers, providerAdapter.providerId, providerAdapter.providerLabel, probedEntries]);
 
   const extraUnifiedLanguages = useMemo(() => {
-    return (probedLanguages || []).map((lang) => ({
+    const base = (probedLanguages || []).map((lang) => ({
       code: lang.code,
       name: lang.name,
       quality: lang.quality || '',
@@ -2044,7 +2044,31 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         });
       }
     }));
-  }, [probedLanguages, pushDevUiEvent, preserveCurrentTime]);
+    // Include ALL other probed servers that didn't report a language tag (e.g. Fetch1, Quantum, Prd)
+    // as "Default" with their highest available quality so users can see & switch every server in Audio tab!
+    const serversWithLang = new Set(base.map((x) => String(x.sourceLabel || '').toLowerCase()).filter(Boolean));
+    for (const pe of (probedEntries || [])) {
+      const sLabel = String(pe?.serverLabel || '').trim();
+      if (!sLabel || serversWithLang.has(sLabel.toLowerCase())) continue;
+      const playUrl = pe.proxiedUrl || pe.manifestUrl;
+      if (!playUrl) continue;
+      const maxQ = pe.qualities?.[0] || pe.protocol?.toUpperCase() || '';
+      serversWithLang.add(sLabel.toLowerCase());
+      base.push({
+        code: 'default',
+        name: 'Default',
+        quality: maxQ,
+        sourceLabel: sLabel,
+        onSelect: () => {
+          preserveCurrentTime();
+          setActiveServerId(`probe-${pe.providerId}-${pe.serverId}`);
+          setUnifiedError('');
+          setUnifiedOverrideUrl(playUrl);
+        }
+      });
+    }
+    return base;
+  }, [probedLanguages, probedEntries, pushDevUiEvent, preserveCurrentTime]);
 
   const extraUnifiedQualities = useMemo(() => {
     const out = [];
@@ -2849,6 +2873,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   onPause={() => setIsDirectVideoPlaying(false)}
                   onWaiting={() => setIsStreamLoading(true)}
                   onEnded={() => advanceToNextEpisodeOrRemove(request)}
+                  onError={(code) => {
+                    setIsStreamLoading(false);
+                    setSwitchStatus('');
+                    const nextAlt = displayedSources.find((s) => s.url && s.url !== activeUrl && !failedUrls.has(s.url) && !/youtube|youtu\.be/i.test(s.url));
+                    if (nextAlt) {
+                      setFailedUrls((prev) => new Set(prev).add(activeUrl));
+                      showSwitchToast(`YouTube blocked (${code}) — switching to ${nextAlt.label || 'next source'}`, 3500);
+                      handleSelectSource(nextAlt);
+                    }
+                  }}
                 />
               ) : (
               <video

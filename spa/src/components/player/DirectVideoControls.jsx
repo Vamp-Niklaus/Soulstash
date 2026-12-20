@@ -706,9 +706,10 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       items: [
         {
           label: 'Sync',
-          value: `‹ ${subOffsetSec > 0 ? `+${subOffsetSec.toFixed(1)}` : subOffsetSec.toFixed(1)}s ›`,
+          isSyncRow: true,
+          syncText: `${subOffsetSec > 0 ? `+${subOffsetSec.toFixed(1)}` : subOffsetSec.toFixed(1)}s`,
           keepOpen: true,
-          onSelect: () => applySubOffset(subOffsetSec >= 10 ? 0 : subOffsetSec + 0.5),
+          onSelect: () => {},
           onStep: (d) => applySubOffset(subOffsetSec + d * 0.5)
         },
         ...(subtitleTracks.length > 0 ? [
@@ -748,20 +749,31 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           };
         });
         const remoteItems = (extraLanguages || []).map((lang) => {
-          const nl = normalizeLanguage(lang.code, lang.name);
+          const isUnknown = !lang.code || lang.code === 'default' || lang.code === 'und';
+          const nl = isUnknown ? { code: 'zz', name: lang.name || 'Default' } : normalizeLanguage(lang.code, lang.name);
           return {
             code: nl.code,
             label: nl.name,
+            serverKey: String(lang.sourceLabel || '').toLowerCase(),
             quality: lang.quality || '',
-            value: [lang.quality, lang.sourceLabel].filter(Boolean).join(' · '),
+            value: [lang.sourceLabel, lang.quality].filter(Boolean).join(' · '),
             active: false,
             isLocal: false,
             onSelect: () => { lang.onSelect?.(); }
           };
         });
-        // Merge & group ALL Hindi together, ALL English together, then A-Z; highest quality first within each language!
-        return [...localItems, ...remoteItems].sort((a, b) => {
-          const rank = (x) => (x.code === 'hi' ? 0 : x.code === 'en' ? 1 : 2);
+        // Deduplicate by (language, server), keeping ONLY the highest quality available per pair!
+        const bestRemoteByKey = new Map();
+        for (const it of remoteItems) {
+          const k = `${it.code}:${it.serverKey}`;
+          const prev = bestRemoteByKey.get(k);
+          if (!prev || qualNum(it.quality) > qualNum(prev.quality)) {
+            bestRemoteByKey.set(k, it);
+          }
+        }
+        // Merge & group Hindi first, English second, then A-Z, then Default/unknown at bottom; highest quality first!
+        return [...localItems, ...Array.from(bestRemoteByKey.values())].sort((a, b) => {
+          const rank = (x) => (x.code === 'hi' ? 0 : x.code === 'en' ? 1 : x.code === 'zz' ? 3 : 2);
           const rDiff = rank(a) - rank(b);
           if (rDiff !== 0) return rDiff;
           const nDiff = a.label.localeCompare(b.label);
@@ -1142,7 +1154,27 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
                   className="flex flex-1 min-w-0 items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 sm:py-2 text-left transition-all hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]"
                 >
                   <span className={`truncate ${item.active ? 'font-bold text-[#3b82f6]' : 'text-white'}`}>{item.label}</span>
-                  {item.value !== undefined ? (
+                  {item.isSyncRow ? (
+                    <span className="flex shrink-0 items-center gap-2 text-[11px] font-semibold text-white">
+                      <span
+                        role="button"
+                        aria-label="Sync minus 0.5s"
+                        onClick={(e) => { e.stopPropagation(); item.onStep?.(-1); }}
+                        className="flex h-6 w-7 items-center justify-center rounded bg-white/15 hover:bg-white/25 text-white"
+                      >
+                        −
+                      </span>
+                      <span className="min-w-[42px] text-center text-[#3b82f6]">{item.syncText}</span>
+                      <span
+                        role="button"
+                        aria-label="Sync plus 0.5s"
+                        onClick={(e) => { e.stopPropagation(); item.onStep?.(1); }}
+                        className="flex h-6 w-7 items-center justify-center rounded bg-white/15 hover:bg-white/25 text-white"
+                      >
+                        +
+                      </span>
+                    </span>
+                  ) : item.value !== undefined ? (
                     <span className={`shrink-0 text-[10px] font-semibold ${
                       item.statusState === 'failed' ? 'text-rose-400'
                         : item.statusState === 'loading' ? 'text-amber-300'
@@ -1173,9 +1205,11 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
                     aria-label={item.fav ? 'Remove favorite source' : 'Favorite source'}
                     onClick={(e) => {
                       e.stopPropagation();
+                      const btn = e.currentTarget;
                       item.onToggleFav();
+                      window.requestAnimationFrame(() => btn?.focus?.({ preventScroll: true }));
                     }}
-                    className={`shrink-0 rounded p-1.5 text-[11px] hover:bg-white/10 ${item.fav ? 'text-amber-400' : 'text-white/35'}`}
+                    className={`shrink-0 rounded-full p-1.5 text-[11px] hover:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${item.fav ? 'text-amber-400' : 'text-white/45'}`}
                   >
                     <i className={`${item.fav ? 'fas' : 'far'} fa-star`} />
                   </button>
