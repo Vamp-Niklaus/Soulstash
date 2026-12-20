@@ -139,13 +139,21 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
   const [probeStatus, setProbeStatus] = useState({ active: false, currentLabel: '', providerId: '', done: 0, total: 1 });
   const [retryNonce, setRetryNonce] = useState(0);
 
+  const inFlightRef = useRef(new Set());
   const doneProvidersRef = useRef(new Set());
+  const runSeqRef = useRef(0);
+  const requestRef = useRef(request);
+  const sourcesRef = useRef(sources);
+  const activeCfgRef = useRef(null);
   const onProbeEventRef = useRef(onProbeEvent);
+  requestRef.current = request;
+  sourcesRef.current = sources;
   onProbeEventRef.current = onProbeEvent;
 
   useEffect(() => {
     const cached = readCache(cKey);
     setProbedEntries(cached);
+    inFlightRef.current.clear();
     const cachedProvs = new Set(cached.map((e) => e.providerId));
     doneProvidersRef.current = cachedProvs;
     const initStates = {};
@@ -180,27 +188,62 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
       ? target
       : (target ? resolveProviderConfig(target).id : resolveProviderConfig(activeUrl).id);
     if (!pid) return;
+    inFlightRef.current.delete(`${cKey}|${pid}`);
     doneProvidersRef.current.delete(pid);
     setOneState(pid, { state: 'idle', error: '', note: '' });
     setRetryNonce((n) => n + 1);
-  }, [activeUrl, setOneState]);
+  }, [activeUrl, cKey, setOneState]);
 
   const activeCfg = useMemo(() => (activeUrl ? resolveProviderConfig(activeUrl) : null), [activeUrl]);
+  activeCfgRef.current = activeCfg;
   const activeRunKey = useMemo(() => {
     if (!enabled || !isNativeApk() || !activeUrl || !activeCfg) return '';
     return `${cKey}|${activeCfg.id}|${activeUrl}|r${retryNonce}`;
   }, [enabled, cKey, activeCfg, activeUrl, retryNonce]);
 
   useEffect(() => {
-    if (!activeRunKey || !enabled || !isNativeApk() || !activeCfg) return undefined;
-    if (activeCfg.captcha || activeCfg.id === 'generic' || activeCfg.id === 'kartoons') return undefined;
-    if (doneProvidersRef.current.has(activeCfg.id)) return undefined;
+    const cfg = activeCfgRef.current;
+    if (!activeRunKey || !enabled || !isNativeApk() || !cfg) return undefined;
+    if (cfg.captcha || cfg.id === 'generic' || cfg.id === 'kartoons') return undefined;
+
+    const pid = cfg.id;
+    const flightKey = `${cKey}|${pid}`;
+    if (inFlightRef.current.has(flightKey) || doneProvidersRef.current.has(pid)) return undefined;
 
     let cancelled = false;
+    let settled = false;
     let startTimer = 0;
+    let watchdogTimer = 0;
+    const runSeq = ++runSeqRef.current;
+    const timeoutMs = pid === 'vidbolt' ? 16000 : 12000;
+
+    inFlightRef.current.add(flightKey);
+    setOneState(pid, { state: 'loading', error: '', note: 'loading' });
+    setProbeStatus({ active: true, currentLabel: cfg.label, providerId: pid, done: 0, total: 1 });
+
+    const finishRun = (state, patch = {}, addToDone = true) => {
+      window.clearTimeout(watchdogTimer);
+      if (runSeqRef.current !== runSeq) {
+        onProbeEventRef.current?.({ type: 'stale_result', provider: pid, runSeq, currentSeq: runSeqRef.current });
+        return;
+      }
+      if (settled) return;
+      settled = true;
+      inFlightRef.current.delete(flightKey);
+      if (addToDone) doneProvidersRef.current.add(pid);
+      setOneState(pid, { state, ...patch });
+      setProbeStatus({ active: false, currentLabel: '', providerId: pid, done: 1, total: 1 });
+    };
+
+    watchdogTimer = window.setTimeout(() => {
+      if (cancelled || settled) return;
+      onProbeEventRef.current?.({ type: 'extract_err', provider: pid, err: 'watchdog' });
+      cancelProviderExtraction('watchdog');
+      finishRun('failed', { count: 0, note: 'watchdog', error: 'watchdog' }, true);
+    }, timeoutMs + 3000);
 
     const mergeEntries = (newItems) => {
-      if (!newItems.length || cancelled) return;
+      if (!newItems.length || cancelled || runSeqRef.current !== runSeq) return;
       setProbedEntries((prev) => {
         const map = new Map(prev.map((x) => [`${x.providerId}:${x.serverId}`, x]));
         for (const item of newItems) {
@@ -234,23 +277,20 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
 
     const runSingleSource = async () => {
       await warmLocalProxyBaseUrl().catch(() => {});
-      if (cancelled) return;
+      if (cancelled || runSeqRef.current !== runSeq) return;
 
-      const pid = activeCfg.id;
-      doneProvidersRef.current.add(pid);
-      setOneState(pid, { state: 'loading', error: '', note: 'loading' });
-      setProbeStatus({ active: true, currentLabel: activeCfg.label, providerId: pid, done: 0, total: 1 });
-      onProbeEventRef.current?.({ type: 'extract_start', provider: pid, url: activeUrl });
+      const curReq = requestRef.current;
+      const curSources = sourcesRef.current || [];
+      onProbeEventRef.current?.({ type: 'extract_start', provider: pid, url: activeUrl, runSeq });
 
       // Special instant direct API engine when user selects VIDOUT
       if (pid === 'vidout') {
         try {
-          const items = await extractVidoutDirect(request);
-          if (cancelled) return;
+          const items = await extractVidoutDirect(curReq);
+          if (cancelled || runSeqRef.current !== runSeq) return;
           if (!items.length) {
-            recordServerOutcome(pid, '_extractor', false, 'no-stream');
-            setOneState(pid, { state: 'failed', count: 0, note: 'no-stream', error: 'No streams returned' });
             onProbeEventRef.current?.({ type: 'extract_done', provider: pid, count: 0, note: 'no-stream', ms: 0, logs: ['vidout_direct:empty'] });
+            finishRun('failed', { count: 0, note: 'no-stream', error: 'No streams returned' }, true);
           } else {
             const enriched = await Promise.all(items.map(async (it) => {
               const meta = await fetchManifestMeta(it.proxiedUrl);
@@ -264,36 +304,32 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
               return { ...it, ...meta, languages: langs, probedAt: Date.now() };
             }));
             mergeEntries(enriched);
-            recordServerOutcome(pid, '_extractor', true);
-            setOneState(pid, { state: 'done', count: enriched.length, note: 'direct_ok', error: '' });
             onProbeEventRef.current?.({ type: 'extract_done', provider: pid, count: enriched.length, note: 'direct_ok', ms: 0, logs: [`vidout_direct:ok=${enriched.length}`] });
+            finishRun('done', { count: enriched.length, note: 'direct_ok', error: '' }, true);
           }
         } catch (err) {
-          if (!cancelled) {
-            recordServerOutcome(pid, '_extractor', false, 'direct-err');
-            setOneState(pid, { state: 'failed', count: 0, note: 'error', error: String(err?.message || err) });
+          if (!cancelled && runSeqRef.current === runSeq) {
             onProbeEventRef.current?.({ type: 'extract_err', provider: pid, err: String(err?.message || err) });
+            finishRun('failed', { count: 0, note: 'error', error: String(err?.message || err) }, true);
           }
-        } finally {
-          if (!cancelled) setProbeStatus({ active: false, currentLabel: '', providerId: pid, done: 1, total: 1 });
         }
         return;
       }
 
-      // Single-source HeadlessExtractor run (NO auto-advance to other sources!)
+      // Single-source extractor run (NO auto-advance to other sources!)
       try {
-        const isTv = request?.mediaType === 'tv' || Number(request?.seasonNumber || 0) > 0;
-        const matchedSource = sources.find((s) => s?.url === activeUrl);
+        const isTv = curReq?.mediaType === 'tv' || Number(curReq?.seasonNumber || 0) > 0;
+        const matchedSource = curSources.find((s) => s?.url === activeUrl);
         const res = await extractProviderStreams({
           provider: pid,
           url: activeUrl,
           mediaType: isTv ? 'tv' : 'movie',
-          tmdbId: request?.tmdbId || '',
-          season: Number(request?.seasonNumber || 0) || 0,
-          episode: Number(request?.episodeNumber || 0) || 0,
-          timeoutMs: pid === 'vidbolt' ? 16000 : 12000
+          tmdbId: curReq?.tmdbId || '',
+          season: Number(curReq?.seasonNumber || 0) || 0,
+          episode: Number(curReq?.episodeNumber || 0) || 0,
+          timeoutMs
         });
-        if (cancelled) return;
+        if (cancelled || runSeqRef.current !== runSeq) return;
 
         const streams = Array.isArray(res?.streams) ? res.streams : [];
         const logs = Array.isArray(res?.logs) ? res.logs : [];
@@ -301,7 +337,16 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
         const dfsClicks = Number(res?.dfsClicks || 0) || 0;
         const ms = Number(res?.elapsedMs || 0) || 0;
 
-        // Honest Precision Matrix — NEVER mark ok when 0 real streams resolved!
+        onProbeEventRef.current?.({
+          type: 'extract_done',
+          provider: pid,
+          count: streams.length,
+          note,
+          dfsClicks,
+          ms,
+          logs: logs.slice(0, 60)
+        });
+
         const hasRealStreams = streams.length > 0 && note !== 'vb_fail' && note !== 'init_failed';
         if (!hasRealStreams) {
           const logStr = logs.join(' ');
@@ -316,138 +361,128 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
                   : note === 'timeout'
                     ? 'timeout'
                     : 'no-stream';
-          recordServerOutcome(pid, '_extractor', false, failTag);
-          setOneState(pid, { state: 'failed', count: 0, note, error: failTag, ms, dfsClicks });
-        } else {
-          recordServerOutcome(pid, '_extractor', true);
+          finishRun('failed', { count: 0, note, error: failTag, ms, dfsClicks }, true);
+          return;
         }
 
-        onProbeEventRef.current?.({
-          type: 'extract_done',
-          provider: pid,
-          count: streams.length,
-          note,
-          dfsClicks,
-          ms,
-          logs: logs.slice(0, 40)
-        });
+        const grouped = new Map();
+        for (const st of streams) {
+          const rawUrl = String(st.url || '');
+          const proto = st.protocol || (/\.mpd/i.test(rawUrl) ? 'dash' : /\.mp4/i.test(rawUrl) ? 'mp4' : 'hls');
+          if (proto === 'dash') continue;
+          const isNoRef = Boolean(st.noReferer) || (proto === 'mp4' && /hakunaymatata/i.test(rawUrl));
+          const headers = isNoRef ? {} : {
+            referer: st.referer || cfg.requiredHeaders?.referer || '',
+            origin: st.origin || cfg.requiredHeaders?.origin || ''
+          };
+          const proxiedUrl = proto === 'mp4'
+            ? buildNoRefProxyUrl(rawUrl)
+            : buildNativeProxyUrl(rawUrl, headers);
 
-        if (streams.length) {
-          const grouped = new Map();
-          for (const st of streams) {
-            const rawUrl = String(st.url || '');
-            const proto = st.protocol || (/\.mpd/i.test(rawUrl) ? 'dash' : /\.mp4/i.test(rawUrl) ? 'mp4' : 'hls');
-            if (proto === 'dash') continue;
-            const isNoRef = Boolean(st.noReferer) || (proto === 'mp4' && /hakunaymatata/i.test(rawUrl));
-            const headers = isNoRef ? {} : {
-              referer: st.referer || activeCfg.requiredHeaders?.referer || '',
-              origin: st.origin || activeCfg.requiredHeaders?.origin || ''
+          const matched = matchServerForUrl(cfg, rawUrl);
+          const candidateSrv = String(st.serverLabel || '').trim();
+          const rawLabel = (candidateSrv && !isLanguageLabel(candidateSrv))
+            ? niceCapitalize(candidateSrv)
+            : (matched?.label || friendlyServerLabel(rawUrl));
+          const srvLabel = /rozgarlelo|modiplay/i.test(rawLabel) ? 'SilverWave' : rawLabel;
+          const srvId = `${pid}-${srvLabel.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'main'}`;
+
+          const langCandidate = st.language || (isLanguageLabel(candidateSrv) ? candidateSrv : '');
+          const normLang = langCandidate ? normalizeLanguage(langCandidate, langCandidate) : null;
+          const qualStr = st.quality ? String(st.quality).trim() : (proto === 'mp4' ? 'MP4' : '');
+
+          let entry = grouped.get(srvId);
+          if (!entry) {
+            entry = {
+              sourceUrl: activeUrl,
+              sourceLabel: matchedSource?.label || cfg.label,
+              providerId: pid,
+              serverId: srvId,
+              serverLabel: srvLabel,
+              protocol: proto,
+              manifestUrl: rawUrl,
+              proxiedUrl,
+              headers,
+              languages: [],
+              qualities: [],
+              hasSubtitles: false,
+              probedAt: Date.now()
             };
-            const proxiedUrl = proto === 'mp4'
-              ? buildNoRefProxyUrl(rawUrl)
-              : buildNativeProxyUrl(rawUrl, headers);
-
-            const matched = matchServerForUrl(activeCfg, rawUrl);
-            const candidateSrv = String(st.serverLabel || '').trim();
-            const rawLabel = (candidateSrv && !isLanguageLabel(candidateSrv))
-              ? niceCapitalize(candidateSrv)
-              : (matched?.label || friendlyServerLabel(rawUrl));
-            const srvLabel = /rozgarlelo|modiplay/i.test(rawLabel) ? 'SilverWave' : rawLabel;
-            const srvId = `${pid}-${srvLabel.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'main'}`;
-
-            const langCandidate = st.language || (isLanguageLabel(candidateSrv) ? candidateSrv : '');
-            const normLang = langCandidate ? normalizeLanguage(langCandidate, langCandidate) : null;
-            const qualStr = st.quality ? String(st.quality).trim() : (proto === 'mp4' ? 'MP4' : '');
-
-            let entry = grouped.get(srvId);
-            if (!entry) {
-              entry = {
-                sourceUrl: activeUrl,
-                sourceLabel: matchedSource?.label || activeCfg.label,
-                providerId: pid,
-                serverId: srvId,
-                serverLabel: srvLabel,
-                protocol: proto,
-                manifestUrl: rawUrl,
+            grouped.set(srvId, entry);
+          }
+          if (qualStr && !entry.qualities.includes(qualStr)) entry.qualities.push(qualStr);
+          if (normLang) {
+            const lKey = `${normLang.code}:${qualStr}`;
+            if (!entry.languages.some((x) => `${x.code}:${x.quality || ''}` === lKey)) {
+              entry.languages.push({
+                ...normLang,
+                quality: qualStr || proto.toUpperCase(),
+                url: rawUrl,
                 proxiedUrl,
-                headers,
-                languages: [],
-                qualities: [],
-                hasSubtitles: false,
-                probedAt: Date.now()
-              };
-              grouped.set(srvId, entry);
-            }
-            if (qualStr && !entry.qualities.includes(qualStr)) entry.qualities.push(qualStr);
-            if (normLang) {
-              const lKey = `${normLang.code}:${qualStr}`;
-              if (!entry.languages.some((x) => `${x.code}:${x.quality || ''}` === lKey)) {
-                entry.languages.push({
-                  ...normLang,
-                  quality: qualStr || proto.toUpperCase(),
-                  url: rawUrl,
-                  proxiedUrl,
-                  protocol: proto
-                });
-              }
+                protocol: proto
+              });
             }
           }
+        }
 
-          const enrichedList = await Promise.all(Array.from(grouped.values()).map(async (entry) => {
-            if (entry.protocol === 'hls') {
-              const meta = await fetchManifestMeta(entry.proxiedUrl);
-              if (meta.qualities?.length) {
-                entry.qualities = Array.from(new Set([...meta.qualities, ...entry.qualities]))
-                  .sort((a, b) => qualityScore(b) - qualityScore(a));
-              }
-              if (meta.languages?.length) {
-                const bestQ = entry.qualities?.[0] || 'HLS';
-                for (const l of meta.languages) {
-                  const nl = normalizeLanguage(l.code, l.name);
-                  if (!entry.languages.some((x) => x.code === nl.code && x.quality === bestQ)) {
-                    entry.languages.push({
-                      ...nl,
-                      quality: bestQ,
-                      url: entry.manifestUrl,
-                      proxiedUrl: entry.proxiedUrl,
-                      protocol: 'hls'
-                    });
-                  }
+        const enrichedList = await Promise.all(Array.from(grouped.values()).map(async (entry) => {
+          if (entry.protocol === 'hls') {
+            const meta = await fetchManifestMeta(entry.proxiedUrl);
+            if (meta.qualities?.length) {
+              entry.qualities = Array.from(new Set([...meta.qualities, ...entry.qualities]))
+                .sort((a, b) => qualityScore(b) - qualityScore(a));
+            }
+            if (meta.languages?.length) {
+              const bestQ = entry.qualities?.[0] || 'HLS';
+              for (const l of meta.languages) {
+                const nl = normalizeLanguage(l.code, l.name);
+                if (!entry.languages.some((x) => x.code === nl.code && x.quality === bestQ)) {
+                  entry.languages.push({
+                    ...nl,
+                    quality: bestQ,
+                    url: entry.manifestUrl,
+                    proxiedUrl: entry.proxiedUrl,
+                    protocol: 'hls'
+                  });
                 }
               }
-              entry.hasSubtitles = Boolean(meta.hasSubtitles);
-            } else {
-              entry.qualities.sort((a, b) => qualityScore(b) - qualityScore(a));
             }
-            return entry;
-          }));
+            entry.hasSubtitles = Boolean(meta.hasSubtitles);
+          } else {
+            entry.qualities.sort((a, b) => qualityScore(b) - qualityScore(a));
+          }
+          return entry;
+        }));
 
-          mergeEntries(enrichedList);
-          setOneState(pid, { state: 'done', count: enrichedList.length, note: note || 'ok', error: '', ms, dfsClicks });
+        if (cancelled || runSeqRef.current !== runSeq) return;
+        for (const entry of enrichedList) {
+          recordServerOutcome(pid, entry.serverLabel, true);
         }
+        mergeEntries(enrichedList);
+        finishRun('done', { count: enrichedList.length, note: note || 'ok', error: '', ms, dfsClicks }, true);
       } catch (err) {
-        if (!cancelled) {
-          recordServerOutcome(activeCfg.id, '_extractor', false, 'extract-err');
-          setOneState(activeCfg.id, { state: 'failed', count: 0, note: 'error', error: String(err?.message || err) });
-          onProbeEventRef.current?.({ type: 'extract_err', provider: activeCfg.id, err: String(err?.message || err) });
-        }
-      } finally {
-        if (!cancelled) {
-          setProbeStatus({ active: false, currentLabel: '', providerId: activeCfg.id, done: 1, total: 1 });
+        if (!cancelled && runSeqRef.current === runSeq) {
+          onProbeEventRef.current?.({ type: 'extract_err', provider: pid, err: String(err?.message || err) });
+          finishRun('failed', { count: 0, note: 'error', error: String(err?.message || err) }, true);
         }
       }
     };
 
     startTimer = window.setTimeout(() => {
-      if (!cancelled) runSingleSource();
+      if (!cancelled && runSeqRef.current === runSeq) runSingleSource();
     }, PROBE_START_DELAY_MS);
 
     return () => {
       cancelled = true;
       window.clearTimeout(startTimer);
-      cancelProviderExtraction();
+      window.clearTimeout(watchdogTimer);
+      if (!settled) {
+        inFlightRef.current.delete(flightKey);
+        cancelProviderExtraction('effect_cleanup');
+        setOneState(pid, { state: 'idle', note: 'cancelled' });
+      }
     };
-  }, [activeRunKey, cKey, enabled, activeCfg, activeUrl, request, sources, setOneState]);
+  }, [activeRunKey, cKey, enabled]);
 
   const probedLanguages = useMemo(() => {
     const map = new Map();
