@@ -135,6 +135,7 @@ function qualityScore(q) {
 export function useBackgroundProber({ request, sources = [], activeUrl = '', enabled = true, onProbeEvent = null }) {
   const cKey = useMemo(() => cacheKeyForRequest(request), [request]);
   const [probedEntries, setProbedEntries] = useState(() => readCache(cKey));
+  const [probedSubtitles, setProbedSubtitles] = useState([]);
   const [sourceStates, setSourceStates] = useState({});
   const [probeStatus, setProbeStatus] = useState({ active: false, currentLabel: '', providerId: '', done: 0, total: 1 });
   const [retryNonce, setRetryNonce] = useState(0);
@@ -153,6 +154,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
   useEffect(() => {
     const cached = readCache(cKey);
     setProbedEntries(cached);
+    setProbedSubtitles([]);
     inFlightRef.current.clear();
     const now = Date.now();
     const byProv = new Map();
@@ -391,6 +393,38 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
         if (cancelled || runSeqRef.current !== runSeq) return;
 
         const streams = Array.isArray(res?.streams) ? res.streams : [];
+        const rawSubs = Array.isArray(res?.subtitles) ? res.subtitles : [];
+        if (rawSubs.length > 0 && !cancelled && runSeqRef.current === runSeq) {
+          setProbedSubtitles((prev) => {
+            const byUrl = new Map(prev.map((s) => [s.url, s]));
+            for (const sub of rawSubs) {
+              const u = String(sub?.url || '').trim();
+              if (!u || !u.startsWith('http') || byUrl.has(u)) continue;
+              const headers = sub.referer ? { referer: sub.referer, origin: sub.origin || '' } : {};
+              byUrl.set(u, {
+                url: u,
+                label: String(sub.label || sub.language || 'Subtitle').trim(),
+                proxiedUrl: buildNativeProxyUrl(u, headers),
+                providerId: pid
+              });
+            }
+            // Number duplicate labels cleanly: "English 1", "English 2", ...
+            const counts = new Map();
+            const all = Array.from(byUrl.values());
+            for (const s of all) {
+              const key = s.label.toLowerCase();
+              counts.set(key, (counts.get(key) || 0) + 1);
+            }
+            const seenIdx = new Map();
+            return all.map((s) => {
+              const key = s.label.toLowerCase();
+              if (counts.get(key) <= 1) return { ...s, displayLabel: s.label };
+              const idx = (seenIdx.get(key) || 0) + 1;
+              seenIdx.set(key, idx);
+              return { ...s, displayLabel: `${s.label} ${idx}` };
+            });
+          });
+        }
         const logs = Array.isArray(res?.logs) ? res.logs : [];
         const serverOutcomes = Array.isArray(res?.serverOutcomes) ? res.serverOutcomes : [];
         const note = String(res?.note || '');
@@ -592,6 +626,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
   return {
     probedEntries,
     probedLanguages,
+    probedSubtitles,
     probeStatus,
     sourceStates,
     retrySource,

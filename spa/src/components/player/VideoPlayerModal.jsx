@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { SESSION_SCRAPED } from '../../utils/constants.js';
 import { isDirectMediaUrl } from '../../utils/formatters.js';
 import { DirectVideoControls } from './DirectVideoControls.jsx';
+import { UnifiedYouTubePlayer, extractYouTubeVideoId } from './UnifiedYouTubePlayer.jsx';
 import { PlayerGestureHud, playerStageStyle, playerTap as NativeTap, playerZoom as ZoomPlugin, usePlayerGestures } from './playerGestures.jsx';
 import { Capacitor } from '@capacitor/core';
 import { ScreenOrientation } from '@capacitor/screen-orientation';
@@ -1867,7 +1868,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, [prodMode, activeUrl, unifiedOverrideUrl]);
 
   const effectiveUrl = unifiedOverrideUrl || activeUrl;
-  const canUseVideoJs = Boolean(unifiedOverrideUrl) || isDirectMediaUrl(activeUrl);
+  const isYouTubeActive = !unifiedOverrideUrl && Boolean(extractYouTubeVideoId(activeUrl));
+  const canUseVideoJs = Boolean(unifiedOverrideUrl) || isDirectMediaUrl(activeUrl) || isYouTubeActive;
   const matrixState = useStreamMatrix(activeSource || activeUrl, { enabled: isNativeApk() && Boolean(activeUrl) });
   const matrixStateRef = useRef(matrixState);
   matrixStateRef.current = matrixState;
@@ -1899,7 +1901,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     if (isBetaApk) warmLocalProxyBaseUrl().catch(() => {});
   }, [isBetaApk]);
 
-  const { probedEntries, probedLanguages, probeStatus, sourceStates, retrySource } = useBackgroundProber({
+  const { probedEntries, probedLanguages, probedSubtitles, probeStatus, sourceStates, retrySource } = useBackgroundProber({
     request,
     sources: displayedSources,
     activeUrl,
@@ -1929,6 +1931,32 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       }
     }
   });
+
+  const mergedSubtitles = useMemo(() => {
+    const byUrl = new Map();
+    const pushSub = (sub) => {
+      const u = String(sub?.url || '').trim();
+      const prox = String(sub?.proxiedUrl || '').trim();
+      if (!u || !prox || byUrl.has(u)) return;
+      byUrl.set(u, { url: u, proxiedUrl: prox, baseLabel: String(sub.label || sub.language || 'Subtitle').trim() });
+    };
+    for (const s of (providerAdapter.capturedSubtitles || [])) pushSub(s);
+    for (const s of (probedSubtitles || [])) pushSub(s);
+    const list = Array.from(byUrl.values());
+    const counts = new Map();
+    for (const s of list) {
+      const k = s.baseLabel.toLowerCase();
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    const idxMap = new Map();
+    return list.map((s) => {
+      const k = s.baseLabel.toLowerCase();
+      if ((counts.get(k) || 0) <= 1) return { ...s, label: s.baseLabel };
+      const idx = (idxMap.get(k) || 0) + 1;
+      idxMap.set(k, idx);
+      return { ...s, label: `${s.baseLabel} ${idx}` };
+    });
+  }, [providerAdapter.capturedSubtitles, probedSubtitles]);
 
   const handleOpenExternalPlayer = useCallback(async () => {
     const targetUrl = unifiedOverrideRef.current || activeUrl;
@@ -2294,7 +2322,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // Direct stream playback. HLS streams run inside a self-healing session (see hlsSession.js):
   // fast start, stall detection, staged recovery, and escalation to a fresh URL / other source.
   useEffect(() => {
-    if (!canUseVideoJs || !effectiveUrl) return undefined;
+    if (!canUseVideoJs || !effectiveUrl || isYouTubeActive) return undefined;
     const video = directVideoRef.current;
     if (!video) return undefined;
     const url = effectiveUrl;
@@ -2813,6 +2841,17 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               className="relative w-full overflow-hidden"
               style={isAndroidViewport ? { aspectRatio: '16 / 9', maxHeight: '100%' } : { height: '100%' }}
             >
+              {isYouTubeActive ? (
+                <UnifiedYouTubePlayer
+                  ref={directVideoRef}
+                  url={activeUrl}
+                  autoPlay
+                  onPlaying={() => { setIsStreamLoading(false); setSwitchStatus(''); setIsDirectVideoPlaying(true); }}
+                  onPause={() => setIsDirectVideoPlaying(false)}
+                  onWaiting={() => setIsStreamLoading(true)}
+                  onEnded={() => advanceToNextEpisodeOrRemove(request)}
+                />
+              ) : (
               <video
                 ref={directVideoRef}
                 controls={false}
@@ -2888,7 +2927,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 className="w-full h-full bg-black object-contain"
                 style={stageStyle('video')}
               >
-                {unifiedOverrideUrl && providerAdapter.capturedSubtitles?.filter((s) => s.proxiedUrl && /\.vtt(\?|$)/i.test(s.url)).map((sub, i) => (
+                {mergedSubtitles.map((sub, i) => (
                   <track
                     key={`${sub.url}-${i}`}
                     kind="subtitles"
@@ -2897,6 +2936,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   />
                 ))}
               </video>
+              )}
               {unifiedOverrideUrl && unifiedError && (
                 <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center">
                   <p className="max-w-sm text-xs sm:text-sm text-amber-200">{unifiedError}</p>
