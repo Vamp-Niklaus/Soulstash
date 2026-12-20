@@ -94,6 +94,7 @@ public class HeadlessExtractor {
     private boolean bridgeVbSupported = false;
     private volatile boolean vbFallbackStarted = false;
     private volatile boolean vbSawBase = false;
+    private volatile long activeFreshUntil = 0L;
     private volatile String vbLastFramePath = "";
     private volatile long vbLastMsgMs = 0L;
     private final List<JSONObject> vbBufferedMsgs = new ArrayList<>();
@@ -666,7 +667,7 @@ public class HeadlessExtractor {
                 + "            rec.keys=Object.keys(j);"
                 + "            rec.streamKeys=j.stream?Object.keys(j.stream):[];"
                 + "            rec.sourceCount=(j.stream&&j.stream.sources&&j.stream.sources.length)||0;"
-                + "            rec.json=txt.length<40000?j:null;"
+                + "            rec.json=txt.length<260000?j:null;"
                 + "            rec.bodyHead=txt.slice(0,220);"
                 + "          }catch(e){rec.parseError=String(e);rec.bodyHead=txt.slice(0,220);}"
                 + "          break;"
@@ -807,6 +808,9 @@ public class HeadlessExtractor {
                 JSONObject j = rec.optJSONObject("json");
                 JSONObject streamObj = j != null ? j.optJSONObject("stream") : null;
                 if (streamObj != null) {
+                    long freshUntil = streamObj.optLong("freshUntil", 0L);
+                    activeFreshUntil = freshUntil;
+                    JSArray batchStreams = new JSArray();
                     JSONArray sources = streamObj.optJSONArray("sources");
                     if (sources != null) {
                         for (int si = 0; si < sources.length(); si++) {
@@ -818,8 +822,36 @@ public class HeadlessExtractor {
                             if (sl.contains(",")) sl = "";
                             if (su != null && su.startsWith("http")) {
                                 addStream(su, sname, sl, sq, baseOrigin + "/", baseOrigin);
+                                JSObject bs = new JSObject();
+                                bs.put("url", su);
+                                bs.put("serverLabel", sname);
+                                bs.put("language", sl);
+                                bs.put("quality", sq);
+                                String sProto = su.toLowerCase(Locale.ROOT).contains(".mpd") ? "dash"
+                                    : su.toLowerCase(Locale.ROOT).contains(".mp4") ? "mp4" : "hls";
+                                bs.put("protocol", sProto);
+                                bs.put("noReferer", "mp4".equals(sProto) && su.toLowerCase(Locale.ROOT).contains("hakunaymatata"));
+                                bs.put("referer", baseOrigin + "/");
+                                bs.put("origin", baseOrigin);
+                                if (freshUntil > 0L) bs.put("freshUntil", freshUntil);
+                                batchStreams.put(bs);
                             }
                         }
+                    }
+                    activeFreshUntil = 0L;
+                    if (batchStreams.length() > 0 && liveListener != null) {
+                        JSObject ev = new JSObject();
+                        ev.put("kind", "vb_srv_streams");
+                        ev.put("provider", "vidbolt");
+                        ev.put("serverId", sid);
+                        ev.put("serverName", sname);
+                        ev.put("freshUntil", freshUntil);
+                        ev.put("streams", batchStreams);
+                        ev.put("message", "progressive:" + sid + ":" + batchStreams.length());
+                        ev.put("ts", System.currentTimeMillis());
+                        ev.put("elapsedMs", startedAt > 0 ? System.currentTimeMillis() - startedAt : 0);
+                        ev.put("streamCount", capturedStreams.size());
+                        try { liveListener.onLiveEvent(ev); } catch (Exception ignored) {}
                     }
                     JSONArray subs = streamObj.optJSONArray("subtitles");
                     if (subs != null) {
@@ -906,6 +938,7 @@ public class HeadlessExtractor {
             }
             vbFallbackStarted = false;
             vbSawBase = false;
+            activeFreshUntil = 0L;
             dfsClicks = 0;
             active = true;
             jobUsedWebView = false;
@@ -933,6 +966,18 @@ public class HeadlessExtractor {
 
             Log.i(TAG, "Starting extraction gen=" + gen + " provider=" + activeProvider + " url=" + activeUrl);
             try {
+                // Guard: refuse to run when URL path type does not match title mediaType (prevents /anime/ on movie)
+                String checkPath = "";
+                try { checkPath = Uri.parse(activeUrl).getPath(); } catch (Exception ignored) {}
+                String cp = checkPath == null ? "" : checkPath.toLowerCase(Locale.ROOT);
+                String mt = mediaType == null ? "" : mediaType.toLowerCase(Locale.ROOT);
+                boolean typeMismatch = ("movie".equals(mt) && (cp.contains("/anime/") || cp.contains("/tv/")))
+                    || (("tv".equals(mt) || "series".equals(mt)) && cp.contains("/movie/"));
+                if (typeMismatch) {
+                    logLine("source_mismatch:mediaType=" + mt + ":url=" + shorten(activeUrl, 120));
+                    finishJob(gen, false, "source_mismatch");
+                    return;
+                }
                 if (activeProvider.contains("vidbolt")) {
                     jobUsedWebView = false;
                     if (!bridgeVbSupported) {
@@ -1604,6 +1649,7 @@ public class HeadlessExtractor {
                 obj.put("noReferer", noRef);
                 obj.put("referer", noRef ? "" : (referer != null ? referer : ""));
                 obj.put("origin", noRef ? "" : (origin != null ? origin : ""));
+                if (activeFreshUntil > 0L) obj.put("freshUntil", activeFreshUntil);
                 capturedStreams.add(obj);
                 added = true;
             }

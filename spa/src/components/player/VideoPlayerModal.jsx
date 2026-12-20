@@ -1938,11 +1938,15 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     enabled: isBetaApk && Boolean(activeUrl) && !isDirectMediaUrl(activeUrl),
     onProbeEvent: (ev) => {
       pushDevUiEvent(ev.type, ev);
-      // Auto-persist extractor results & errors into the local Beta coredump file
+      // Auto-persist extractor lifecycle & errors into the local Beta coredump file
       // so Settings -> Export Coredump ALWAYS has real logs even in Production Mode!
-      if (isBetaApk && (ev.type === 'extract_done' || ev.type === 'extract_err')) {
+      if (isBetaApk && (ev.type === 'extract_start' || ev.type === 'extract_done' || ev.type === 'extract_err')) {
         appendCoreDumpLocally({
           provider: ev.provider || providerAdapter.providerId || 'unknown',
+          sourceId: activeSource?.id || '',
+          streamUrl: activeUrl || '',
+          mediaType: request?.mediaType || (Number(request?.seasonNumber || 0) > 0 ? 'tv' : 'movie'),
+          tmdbId: String(request?.tmdbId || ''),
           mediaTitle: request?.seriesTitle || request?.title || '',
           appVersion: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '',
           reason: ev.type,
@@ -2146,6 +2150,22 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       const failedUrl = unifiedOverrideRef.current;
       failedUnifiedUrlsRef.current.add(failedUrl);
       const curSrv = mergedUnifiedServers.find((s) => s.id === activeServerId) || providerAdapter.activeServer;
+      if (isBetaApk) {
+        appendCoreDumpLocally({
+          provider: providerAdapter.providerId || 'unknown',
+          sourceId: activeSource?.id || '',
+          streamUrl: activeUrl || '',
+          unifiedUrl: failedUrl.slice(0, 180),
+          serverId: curSrv?.id || activeServerId || '',
+          mediaType: request?.mediaType || (Number(request?.seasonNumber || 0) > 0 ? 'tv' : 'movie'),
+          tmdbId: String(request?.tmdbId || ''),
+          mediaTitle: request?.seriesTitle || request?.title || '',
+          appVersion: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '',
+          reason: 'unified_error',
+          summary: { error: String(reason || 'unknown') },
+          precisionMatrix: getPrecisionSnapshot()
+        }).catch(() => {});
+      }
       recordServerOutcome(
         curSrv?.providerId || providerAdapter.providerId,
         curSrv?.label || curSrv?.id || 'main',
@@ -2926,7 +2946,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   handleSelectSource(src);
                 }}
                 extraLanguages={unifiedOverrideUrl ? extraUnifiedLanguages : []}
-                extraQualities={unifiedOverrideUrl ? extraUnifiedQualities : []}
+                extraQualities={extraUnifiedQualities}
                 onOpenExternal={isBetaApk ? handleOpenExternalPlayer : null}
               />
             </div>

@@ -164,8 +164,10 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
     const freshDone = new Set();
     const initStates = {};
     for (const [pid, list] of byProv.entries()) {
-      const newestAt = Math.max(...list.map((x) => Number(x.probedAt || 0)));
-      const isSignedFresh = (now - newestAt) < 20 * 60 * 1000;
+      const isSignedFresh = list.every((x) => {
+        const fu = Number(x.freshUntil || 0);
+        return fu > 0 ? fu > now : (now - Number(x.probedAt || 0)) < 20 * 60 * 1000;
+      });
       const isComplete = list.length >= 2 || list.some((x) => (x.languages?.length || 0) >= 2);
       if (isSignedFresh && isComplete) freshDone.add(pid);
       initStates[pid] = { state: 'done', count: list.length, note: 'cached', error: '', ms: 0, dfsClicks: 0, updatedAt: now };
@@ -284,6 +286,57 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
         return next;
       });
     };
+
+    const onProgressiveLive = (e) => {
+      const ev = e?.detail;
+      if (!ev || ev.kind !== 'vb_srv_streams' || !Array.isArray(ev.streams) || !ev.streams.length) return;
+      if (cancelled || runSeqRef.current !== runSeq || pid !== 'vidbolt') return;
+      const sname = niceCapitalize(ev.serverName || ev.serverId || 'Server');
+      const srvId = `vidbolt-${sname.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'main'}`;
+      const matchedSource = (sourcesRef.current || []).find((s) => s?.url === activeUrl);
+      const langs = [];
+      const quals = [];
+      let firstProto = 'hls';
+      let firstRaw = '';
+      let firstProxied = '';
+      let firstHeaders = {};
+      for (const st of ev.streams) {
+        const rawUrl = String(st?.url || '');
+        if (!rawUrl) continue;
+        const proto = st.protocol || (/\.mp4/i.test(rawUrl) ? 'mp4' : 'hls');
+        if (proto === 'dash') continue;
+        const isNoRef = Boolean(st.noReferer) || (proto === 'mp4' && /hakunaymatata/i.test(rawUrl));
+        const headers = isNoRef ? {} : { referer: st.referer || '', origin: st.origin || '' };
+        const proxiedUrl = proto === 'mp4' ? buildNoRefProxyUrl(rawUrl) : buildNativeProxyUrl(rawUrl, headers);
+        if (!firstRaw) { firstRaw = rawUrl; firstProxied = proxiedUrl; firstProto = proto; firstHeaders = headers; }
+        const q = st.quality ? String(st.quality).trim() : (proto === 'mp4' ? 'MP4' : '');
+        if (q && !quals.includes(q)) quals.push(q);
+        if (st.language) {
+          const nl = normalizeLanguage(st.language, st.language);
+          if (!langs.some((x) => `${x.code}:${x.quality || ''}` === `${nl.code}:${q}`)) {
+            langs.push({ ...nl, quality: q || proto.toUpperCase(), url: rawUrl, proxiedUrl, protocol: proto });
+          }
+        }
+      }
+      if (!firstRaw) return;
+      mergeEntries([{
+        sourceUrl: activeUrl,
+        sourceLabel: matchedSource?.label || cfg.label,
+        providerId: 'vidbolt',
+        serverId: srvId,
+        serverLabel: sname,
+        protocol: firstProto,
+        manifestUrl: firstRaw,
+        proxiedUrl: firstProxied,
+        headers: firstHeaders,
+        languages: langs,
+        qualities: quals.sort((a, b) => qualityScore(b) - qualityScore(a)),
+        hasSubtitles: false,
+        freshUntil: Number(ev.freshUntil || 0) || 0,
+        probedAt: Date.now()
+      }]);
+    };
+    window.addEventListener('soulstash:extractor-live', onProgressiveLive);
 
     const runSingleSource = async () => {
       await warmLocalProxyBaseUrl().catch(() => {});
@@ -420,9 +473,13 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
               languages: [],
               qualities: [],
               hasSubtitles: false,
+              freshUntil: Number(st.freshUntil || 0) || 0,
               probedAt: Date.now()
             };
             grouped.set(srvId, entry);
+          }
+          if (st.freshUntil && (!entry.freshUntil || Number(st.freshUntil) < entry.freshUntil)) {
+            entry.freshUntil = Number(st.freshUntil);
           }
           if (qualStr && !entry.qualities.includes(qualStr)) entry.qualities.push(qualStr);
           if (normLang) {
@@ -491,6 +548,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
 
     return () => {
       cancelled = true;
+      window.removeEventListener('soulstash:extractor-live', onProgressiveLive);
       window.clearTimeout(startTimer);
       window.clearTimeout(watchdogTimer);
       if (!settled) {
