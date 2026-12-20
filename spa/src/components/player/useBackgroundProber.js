@@ -23,7 +23,7 @@ import {
 } from './useStreamMatrix.js';
 import { getServerReliability, isLanguageLabel, normalizeLanguage, recordServerOutcome } from './precisionMatrix.js';
 
-const CACHE_TTL_MS = 30 * 60 * 1000; // 30m TTL so signed media URLs don't expire
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h metadata cache (never caches __vbTok)
 const PROBE_START_DELAY_MS = 1100;
 
 function cacheKeyForRequest(request) {
@@ -33,7 +33,7 @@ function cacheKeyForRequest(request) {
   const type = request.mediaType || (request.seasonNumber ? 'tv' : 'movie');
   const s = Number(request.seasonNumber || 0) || 0;
   const e = Number(request.episodeNumber || 0) || 0;
-  return `ss_extract_v4:${type}:${id}:${s}:${e}`;
+  return `ss_extract_v5:${type}:${id}:${s}:${e}`;
 }
 
 function readCache(key) {
@@ -333,9 +333,16 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
 
         const streams = Array.isArray(res?.streams) ? res.streams : [];
         const logs = Array.isArray(res?.logs) ? res.logs : [];
+        const serverOutcomes = Array.isArray(res?.serverOutcomes) ? res.serverOutcomes : [];
         const note = String(res?.note || '');
         const dfsClicks = Number(res?.dfsClicks || 0) || 0;
         const ms = Number(res?.elapsedMs || 0) || 0;
+
+        // WP6: record exact per-server outcomes (ok / empty / blocked / timeout / error), never fake ':extractor'
+        for (const so of serverOutcomes) {
+          if (!so?.serverId) continue;
+          recordServerOutcome(pid, so.serverId, so.status || 'error', so.lastError || '', cKey);
+        }
 
         onProbeEventRef.current?.({
           type: 'extract_done',
@@ -344,6 +351,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
           note,
           dfsClicks,
           ms,
+          serverOutcomes,
           logs: logs.slice(0, 60)
         });
 
@@ -455,8 +463,11 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', ena
         }));
 
         if (cancelled || runSeqRef.current !== runSeq) return;
-        for (const entry of enrichedList) {
-          recordServerOutcome(pid, entry.serverLabel, true);
+        // Record per-server ok only for non-VidBolt (or when native didn't emit explicit serverOutcomes)
+        if (!serverOutcomes.length) {
+          for (const entry of enrichedList) {
+            recordServerOutcome(pid, entry.serverLabel, 'ok', '', cKey);
+          }
         }
         mergeEntries(enrichedList);
         finishRun('done', { count: enrichedList.length, note: note || 'ok', error: '', ms, dfsClicks }, true);

@@ -8,7 +8,8 @@
 // Also normalizes language names/scripts (e.g. "हिन्दी" / "hin" / "hi" -> { code: 'hi', name: 'Hindi' })
 // so the Audio menu never shows duplicate "Hindi" + "हिन्दी" entries without quality tags.
 
-const STORAGE_KEY = 'ss_precision_matrix_v1';
+const STORAGE_KEY = 'ss_precision_matrix_v2';
+const TITLE_STORAGE_KEY = 'ss_precision_titles_v1';
 
 function readMatrix() {
   try {
@@ -24,9 +25,30 @@ function readMatrix() {
 function writeMatrix(matrix) {
   try {
     const entries = Object.entries(matrix || {})
+      .filter(([k]) => !/:extractor$/i.test(k))
       .sort((a, b) => (Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0)))
-      .slice(0, 100);
+      .slice(0, 120);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch { /* ignore quota */ }
+}
+
+function readTitleOutcomes() {
+  try {
+    const raw = localStorage.getItem(TITLE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeTitleOutcomes(map) {
+  try {
+    const entries = Object.entries(map || {})
+      .sort((a, b) => (Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0)))
+      .slice(0, 200);
+    localStorage.setItem(TITLE_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
   } catch { /* ignore quota */ }
 }
 
@@ -36,19 +58,43 @@ export function matrixPairKey(providerId, serverLabelOrId) {
   return `${p}:${s}`;
 }
 
-export function recordServerOutcome(providerId, serverLabelOrId, ok, error = '') {
+/**
+ * Records a per-server outcome:
+ *   - 'ok' (or true): increments ok
+ *   - 'empty': recorded separately, NEVER penalizes fail count
+ *   - 'blocked' | 'timeout' | 'error' (or false): increments fail and sets lastError
+ * Never records fake ':extractor' entries.
+ */
+export function recordServerOutcome(providerId, serverLabelOrId, statusOrOk, error = '', titleKey = '') {
   if (!providerId) return;
+  const sClean = String(serverLabelOrId || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (!sClean || sClean === 'extractor') return;
+
+  const status = typeof statusOrOk === 'string'
+    ? statusOrOk.toLowerCase()
+    : (statusOrOk ? 'ok' : 'error');
+
   const key = matrixPairKey(providerId, serverLabelOrId);
   const matrix = readMatrix();
-  const cur = matrix[key] || { ok: 0, fail: 0, lastError: '', updatedAt: 0 };
-  if (ok) cur.ok = (Number(cur.ok) || 0) + 1;
-  else {
+  const cur = matrix[key] || { ok: 0, empty: 0, fail: 0, lastError: '', updatedAt: 0 };
+
+  if (status === 'ok') {
+    cur.ok = (Number(cur.ok) || 0) + 1;
+  } else if (status === 'empty') {
+    cur.empty = (Number(cur.empty) || 0) + 1;
+  } else {
     cur.fail = (Number(cur.fail) || 0) + 1;
-    cur.lastError = String(error || 'error').slice(0, 80);
+    cur.lastError = String(error || status || 'error').slice(0, 80);
   }
   cur.updatedAt = Date.now();
   matrix[key] = cur;
   writeMatrix(matrix);
+
+  if (titleKey) {
+    const tMap = readTitleOutcomes();
+    tMap[`${titleKey}|${key}`] = { status, error: String(error || '').slice(0, 60), updatedAt: Date.now() };
+    writeTitleOutcomes(tMap);
+  }
 }
 
 export function getServerReliability(providerId, serverLabelOrId) {
