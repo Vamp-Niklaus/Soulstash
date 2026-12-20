@@ -938,12 +938,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     const rawOrig = String(request.originalTitle || request.originalName || '');
 
     const cleanTitle = rawTitle
+      .replace(/\s*\([^)]*\)\s*/g, ' ')
       .replace(/\s*S\d+E\d+.*$/i, '')
       .replace(/\s*Season\s*\d+.*$/i, '')
       .replace(/\s*Episode\s*\d+.*$/i, '')
       .replace(/\s+/g, ' ')
       .trim();
     const cleanOrig = rawOrig
+      .replace(/\s*\([^)]*\)\s*/g, ' ')
       .replace(/\s*S\d+E\d+.*$/i, '')
       .replace(/\s*Season\s*\d+.*$/i, '')
       .replace(/\s*Episode\s*\d+.*$/i, '')
@@ -1028,7 +1030,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     const fetchAnime = async () => {
       try {
         const cachedIds = getCachedAnimeIds(request);
-        if (cachedIds?.notFound) {
+        const hadTag = /\([^)]*\)/.test(rawTitle);
+        if (cachedIds?.notFound && !hadTag) {
           if (!cancelled) {
             setAnilistId(null);
             setAnimeSources([]);
@@ -2129,21 +2132,39 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       showDevDumpStatus('Press play first', 'info', 2500);
     }
   }, [unifiedOverrideUrl, providerAdapter, pushDevUiEvent, showDevDumpStatus]);
-  // In Production Mode (Beta Settings toggle), automatically enter the clean Kartoons Unified UI
-  // as soon as a playable master HLS / MP4 manifest is captured for the active source.
+  // In Production Mode (and Alpha), automatically enter the clean Kartoons Unified UI
+  // as soon as a playable HLS / MP4 stream is available from either the sniffer adapter OR probedEntries
+  // (fixes anime vidbolt.st/anime/... cymru streams sticking on "Switching to best available stream...").
   useEffect(() => {
     if (!prodMode || !activeUrl || isDirectMediaUrl(activeUrl)) return;
+    if (/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl)) return;
     if (unifiedOverrideUrl || unifiedError) return;
     if (autoUnifiedDoneForUrlRef.current === activeUrl) return;
+    let targetUrl = '';
+    let targetServerId = '';
     if (providerAdapter.canTakeover && providerAdapter.takeoverUrl) {
+      targetUrl = providerAdapter.takeoverUrl;
+      targetServerId = providerAdapter.activeServer?.id || '';
+    } else if (Array.isArray(probedEntries) && probedEntries.length > 0) {
+      const pid = String(providerAdapter.providerId || '').toLowerCase();
+      const sameProv = probedEntries.filter((pe) => pe?.providerId?.toLowerCase() === pid && (pe.proxiedUrl || pe.manifestUrl));
+      const pool = sameProv.length ? sameProv : probedEntries.filter((pe) => pe && (pe.proxiedUrl || pe.manifestUrl));
+      const pick = pool[0];
+      if (pick) {
+        targetUrl = pick.proxiedUrl || pick.manifestUrl;
+        targetServerId = `probe-${pick.providerId}-${pick.serverId}`;
+      }
+    }
+    if (targetUrl) {
       autoUnifiedDoneForUrlRef.current = activeUrl;
-      setUnifiedOverrideUrl(providerAdapter.takeoverUrl);
+      if (targetServerId) setActiveServerId(targetServerId);
+      setUnifiedOverrideUrl(targetUrl);
       pushDevUiEvent('prod_auto_unified', {
         provider: providerAdapter.providerId,
-        server: providerAdapter.activeServer?.id || ''
+        server: targetServerId
       });
     }
-  }, [prodMode, activeUrl, unifiedOverrideUrl, unifiedError, providerAdapter.canTakeover, providerAdapter.takeoverUrl, providerAdapter.providerId, providerAdapter.activeServer, pushDevUiEvent]);
+  }, [prodMode, activeUrl, unifiedOverrideUrl, unifiedError, providerAdapter.canTakeover, providerAdapter.takeoverUrl, providerAdapter.providerId, providerAdapter.activeServer, probedEntries, pushDevUiEvent]);
 
   directPlaybackRef.current = canUseVideoJs;
   passClickRef.current = Boolean(effectiveUrl) && !canUseVideoJs && !menuOpen && !matrixOpen;
@@ -3103,8 +3124,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               className={`h-full w-full border-0 bg-black ${activeSource?.id?.includes('cinesu') ? 'cine-crop-iframe' : ''}`}
               style={{
                 backgroundColor: 'black',
-                opacity: (prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl)) ? 0 : 1,
-                pointerEvents: (prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl)) ? 'none' : 'auto'
+                opacity: (prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl)) ? 0 : 1,
+                pointerEvents: (prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl)) ? 'none' : 'auto'
               }}
               // Omit fullscreen on Android APK so the source's own fullscreen button cannot hijack Top Layer and hide our Menu; allow true fullscreen on web.
               allow={Capacitor.isNativePlatform()
@@ -3114,7 +3135,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               referrerPolicy={activeUrl.includes('youtube.com') || activeUrl.includes('youtube-nocookie.com') || activeUrl.includes('kartoons') ? 'strict-origin-when-cross-origin' : 'no-referrer'}
               title="Soulstash Player"
             />
-            {!canUseVideoJs && prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && (
+            {!canUseVideoJs && prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl) && (
               <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black">
                 <img src="/kartoons-icons/running.gif" alt="Loading..." className="h-14 w-14 object-contain" />
                 <div className="text-xs font-medium tracking-widest text-white/60 uppercase">

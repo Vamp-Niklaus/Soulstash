@@ -44,6 +44,13 @@ export function handleDirectOverlayKey(key, active, overlay, video, focusEl) {
 
   const menu = active.closest('[data-direct-menu]');
   if (menu) {
+    if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      if (active.getAttribute('data-step-item') === 'true') {
+        active.dispatchEvent(new CustomEvent('ss-step', { detail: key === 'ArrowRight' ? 1 : -1 }));
+      }
+      // Keep focus safely inside the open menu instead of jumping to center Play/Pause
+      return true;
+    }
     if (key !== 'ArrowUp' && key !== 'ArrowDown') return false;
     const items = itemsIn(menu);
     const idx = items.indexOf(active);

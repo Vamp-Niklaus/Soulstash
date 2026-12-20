@@ -160,6 +160,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   const scrubRef = useRef(null);
   const scrubTimer = useRef(0);
   const seekWrapRef = useRef(null);
+  const centerPlayBtnRef = useRef(null);
   const [menu, setMenu] = useState(null);
   const [wakeTick, setWakeTick] = useState(0);
   const [visible, setVisible] = useState(true);
@@ -573,6 +574,11 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           e.stopPropagation();
           togglePlayEl(vEl);
           wake();
+          window.requestAnimationFrame(() => {
+            window.requestAnimationFrame(() => {
+              centerPlayBtnRef.current?.focus({ preventScroll: true });
+            });
+          });
         }
       }
     };
@@ -765,12 +771,6 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     settings: {
       title: 'Settings',
       items: [
-        ...(servers.length > 0 ? [{
-          label: 'Server',
-          value: servers.find((s) => s.id === activeServerId)?.label || servers[0]?.label || 'Default',
-          keepOpen: true,
-          onSelect: () => setMenu('servers')
-        }] : []),
         {
           label: 'Subtitles',
           value: activeSubtitle ? (activeSubtitle.label || activeSubtitle.language || 'On') : 'Off',
@@ -1010,7 +1010,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
         <div
           key={menu}
           data-direct-menu="true"
-          className="absolute right-2.5 top-10 sm:right-4 sm:top-12 z-30 max-h-[200px] sm:max-h-[280px] w-48 sm:w-64 overflow-y-auto rounded-[6px] p-1.5 sm:p-2.5 text-xs sm:text-sm text-white shadow-[0_4px_12px_rgba(0,0,0,0.25)]"
+          className="absolute right-2.5 top-10 sm:right-4 sm:top-12 z-30 max-h-[calc(100vh-84px)] sm:max-h-[min(420px,calc(100vh-92px))] w-48 sm:w-64 overflow-y-auto rounded-[6px] p-1.5 sm:p-2.5 text-xs sm:text-sm text-white shadow-[0_4px_12px_rgba(0,0,0,0.25)]"
           style={{ backgroundColor: 'rgba(25, 25, 25, 0.9)', backdropFilter: 'blur(10px)' }}
         >
           <div className="px-2 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-white/60">
@@ -1033,7 +1033,16 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
               >
                 <button
                   data-active={item.active ? 'true' : undefined}
+                  data-step-item={item.onStep ? 'true' : undefined}
                   type="button"
+                  ref={item.onStep ? (btn) => {
+                    if (!btn) return;
+                    btn._ssStep = item.onStep;
+                    if (!btn._ssStepBound) {
+                      btn._ssStepBound = true;
+                      btn.addEventListener('ss-step', (ev) => btn._ssStep?.(ev.detail));
+                    }
+                  } : undefined}
                   onClick={() => {
                     item.onSelect();
                     if (!item.keepOpen) setMenu(null);
@@ -1114,6 +1123,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
 
         {!snap.waiting ? (
           <button
+            ref={centerPlayBtnRef}
             type="button"
             onClick={togglePlay}
             aria-label={snap.paused ? 'Play' : 'Pause'}
