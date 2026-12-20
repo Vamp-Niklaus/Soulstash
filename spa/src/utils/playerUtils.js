@@ -147,6 +147,8 @@ export const HINDI_SOURCE_SLOTS = [
   { id: 'h4', key: 'strmp2', match: (s) => sourceKeyText(s).includes('strmp2') || s.key === 'strmp2' || s.id === 'h4' || sourceKeyText(s) === 'h4', label: 'H4' },
   { id: 'h5', key: 'flls', match: (s) => sourceKeyText(s).includes('flls') || s.key === 'flls' || s.id === 'h5' || sourceKeyText(s) === 'h5', label: 'H5' },
   { id: 'vidbolt', match: (s) => sourceKeyText(s).includes('vidbolt') && !/vidbolt-ani/i.test(String(s.id || s.key || '')) && !/\/anime\//i.test(String(s.url || '')), label: 'VidBolt' },
+  { id: 'vidbolt-ani-sub', key: 'vidbolt-ani-sub', match: (s) => String(s.id || s.key || '') === 'vidbolt-ani-sub' || /vidbolt\.[^/]+\/anime\/\d+/i.test(String(s.url || '')), label: 'VidBolt Anime (AniList)' },
+  { id: 'vidbolt-ani-mal', key: 'vidbolt-ani-mal', match: (s) => String(s.id || s.key || '') === 'vidbolt-ani-mal' || /vidbolt\.[^/]+\/anime\/mal\//i.test(String(s.url || '')), label: 'VidBolt Anime (MAL)' },
   { id: 'vidout', match: (s) => sourceKeyText(s).includes('vidout'), label: 'VIDOUT' },
   { id: 'vidnest-ani-hindi', match: (s) => sourceKeyText(s).includes('vidnest') && /ani.*hindi|hindi.*ani/i.test(sourceKeyText(s)), label: 'VidNest Anime (Hindi)' },
   { id: 'vidnest-pahe-hindi', match: (s) => (sourceKeyText(s).includes('pahe') || sourceKeyText(s).includes('animepahe')) && sourceKeyText(s).includes('hindi'), label: 'VidNest AnimePahe (Hindi)' }
@@ -161,8 +163,6 @@ export const DUBBED_SOURCE_SLOTS = [
 ];
 
 export const SUBBED_SOURCE_SLOTS = [
-  { id: 'vidbolt-ani-sub', key: 'vidbolt-ani-sub', match: (s) => String(s.id || s.key || '') === 'vidbolt-ani-sub' || /vidbolt\.[^/]+\/anime\/\d+/i.test(String(s.url || '')), label: 'VidBolt Anime (AniList)' },
-  { id: 'vidbolt-ani-mal', key: 'vidbolt-ani-mal', match: (s) => String(s.id || s.key || '') === 'vidbolt-ani-mal' || /vidbolt\.[^/]+\/anime\/mal\//i.test(String(s.url || '')), label: 'VidBolt Anime (MAL)' },
   { id: 'vidnest-ani-sub', match: (s) => sourceKeyText(s).includes('vidnest') && /ani.*sub|sub.*ani/i.test(sourceKeyText(s)), label: 'VidNest Anime (Sub)' },
   { id: 'vidnest-pahe-sub', match: (s) => (sourceKeyText(s).includes('pahe') || sourceKeyText(s).includes('animepahe')) && sourceKeyText(s).includes('sub'), label: 'VidNest AnimePahe (Sub)' },
   { id: 'vidhawk-sub', match: (s) => sourceKeyText(s).includes('vidhawk') && !sourceKeyText(s).includes('dub'), label: 'VidHawk (Sub)' },

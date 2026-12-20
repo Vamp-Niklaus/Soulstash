@@ -210,6 +210,70 @@ export const PROVIDER_MATRIX = {
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }
   },
 
+  gogo: {
+    id: 'gogo',
+    label: 'Gogo Server',
+    priority: 72,
+    embedHosts: ['gogoanime.me.uk', 'gogoanime', 'anihdplay'],
+    manifestPatterns: [/\.m3u8/i, /\.mp4/i],
+    subtitlePatterns: [/\.vtt/i, /\.srt/i],
+    serverApiPatterns: [/newplayer\.php/i],
+    requiredHeaders: { referer: 'https://gogoanime.me.uk/', origin: 'https://gogoanime.me.uk' },
+    protocol: 'hls',
+    telemetryDialect: 'none',
+    knownServers: [],
+    externalSubtitles: [],
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
+  },
+
+  vidhawk: {
+    id: 'vidhawk',
+    label: 'VidHawk',
+    priority: 66,
+    embedHosts: ['vidhawk.buzz'],
+    manifestPatterns: [/\.m3u8/i, /\.mp4/i],
+    subtitlePatterns: [/\.vtt/i, /\.srt/i],
+    serverApiPatterns: [/\/api\//i],
+    requiredHeaders: { referer: 'https://vidhawk.buzz/', origin: 'https://vidhawk.buzz' },
+    protocol: 'hls',
+    telemetryDialect: 'none',
+    knownServers: [],
+    externalSubtitles: [],
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
+  },
+
+  tryembed: {
+    id: 'tryembed',
+    label: 'TryEmbed',
+    priority: 64,
+    embedHosts: ['tryembed.us.cc'],
+    manifestPatterns: [/\.m3u8/i, /\.mp4/i],
+    subtitlePatterns: [/\.vtt/i, /\.srt/i],
+    serverApiPatterns: [/\/api\//i],
+    requiredHeaders: { referer: 'https://tryembed.us.cc/', origin: 'https://tryembed.us.cc' },
+    protocol: 'hls',
+    telemetryDialect: 'none',
+    knownServers: [],
+    externalSubtitles: [],
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
+  },
+
+  vidstreaming: {
+    id: 'vidstreaming',
+    label: 'Vidstreaming',
+    priority: 62,
+    embedHosts: ['vidsrc.me'],
+    manifestPatterns: [/\.m3u8/i, /\.mp4/i],
+    subtitlePatterns: [/\.vtt/i, /\.srt/i],
+    serverApiPatterns: [/\/api\//i],
+    requiredHeaders: { referer: 'https://vidsrc.me/', origin: 'https://vidsrc.me' },
+    protocol: 'hls',
+    telemetryDialect: 'none',
+    knownServers: [],
+    externalSubtitles: [],
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: false, subtitle: true, speed: true, aspect: true, servers: true }
+  },
+
   vidsrc_pm: {
     id: 'vidsrc_pm',
     label: 'VidSrc PM',
