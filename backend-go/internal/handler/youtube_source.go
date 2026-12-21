@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"soulstash/internal/platform/mongodb"
@@ -16,7 +18,13 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-const minimumYouTubeMovieSeconds = 20 * 60
+const (
+	minimumYouTubeMovieSeconds   = 20 * 60
+	youtubeMatcherVersion        = 2
+	sameLengthToleranceSeconds   = 10
+	maxQualityInspectCandidates  = 8
+	qualityInspectConcurrency    = 4
+)
 
 type youtubeIdentity struct {
 	mediaType      string
@@ -28,6 +36,11 @@ type youtubeIdentity struct {
 	runtimeMinutes float64
 	seasonNumber   int
 	episodeNumber  int
+}
+
+type youtubeCandidate struct {
+	video     youtube.Video
+	baseScore float64
 }
 
 func (h *ContentHandler) findFullYouTubeVideo(ctx context.Context, tmdbID, mediaType string, season, episode int) (*youtube.Video, youtubeIdentity) {
@@ -42,8 +55,10 @@ func (h *ContentHandler) findFullYouTubeVideo(ctx context.Context, tmdbID, media
 
 	searchCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
-	var best *youtube.Video
-	bestScore := -1.0
+
+	// Collect all matching unique candidates across queries so we never lock
+	// onto an early 360p upload with "HD" in its title.
+	candidateByID := make(map[string]*youtubeCandidate)
 	for queryIndex, query := range queries {
 		videos, err := youtube.Search(searchCtx, query)
 		if err != nil {
@@ -53,31 +68,169 @@ func (h *ContentHandler) findFullYouTubeVideo(ctx context.Context, tmdbID, media
 			continue
 		}
 		for index := range videos {
-			video := &videos[index]
-			if !youtubeVideoMatches(*video, identity) {
+			video := videos[index]
+			if !youtubeVideoMatches(video, identity) {
 				continue
 			}
-			score := scoreYouTubeVideo(*video, identity, queryIndex, len(queries))
-			if best == nil {
-				best, bestScore = video, score
+			score := scoreYouTubeVideo(video, identity, queryIndex, len(queries))
+			if existing, exists := candidateByID[video.ID]; exists {
+				if score > existing.baseScore {
+					existing.baseScore = score
+				}
 				continue
 			}
-			betterQuality := youtubeQualityRank(*video) > youtubeQualityRank(*best)
-			sameQuality := youtubeQualityRank(*video) == youtubeQualityRank(*best)
-			if score > bestScore || (score == bestScore && (betterQuality || (sameQuality && video.Seconds > best.Seconds))) {
-				best, bestScore = video, score
+			candidateByID[video.ID] = &youtubeCandidate{
+				video:     video,
+				baseScore: score,
 			}
 		}
-		// Only short-circuit early when the top query already found a high-confidence REAL HD/4K match.
-		// Otherwise keep checking additional queries so a 720p/1080p upload beats a 360p clickbait upload.
-		if queryIndex == 0 && best != nil && bestScore >= 140 && (best.HasHDBadge || best.Has4KBadge) {
+		// Keep querying until we have at least 4 unique candidates or hit query limit.
+		if queryIndex >= 1 && len(candidateByID) >= 6 {
 			break
 		}
 	}
+	if len(candidateByID) == 0 {
+		return nil, identity
+	}
+
+	candidates := make([]*youtubeCandidate, 0, len(candidateByID))
+	for _, c := range candidateByID {
+		candidates = append(candidates, c)
+	}
+
+	// Equalize base scores across same-length uploads (within ±10s): they are
+	// the same movie/episode, so real quality decides the winner.
+	equalizeSameLengthScores(candidates)
+
+	// Sort by equalized base score, then longer duration, and inspect real
+	// quality tiers on the top candidates in parallel.
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].baseScore != candidates[j].baseScore {
+			return candidates[i].baseScore > candidates[j].baseScore
+		}
+		return candidates[i].video.Seconds > candidates[j].video.Seconds
+	})
+	if len(candidates) > maxQualityInspectCandidates {
+		candidates = candidates[:maxQualityInspectCandidates]
+	}
+
+	inspectCtx, inspectCancel := context.WithTimeout(ctx, 6*time.Second)
+	defer inspectCancel()
+	inspectCandidatesQuality(inspectCtx, candidates)
+
+	best := selectBestYouTubeCandidate(candidates)
 	if best == nil {
 		return nil, identity
 	}
-	return best, identity
+	picked := best.video
+	return &picked, identity
+}
+
+// equalizeSameLengthScores assigns every video in a same-duration cluster
+// (±sameLengthToleranceSeconds) the highest baseScore in that cluster.
+func equalizeSameLengthScores(candidates []*youtubeCandidate) {
+	if len(candidates) <= 1 {
+		return
+	}
+	maxGroupScore := make([]float64, len(candidates))
+	for i := range candidates {
+		maxScore := candidates[i].baseScore
+		for j := range candidates {
+			if absInt(candidates[i].video.Seconds-candidates[j].video.Seconds) <= sameLengthToleranceSeconds {
+				if candidates[j].baseScore > maxScore {
+					maxScore = candidates[j].baseScore
+				}
+			}
+		}
+		maxGroupScore[i] = maxScore
+	}
+	for i := range candidates {
+		candidates[i].baseScore = maxGroupScore[i]
+	}
+}
+
+func inspectCandidatesQuality(ctx context.Context, candidates []*youtubeCandidate) {
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, qualityInspectConcurrency)
+	for _, c := range candidates {
+		cand := c
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			info, err := youtube.InspectQuality(ctx, cand.video.ID)
+			if err != nil {
+				return
+			}
+			cand.video.QualityChecked = true
+			cand.video.MaxQuality = info.MaxQuality
+			cand.video.QualityCount = info.QualityCount
+			cand.video.EmbedChecked = info.EmbedChecked
+			cand.video.PlayableInEmbed = info.PlayableInEmbed
+			cand.video.StatusBlocked = info.StatusBlocked
+		}()
+	}
+	wg.Wait()
+}
+
+func selectBestYouTubeCandidate(candidates []*youtubeCandidate) *youtubeCandidate {
+	var best *youtubeCandidate
+	for _, c := range candidates {
+		// Skip uploads explicitly flagged unplayable or non-embeddable.
+		if c.video.StatusBlocked || (c.video.EmbedChecked && !c.video.PlayableInEmbed) {
+			continue
+		}
+		if best == nil || isBetterYouTubeCandidate(c, best) {
+			best = c
+		}
+	}
+	// If every candidate failed embeddability check, fall back to the top match anyway.
+	if best == nil && len(candidates) > 0 {
+		best = candidates[0]
+	}
+	return best
+}
+
+func isBetterYouTubeCandidate(a, b *youtubeCandidate) bool {
+	// 1. Base match score (same-length videos already share the max score of their group).
+	if a.baseScore != b.baseScore {
+		return a.baseScore > b.baseScore
+	}
+	// 2. Real max resolution from YouTube watch metadata (ignores clickbait "HD" in title).
+	aQual := effectiveMaxQuality(a.video)
+	bQual := effectiveMaxQuality(b.video)
+	if aQual != bQual {
+		return aQual > bQual
+	}
+	// 3. Number of real quality options available (e.g., 5 options beats 3 options).
+	if a.video.QualityCount != b.video.QualityCount {
+		return a.video.QualityCount > b.video.QualityCount
+	}
+	// 4. Verified YouTube channel badge as mild tie-breaker.
+	if a.video.Verified != b.video.Verified {
+		return a.video.Verified
+	}
+	// 5. Longer runtime.
+	return a.video.Seconds > b.video.Seconds
+}
+
+func effectiveMaxQuality(video youtube.Video) int {
+	if video.QualityChecked && video.MaxQuality > 0 {
+		return video.MaxQuality
+	}
+	// Only fall back to official YouTube badges (NEVER title text "HD") if watch inspection failed.
+	if video.Has4KBadge {
+		return 2160
+	}
+	if video.HasHDBadge {
+		return 720
+	}
+	return 0
 }
 
 func (h *ContentHandler) loadYouTubeIdentity(ctx context.Context, tmdbID, mediaType string, season, episode int) (youtubeIdentity, bool) {
@@ -227,6 +380,9 @@ func youtubeVideoMatches(video youtube.Video, identity youtubeIdentity) bool {
 	return youtubeTitleMatch(video.Title, identity.title) || youtubeTitleMatch(video.Title, identity.originalTitle)
 }
 
+// scoreYouTubeVideo computes the content-match score WITHOUT trusting "HD"/"1080p"/"4K"
+// written in the video title. Real quality is inspected separately and breaks ties
+// across all equal-score / same-length candidates.
 func scoreYouTubeVideo(video youtube.Video, identity youtubeIdentity, queryIndex, queryCount int) float64 {
 	title := normalizeYouTubeText(video.Title)
 	score := float64((queryCount - queryIndex) * 4)
@@ -239,25 +395,6 @@ func scoreYouTubeVideo(video youtube.Video, identity youtubeIdentity, queryIndex
 		score += 50
 	} else if hasYouTubePhrase(title, "hindi") {
 		score += 20
-	}
-	// Strong preference for real YouTube quality badges (not just "HD" in clickbait titles).
-	if video.Has4KBadge {
-		score += 90
-	} else if video.HasHDBadge {
-		score += 55
-	}
-	// Secondary quality hints from the title.
-	if strings.Contains(title, "4k") || strings.Contains(title, "2160p") || strings.Contains(title, "uhd") {
-		score += 45
-	} else if strings.Contains(title, "1080p") || strings.Contains(title, "1080 p") || strings.Contains(title, "full hd") {
-		score += 35
-	} else if strings.Contains(title, "720p") || strings.Contains(title, "720 p") {
-		score += 20
-	} else if hasYouTubePhrase(title, "hd") {
-		score += 12
-	}
-	if strings.Contains(title, "360p") || strings.Contains(title, "240p") || strings.Contains(title, "144p") {
-		score -= 25
 	}
 	if hasYouTubePhrase(title, "full movie") || hasYouTubePhrase(title, "full episode") || hasYouTubePhrase(title, "complete movie") {
 		score += 10
@@ -284,29 +421,6 @@ func scoreYouTubeVideo(video youtube.Video, identity youtubeIdentity, queryIndex
 		score += 12
 	}
 	return score
-}
-
-func youtubeQualityRank(video youtube.Video) int {
-	if video.Has4KBadge {
-		return 4
-	}
-	title := normalizeYouTubeText(video.Title)
-	if strings.Contains(title, "4k") || strings.Contains(title, "2160p") {
-		return 4
-	}
-	if video.HasHDBadge {
-		if strings.Contains(title, "1080p") || strings.Contains(title, "1080 p") || strings.Contains(title, "full hd") {
-			return 3
-		}
-		return 2
-	}
-	if strings.Contains(title, "1080p") || strings.Contains(title, "1080 p") {
-		return 2
-	}
-	if strings.Contains(title, "720p") || strings.Contains(title, "720 p") {
-		return 1
-	}
-	return 0
 }
 
 func youtubeTitleMatch(videoTitle, targetTitle string) bool {
@@ -395,6 +509,9 @@ func (h *ContentHandler) persistYouTubeSource(ctx context.Context, tmdbID int64,
 		set[prefix+"youtubeTargetRuntimeMinutes"] = identity.runtimeMinutes
 		set[prefix+"youtubeTargetYear"] = identity.year
 		set[prefix+"youtubeTitle"] = video.Title
+		set[prefix+"youtubeMatcherVersion"] = youtubeMatcherVersion
+		set[prefix+"youtubeMaxQuality"] = video.MaxQuality
+		set[prefix+"youtubeQualityCount"] = video.QualityCount
 		set[prefix+"updatedAt"] = now
 		setOnInsert["title"] = identity.title
 		setOnInsert["episodes."+episodeKey+".seasonNumber"] = identity.seasonNumber
@@ -405,6 +522,9 @@ func (h *ContentHandler) persistYouTubeSource(ctx context.Context, tmdbID int64,
 		set["youtubeTargetRuntimeMinutes"] = identity.runtimeMinutes
 		set["youtubeTargetYear"] = identity.year
 		set["youtubeTitle"] = video.Title
+		set["youtubeMatcherVersion"] = youtubeMatcherVersion
+		set["youtubeMaxQuality"] = video.MaxQuality
+		set["youtubeQualityCount"] = video.QualityCount
 		setOnInsert["title"] = identity.title
 	}
 	_, _ = h.db.Collection(mongodb.CollectionPlayerSources).UpdateOne(ctx, filter, bson.M{
@@ -423,6 +543,13 @@ func absFloat(value float64) float64 {
 	return value
 }
 
+func absInt(value int) int {
+	if value < 0 {
+		return -value
+	}
+	return value
+}
+
 func maxFloat(left, right float64) float64 {
 	if left > right {
 		return left
@@ -431,6 +558,9 @@ func maxFloat(left, right float64) float64 {
 }
 
 func isYouTubeFullSource(sourceRecord map[string]any, runtimeMinutes float64, mediaType string) bool {
+	if int(getFloat(sourceRecord["youtubeMatcherVersion"])) < youtubeMatcherVersion {
+		return false
+	}
 	seconds := int(getFloat(sourceRecord["youtubeDurationSeconds"]))
 	targetRuntime := getFloat(sourceRecord["youtubeTargetRuntimeMinutes"])
 	title := fmt.Sprint(sourceRecord["youtubeTitle"])
