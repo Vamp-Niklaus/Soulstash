@@ -9,6 +9,22 @@
 //   - pointer-events-none on iframe so taps/clicks always hit Soulstash's overlay
 
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+
+const REMOTE_WRAPPER_URL = 'https://soulstash.onrender.com/youtube-embed.html';
+let remoteWrapperCheckPromise = null;
+function checkRemoteWrapperAvailable() {
+  if (!Capacitor.isNativePlatform()) return Promise.resolve(false);
+  if (remoteWrapperCheckPromise) return remoteWrapperCheckPromise;
+  const ctrl = new AbortController();
+  const t = window.setTimeout(() => ctrl.abort(), 2500);
+  remoteWrapperCheckPromise = fetch(REMOTE_WRAPPER_URL, { signal: ctrl.signal, cache: 'no-store' })
+    .then((r) => (r.ok ? r.text() : ''))
+    .then((txt) => txt.includes('ss-yt-wrapper'))
+    .catch(() => false)
+    .finally(() => window.clearTimeout(t));
+  return remoteWrapperCheckPromise;
+}
 
 let ytApiPromise = null;
 function loadYouTubeApi() {
@@ -72,6 +88,7 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
 ) {
   const hostRef = useRef(null);
   const ytRef = useRef(null);
+  const wrapperIframeRef = useRef(null);
   const listenersRef = useRef(new Map());
   const stateRef = useRef({
     paused: !autoPlay,
@@ -91,7 +108,18 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
   const cbsRef = useRef({ onPlaying, onPause, onTimeUpdate, onEnded, onWaiting, onError, onQualitiesChange });
   cbsRef.current = { onPlaying, onPause, onTimeUpdate, onEnded, onWaiting, onError, onQualitiesChange };
   const [ytError, setYtError] = useState('');
+  const [useRemoteWrapper, setUseRemoteWrapper] = useState(false);
+  const [wrapperChecked, setWrapperChecked] = useState(() => !Capacitor.isNativePlatform());
   const videoId = extractYouTubeVideoId(url);
+
+  const sendToWrapper = (cmd, payload = {}) => {
+    try {
+      wrapperIframeRef.current?.contentWindow?.postMessage(
+        { target: 'ss-yt-wrapper', cmd, ...payload },
+        'https://soulstash.onrender.com'
+      );
+    } catch {}
+  };
 
   const syncQualities = (player) => {
     try {
@@ -135,7 +163,8 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
       set currentTime(val) {
         const t = Math.max(0, Number(val) || 0);
         stateRef.current.currentTime = t;
-        try { ytRef.current?.seekTo?.(t, true); } catch {}
+        if (wrapperIframeRef.current) sendToWrapper('seek', { time: t });
+        else try { ytRef.current?.seekTo?.(t, true); } catch {}
         emit('timeupdate');
       },
       get duration() { return stateRef.current.duration || 0; },
@@ -143,21 +172,24 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
       set volume(val) {
         const v = Math.max(0, Math.min(1, Number(val)));
         stateRef.current.volume = v;
-        try { ytRef.current?.setVolume?.(Math.round(v * 100)); } catch {}
+        if (wrapperIframeRef.current) sendToWrapper('volume', { value: v });
+        else try { ytRef.current?.setVolume?.(Math.round(v * 100)); } catch {}
         emit('volumechange');
       },
       get muted() { return stateRef.current.muted; },
       set muted(val) {
         const m = Boolean(val);
         stateRef.current.muted = m;
-        try { if (m) ytRef.current?.mute?.(); else ytRef.current?.unMute?.(); } catch {}
+        if (wrapperIframeRef.current) sendToWrapper('mute', { muted: m });
+        else try { if (m) ytRef.current?.mute?.(); else ytRef.current?.unMute?.(); } catch {}
         emit('volumechange');
       },
       get playbackRate() { return stateRef.current.rate; },
       set playbackRate(val) {
         const r = Number(val) || 1;
         stateRef.current.rate = r;
-        try { ytRef.current?.setPlaybackRate?.(r); } catch {}
+        if (wrapperIframeRef.current) sendToWrapper('rate', { rate: r });
+        else try { ytRef.current?.setPlaybackRate?.(r); } catch {}
         emit('ratechange');
       },
       get defaultPlaybackRate() { return stateRef.current.rate; },
@@ -174,14 +206,18 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
       setQuality(q) {
         const nextQ = String(q || 'auto');
         stateRef.current.currentQuality = nextQ;
-        try {
-          if (nextQ === 'auto') {
-            ytRef.current?.setPlaybackQuality?.('default');
-          } else {
-            ytRef.current?.setPlaybackQualityRange?.(nextQ, nextQ);
-            ytRef.current?.setPlaybackQuality?.(nextQ);
-          }
-        } catch {}
+        if (wrapperIframeRef.current) {
+          sendToWrapper('quality', { quality: nextQ });
+        } else {
+          try {
+            if (nextQ === 'auto') {
+              ytRef.current?.setPlaybackQuality?.('default');
+            } else {
+              ytRef.current?.setPlaybackQualityRange?.(nextQ, nextQ);
+              ytRef.current?.setPlaybackQuality?.(nextQ);
+            }
+          } catch {}
+        }
         cbsRef.current.onQualitiesChange?.(
           (stateRef.current.qualities || []).map((id) => ({ id, label: YT_QUALITY_LABELS[id] || id })),
           nextQ
@@ -189,13 +225,15 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
         emit('qualitychange');
       },
       play() {
-        try { ytRef.current?.playVideo?.(); } catch {}
+        if (wrapperIframeRef.current) sendToWrapper('play');
+        else try { ytRef.current?.playVideo?.(); } catch {}
         stateRef.current.paused = false;
         emit('play');
         return Promise.resolve();
       },
       pause() {
-        try { ytRef.current?.pauseVideo?.(); } catch {}
+        if (wrapperIframeRef.current) sendToWrapper('pause');
+        else try { ytRef.current?.pauseVideo?.(); } catch {}
         stateRef.current.paused = true;
         emit('pause');
       },
@@ -216,7 +254,115 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
 
   useImperativeHandle(ref, () => shimRef.current, []);
 
+  // Detect whether https://soulstash.onrender.com/youtube-embed.html is live on native APK.
+  // When live, YouTube sees a real public HTTPS origin & Referer (fixes 60s Error 5 / Error 153!).
   useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return undefined;
+    let alive = true;
+    checkRemoteWrapperAvailable().then((ok) => {
+      if (!alive) return;
+      setUseRemoteWrapper(Boolean(ok));
+      setWrapperChecked(true);
+    });
+    return () => { alive = false; };
+  }, []);
+
+  // Receive relayed player events from the hosted youtube-embed.html wrapper
+  useEffect(() => {
+    if (!useRemoteWrapper || !videoId) return undefined;
+    setYtError('');
+    stateRef.current.ready = false;
+    stateRef.current.readyState = 0;
+    const onMsg = (ev) => {
+      if (ev.origin !== 'https://soulstash.onrender.com') return;
+      const d = ev.data;
+      if (!d || d.source !== 'ss-yt-wrapper') return;
+      if (d.type === 'ready') {
+        stateRef.current.ready = true;
+        stateRef.current.readyState = 4;
+        if (Number(d.duration) > 0) stateRef.current.duration = Number(d.duration);
+        sendToWrapper('volume', { value: stateRef.current.volume });
+        if (stateRef.current.muted) sendToWrapper('mute', { muted: true });
+        if (autoPlay) {
+          stateRef.current.paused = false;
+          stateRef.current.isPlayingNow = true;
+          sendToWrapper('play');
+          emit('playing');
+          cbsRef.current.onPlaying?.();
+        }
+        emit('loadedmetadata');
+        emit('canplay');
+      } else if (d.type === 'state') {
+        if (d.state === 'playing') {
+          stateRef.current.paused = false;
+          stateRef.current.isPlayingNow = true;
+          stateRef.current.readyState = 4;
+          if (Number(d.duration) > 0) stateRef.current.duration = Number(d.duration);
+          emit('playing');
+          emit('play');
+          cbsRef.current.onPlaying?.();
+        } else if (d.state === 'paused') {
+          stateRef.current.paused = true;
+          stateRef.current.isPlayingNow = false;
+          emit('pause');
+          cbsRef.current.onPause?.();
+        } else if (d.state === 'buffering') {
+          if (!stateRef.current.isPlayingNow) {
+            emit('waiting');
+            cbsRef.current.onWaiting?.();
+          }
+        } else if (d.state === 'ended') {
+          stateRef.current.paused = true;
+          stateRef.current.isPlayingNow = false;
+          if (stateRef.current.loop) {
+            sendToWrapper('seek', { time: 0 });
+            sendToWrapper('play');
+          } else {
+            emit('ended');
+            cbsRef.current.onEnded?.();
+          }
+        }
+      } else if (d.type === 'time') {
+        const ct = Number(d.currentTime) || 0;
+        const dur = Number(d.duration) || 0;
+        if (dur > 0) stateRef.current.duration = dur;
+        const advancing = ct > stateRef.current.currentTime + 0.04;
+        if (Number(d.state) === 1 || advancing) {
+          const wasNotPlaying = stateRef.current.paused || !stateRef.current.isPlayingNow;
+          stateRef.current.paused = false;
+          stateRef.current.isPlayingNow = true;
+          stateRef.current.readyState = 4;
+          if (wasNotPlaying) {
+            emit('playing');
+            emit('play');
+            cbsRef.current.onPlaying?.();
+          }
+        }
+        stateRef.current.currentTime = ct;
+        emit('timeupdate');
+        cbsRef.current.onTimeUpdate?.(ct, dur);
+      } else if (d.type === 'qualities' && Array.isArray(d.levels)) {
+        stateRef.current.qualities = d.levels.map((l) => l.id);
+        stateRef.current.currentQuality = d.current || 'auto';
+        cbsRef.current.onQualitiesChange?.(d.levels, d.current || 'auto');
+        emit('qualitychange');
+      } else if (d.type === 'error') {
+        const code = d.code || 'error';
+        stateRef.current.paused = true;
+        stateRef.current.isPlayingNow = false;
+        stateRef.current.readyState = 0;
+        emit('canplay');
+        emit('error');
+        setYtError(`YouTube playback blocked (${code}).`);
+        cbsRef.current.onError?.(code);
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [useRemoteWrapper, videoId, autoPlay]);
+
+  useEffect(() => {
+    if (!wrapperChecked || useRemoteWrapper) return undefined;
     if (!videoId || !hostRef.current) return undefined;
     let cancelled = false;
     setYtError('');
@@ -401,24 +547,42 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
       ytRef.current = null;
       if (hostRef.current) hostRef.current.innerHTML = '';
     };
-  }, [videoId]);
+  }, [videoId, wrapperChecked, useRemoteWrapper]);
 
   return (
     <div className="relative h-full w-full bg-black overflow-hidden">
       {/* pointer-events-none prevents YouTube's tap overlay from stealing focus from Soulstash controls */}
-      <div
-        ref={hostRef}
-        className="h-full w-full pointer-events-none origin-center transition-transform duration-150"
-        style={style}
-      />
+      {useRemoteWrapper && videoId ? (
+        <div
+          className="h-full w-full pointer-events-none origin-center transition-transform duration-150"
+          style={style}
+        >
+          <iframe
+            ref={wrapperIframeRef}
+            src={`${REMOTE_WRAPPER_URL}?v=${encodeURIComponent(videoId)}&autoplay=${autoPlay ? '1' : '0'}`}
+            allow="autoplay; encrypted-media; picture-in-picture"
+            referrerPolicy="strict-origin-when-cross-origin"
+            tabIndex={-1}
+            aria-hidden="true"
+            title="YouTube Player"
+            className="h-full w-full border-0 pointer-events-none"
+          />
+        </div>
+      ) : (
+        <div
+          ref={hostRef}
+          className="h-full w-full pointer-events-none origin-center transition-transform duration-150"
+          style={style}
+        />
+      )}
       {ytError ? (
-        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/90 px-6 text-center">
+        <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-end gap-2.5 bg-black/95 px-6 pb-20 sm:pb-28 text-center">
           <p className="text-sm text-amber-200">{ytError}</p>
           <a
             href={`https://www.youtube.com/watch?v=${videoId}`}
             target="_blank"
             rel="noreferrer"
-            className="rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-black hover:bg-white/90"
+            className="pointer-events-auto rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-black hover:bg-white/90"
           >
             Watch on YouTube
           </a>

@@ -331,9 +331,18 @@ html.inline-player-open .detail-hero-backdrop > :not([data-player-modal='true'])
 html.inline-player-open .detail-hero-portrait { display: none; }
 html.inline-player-open .detail-hero-mobile-meta { margin-top: 0.75rem; }
 html.user-theme,
-html.user-theme body,
-html.user-theme .app-shell {
+html.user-theme body {
   background-color: var(--cinema-bg) !important;
+}
+html.user-theme .app-shell--textured,
+html.user-theme body.detail-artwork-theme .app-shell--textured,
+html.user-theme body.collection-artwork-theme .collection-react-shell {
+  --page-texture-tint: var(--user-texture-tint, 92 77 55) !important;
+}
+html.user-theme body.detail-artwork-theme .app-shell--textured::before,
+html.user-theme body.collection-artwork-theme .collection-react-shell::before,
+html.user-theme .app-shell--textured::before {
+  background-color: rgb(var(--user-texture-tint, 92 77 55)) !important;
 }
 html.user-theme body.detail-artwork-theme .app-shell,
 html.user-theme body.collection-artwork-theme .app-shell,
@@ -343,6 +352,27 @@ body.collection-artwork-theme .app-shell {
 html.user-theme body.detail-artwork-theme::before,
 html.user-theme body.collection-artwork-theme::before {
   opacity: 0.28;
+}
+/* When Page background is Off (default), strip misted artwork from the texture layer everywhere
+   while keeping hero backdrops and collection page banners untouched inside the page UI. */
+html.plain-page-bg body.detail-artwork-theme::before,
+html.plain-page-bg body.collection-artwork-theme::before {
+  background-image: url('/images/dark-bg.png') !important;
+  background-repeat: repeat !important;
+  background-size: auto !important;
+  background-blend-mode: luminosity !important;
+  background-color: rgb(var(--user-texture-tint, 92 77 55)) !important;
+  opacity: 0.34 !important;
+}
+html.plain-page-bg body.detail-artwork-theme .app-shell--textured::after {
+  display: none !important;
+}
+html.plain-page-bg body.detail-artwork-theme .app-shell--textured,
+html.plain-page-bg body.collection-artwork-theme .collection-react-shell {
+  --page-texture-tint: var(--user-texture-tint, 92 77 55) !important;
+  background-image:
+    radial-gradient(100% 65% at 12% 0%, rgb(var(--page-texture-tint) / 0.24), transparent 62%),
+    linear-gradient(rgb(9 10 12 / 0.72), rgb(9 10 12 / 0.91)) !important;
 }
 
 .modern-navbar-react {

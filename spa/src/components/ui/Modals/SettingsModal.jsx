@@ -8,7 +8,17 @@ import { AppLauncher } from '@capacitor/app-launcher';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { toast } from '../../../utils/toast.js';
 import { usePlainBackground } from '../../../hooks/usePlainBackground.js';
-import { useThemeColor } from '../../../hooks/useThemeColor.js';
+import { useThemeColor, DEFAULT_TEXTURE_HEX, DEFAULT_TEXTURE_INTENSITY } from '../../../hooks/useThemeColor.js';
+
+const BG_COLOR_PRESETS = [
+  { label: 'Default Brown', hex: DEFAULT_TEXTURE_HEX },
+  { label: 'Charcoal', hex: '#333740' },
+  { label: 'Slate Blue', hex: '#2b3d52' },
+  { label: 'Forest', hex: '#264536' },
+  { label: 'Burgundy', hex: '#4f2730' },
+  { label: 'Plum', hex: '#3e2b52' },
+  { label: 'Teal', hex: '#1e464d' }
+];
 import { useAuthSession } from '../../../hooks/useAuthSession.js';
 import { useDeveloperMode, useBetaProductionMode, useBetaTesterLive, isNativeApk, getCoreDumpFileInfo, exportAndClearCoreDumps } from '../../../utils/devMode.js';
 import { clearAuthSession } from '../../../api/client.js';
@@ -425,13 +435,12 @@ export function SettingsModal({
           <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.03] px-3.5 py-2.5">
             <div className="min-w-0">
               <div className="text-xs font-medium text-white/80">Page background</div>
-              <div className="text-[10px] text-white/45">Off leaves the page dark. Movie backdrops stay.</div>
             </div>
             <button
               type="button"
               onClick={() => {
                 setPlainBackground(!plainBackground);
-                toast(plainBackground ? 'Page background on' : 'Plain page background');
+                toast(plainBackground ? 'Page background on' : 'Page background off');
               }}
               className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                 plainBackground ? 'bg-white/10 text-white/70' : 'bg-white text-black'
@@ -441,38 +450,92 @@ export function SettingsModal({
             </button>
           </div>
 
-          <div className="flex flex-col gap-2 rounded-xl border border-white/[0.06] bg-white/[0.03] px-3.5 py-2.5">
+          <div className="flex flex-col gap-3 rounded-xl border border-white/[0.06] bg-white/[0.03] px-3.5 py-3">
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-xs font-medium text-white/80">Background color</div>
-                <div className="text-[10px] text-white/45">Pick a color and how strong it is</div>
               </div>
-              <input
-                type="color"
-                aria-label="Background color"
-                value={theme?.color || '#1c2430'}
-                onChange={(event) => setTheme({ color: event.target.value, intensity: theme?.intensity ?? 55 })}
-                className="h-8 w-10 cursor-pointer rounded border-0 bg-transparent"
-              />
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[10px] uppercase text-white/50">
+                  {theme?.color || DEFAULT_TEXTURE_HEX}
+                </span>
+                <label className="relative flex h-7 w-9 cursor-pointer items-center justify-center overflow-hidden rounded-md border border-white/20 shadow-inner">
+                  <span
+                    className="h-full w-full"
+                    style={{ backgroundColor: theme?.color || DEFAULT_TEXTURE_HEX }}
+                  />
+                  <input
+                    type="color"
+                    aria-label="Background color"
+                    value={theme?.color || DEFAULT_TEXTURE_HEX}
+                    onChange={(event) => setTheme({ color: event.target.value, intensity: theme?.intensity ?? DEFAULT_TEXTURE_INTENSITY })}
+                    className="absolute inset-0 cursor-pointer opacity-0"
+                  />
+                </label>
+              </div>
             </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {BG_COLOR_PRESETS.map((preset) => {
+                const activeHex = (theme?.color || DEFAULT_TEXTURE_HEX).toLowerCase();
+                const isSelected = activeHex === preset.hex.toLowerCase();
+                return (
+                  <button
+                    key={preset.hex}
+                    type="button"
+                    title={preset.label}
+                    aria-label={preset.label}
+                    onClick={() => {
+                      if (preset.hex.toLowerCase() === DEFAULT_TEXTURE_HEX && !theme?.color) return;
+                      if (preset.hex.toLowerCase() === DEFAULT_TEXTURE_HEX) {
+                        setTheme(null);
+                      } else {
+                        setTheme({ color: preset.hex, intensity: theme?.intensity ?? DEFAULT_TEXTURE_INTENSITY });
+                      }
+                    }}
+                    className={`h-6 w-6 rounded-full border transition-transform hover:scale-110 ${
+                      isSelected
+                        ? 'scale-110 border-white ring-2 ring-white/40'
+                        : 'border-white/20'
+                    }`}
+                    style={{ backgroundColor: preset.hex }}
+                  />
+                );
+              })}
+            </div>
+
             <label className="flex items-center gap-3 text-[10px] text-white/55">
               <span>Soft</span>
               <input
                 type="range"
-                min="10"
+                min="15"
                 max="100"
-                value={theme?.intensity ?? 55}
+                value={theme?.intensity ?? DEFAULT_TEXTURE_INTENSITY}
                 aria-label="Background intensity"
-                onChange={(event) => setTheme({ color: theme?.color || '#1c2430', intensity: Number(event.target.value) })}
-                className="min-w-0 flex-1"
+                onChange={(event) => setTheme({ color: theme?.color || DEFAULT_TEXTURE_HEX, intensity: Number(event.target.value) })}
+                className="min-w-0 flex-1 accent-white"
               />
-              <span>Strong</span>
+              <span className="w-8 text-right font-mono text-white/60">
+                {theme?.intensity ?? DEFAULT_TEXTURE_INTENSITY}%
+              </span>
             </label>
-            {theme?.color ? (
-              <button type="button" className="self-start text-[10px] text-white/45 hover:text-white" onClick={() => setTheme(null)}>
-                Use the default background
+
+            <div className="flex items-center justify-between pt-0.5">
+              <span className="text-[10px] text-white/40">
+                Default: warm brown texture
+              </span>
+              <button
+                type="button"
+                disabled={!theme?.color}
+                onClick={() => {
+                  setTheme(null);
+                  toast('Background color reset');
+                }}
+                className="rounded-md border border-white/15 bg-white/[0.06] px-2.5 py-1 text-[10px] font-medium text-white/75 transition-colors hover:bg-white/[0.12] hover:text-white disabled:cursor-default disabled:opacity-40"
+              >
+                Reset
               </button>
-            ) : null}
+            </div>
           </div>
 
         </section>

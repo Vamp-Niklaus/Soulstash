@@ -4,6 +4,7 @@ import { getMediaDuration, seekTo } from './hlsSession.js';
 import { applyPlayerPrefs, saveRatePref, saveVolumePref } from './playerPrefs.js';
 import { normalizeLanguage } from './precisionMatrix.js';
 import { resolveProviderConfig } from './providerMatrix.js';
+import { fetchOnlineSubtitles, inferSubtitleLabel, isFakeSubtitleCue, isFakeSubtitleUrl, parseSubtitleCues } from '../../utils/subtitleUtils.js';
 import { Capacitor } from '@capacitor/core';
 
 const isNative = Capacitor.isNativePlatform();
@@ -121,47 +122,35 @@ function readFavSource() {
   }
 }
 
-function parseCueTime(str) {
-  const m = String(str || '').trim().match(/(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/);
-  if (!m) return null;
-  const h = Number(m[1] || 0);
-  const min = Number(m[2] || 0);
-  const sec = Number(m[3] || 0);
-  const ms = Number(String(m[4] || '0').padEnd(3, '0').slice(0, 3));
-  return h * 3600 + min * 60 + sec + ms / 1000;
-}
-
-function parseSubtitleCues(rawText) {
-  const text = String(rawText || '').replace(/\uFEFF/g, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  if (!text.trim()) return [];
-  const blocks = text.split(/\n{2,}/);
-  const cues = [];
-  for (const blk of blocks) {
-    const lines = blk.split('\n').map((l) => l.trim()).filter(Boolean);
-    if (!lines.length) continue;
-    const tIdx = lines.findIndex((l) => l.includes('-->'));
-    if (tIdx < 0) continue;
-    const [rawStart, rawEnd] = lines[tIdx].split('-->');
-    const start = parseCueTime(rawStart);
-    const end = parseCueTime(rawEnd);
-    if (start === null || end === null || end <= start) continue;
-    const body = lines
-      .slice(tIdx + 1)
-      .join('\n')
-      .replace(/<[^>]+>/g, '')
-      .replace(/\{\\[^}]*\}/g, '')
-      .trim();
-    if (body) cues.push({ start, end, text: body });
-  }
-  return cues;
-}
-
-export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '' }) {
+export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '' }) {
   const [brightnessPct, setBrightnessPct] = useState(100);
   const [subOffsetSec, setSubOffsetSec] = useState(0);
   const [selectedSubUrl, setSelectedSubUrl] = useState('');
   const [selectedSubCues, setSelectedSubCues] = useState([]);
+  const [onlineSubs, setOnlineSubs] = useState([]);
+  const [onlineSubsLoading, setOnlineSubsLoading] = useState(false);
+  const [onlineSubsDone, setOnlineSubsDone] = useState(false);
   const subCacheRef = useRef(new Map());
+  useEffect(() => {
+    setOnlineSubs([]);
+    setOnlineSubsLoading(false);
+    setOnlineSubsDone(false);
+    setSelectedSubUrl('');
+    setSelectedSubCues([]);
+  }, [mediaRequest?.tmdbId, mediaRequest?.seasonNumber, mediaRequest?.episodeNumber]);
+  const handleLoadOnlineSubs = async () => {
+    if (onlineSubsLoading || !mediaRequest?.tmdbId) return;
+    setOnlineSubsLoading(true);
+    try {
+      const list = await fetchOnlineSubtitles(mediaRequest);
+      setOnlineSubs(list);
+      setOnlineSubsDone(true);
+    } catch {
+      setOnlineSubsDone(true);
+    } finally {
+      setOnlineSubsLoading(false);
+    }
+  };
   const applySubOffset = (nextOffset) => {
     const clamped = Math.max(-10, Math.min(10, Math.round(nextOffset * 2) / 2));
     setSubOffsetSec(clamped);
@@ -669,26 +658,27 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', isTv, tit
   const activeSubItems = (() => {
     const out = [];
     const seenUrls = new Set();
-    for (const s of (externalSubtitles || [])) {
+    for (const s of [...(externalSubtitles || []), ...(onlineSubs || [])]) {
       const u = s?.proxiedUrl || s?.url || '';
-      if (!u || seenUrls.has(u)) continue;
+      if (!u || seenUrls.has(u) || isFakeSubtitleUrl(s?.url || u)) continue;
       seenUrls.add(u);
-      out.push({ key: u, label: s.label || 'Subtitle', url: u, track: null });
+      const lbl = s.isOnline ? s.label : inferSubtitleLabel(s);
+      out.push({ key: u, label: lbl, url: u, track: null, isOnline: Boolean(s.isOnline) });
     }
     subtitleTracks.forEach((t, i) => {
-      const lbl = t.label || t.language || `Track ${i + 1}`;
-      // Skip duplicate native <track> entries already represented by externalSubtitles
+      const lbl = inferSubtitleLabel({ label: t.label, language: t.language });
+      if (isFakeSubtitleUrl(lbl)) return;
       if (out.some((x) => x.label.toLowerCase() === lbl.toLowerCase())) return;
-      out.push({ key: `native:${i}`, label: lbl, url: `native:${i}`, track: t });
+      out.push({ key: `native:${i}`, label: lbl, url: `native:${i}`, track: t, isOnline: false });
     });
     return out;
   })();
-  // Compute currently active subtitle cue(s) with instant sync offset
+  // Compute currently active subtitle cue(s) with instant sync offset (skip sprite cues)
   const activeCueText = (() => {
     const targetTime = (snap.time || 0) - subOffsetSec;
     if (selectedSubUrl && !selectedSubUrl.startsWith('native:') && selectedSubCues.length > 0) {
       return selectedSubCues
-        .filter((c) => targetTime >= c.start && targetTime <= c.end)
+        .filter((c) => targetTime >= c.start && targetTime <= c.end && !isFakeSubtitleCue(c.text))
         .map((c) => c.text)
         .join('\n');
     }
@@ -698,7 +688,9 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', isTv, tit
       if (t && t.cues) {
         const lines = [];
         for (const c of Array.from(t.cues)) {
-          if (targetTime >= c.startTime && targetTime <= c.endTime && c.text) lines.push(c.text);
+          if (targetTime >= c.startTime && targetTime <= c.endTime && c.text && !isFakeSubtitleCue(c.text)) {
+            lines.push(c.text);
+          }
         }
         return lines.join('\n');
       }
@@ -786,17 +778,24 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', isTv, tit
             id: `sub-${it.key}`,
             label: it.label,
             active: selectedSubUrl === it.key,
+            keepOpen: true,
             onSelect: () => {
               setSelectedSubUrl(it.key);
               if (it.track) {
-                // Keep native track 'hidden' so our custom synced renderer draws cues cleanly (no double text!)
                 subtitleTracks.forEach((x) => { x.mode = x === it.track ? 'hidden' : 'disabled'; });
               } else {
                 subtitleTracks.forEach((x) => { x.mode = 'disabled'; });
               }
             }
           }))
-        ] : [])
+        ] : []),
+        ...(mediaRequest?.tmdbId ? [{
+          id: 'sub-load-online',
+          label: onlineSubsLoading ? 'Loading online…' : (onlineSubsDone && onlineSubs.length > 0 ? `Reload online (${onlineSubs.length})` : onlineSubsDone ? 'No online subs (retry)' : 'Load online'),
+          value: onlineSubsLoading ? '…' : '↓',
+          keepOpen: true,
+          onSelect: handleLoadOnlineSubs
+        }] : [])
       ]
     },
     audio: {
@@ -1410,19 +1409,11 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', isTv, tit
           })()}
         </div>
 
-        <div data-direct-row="3" className="flex min-w-0 items-center justify-between gap-1">
+        <div data-direct-row="3" className="flex min-w-0 items-center justify-between gap-2">
           <div className="flex min-w-0 items-center">
-            <button type="button" className={TRANSPORT_BTN} onClick={togglePlay} aria-label={snap.paused ? 'Play' : 'Pause'} title={snap.paused ? 'Play' : 'Pause'}>
-              <img src={snap.paused ? KARTOONS_ICONS.play : KARTOONS_ICONS.pause} alt={snap.paused ? 'play' : 'pause'} className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
-            </button>
             {onPrevEpisode && (
               <button type="button" className={TRANSPORT_BTN} onClick={onPrevEpisode} aria-label="Previous episode" title="Previous">
                 <img src={KARTOONS_ICONS.prevEp} alt="previous" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
-              </button>
-            )}
-            {onNextEpisode && (
-              <button type="button" className={TRANSPORT_BTN} onClick={onNextEpisode} aria-label="Next episode" title="Next">
-                <img src={KARTOONS_ICONS.nextEp} alt="next" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
               </button>
             )}
             <div className="mx-1 min-w-0 truncate font-mono text-[10px] sm:mx-2.5 sm:text-[13px] text-white">
@@ -1448,13 +1439,25 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', isTv, tit
             </div>
           </div>
 
-          <div className="flex items-center">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {canPictureInPicture && !isTv && (
               <button type="button" className={TRANSPORT_BTN} onClick={togglePip} aria-label={inPip ? 'Exit picture in picture' : 'Picture in picture'} aria-pressed={inPip} title={inPip ? 'Exit picture in picture' : 'Picture in picture'}>
                 <svg viewBox="0 0 24 24" className="h-4 w-4 sm:h-5 sm:w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <rect x="2" y="4" width="20" height="16" rx="2" />
                   <rect x="12" y="11" width="7" height="6" rx="1" fill={inPip ? 'currentColor' : 'none'} />
                 </svg>
+              </button>
+            )}
+            {onNextEpisode && (
+              <button
+                type="button"
+                onClick={onNextEpisode}
+                aria-label="Next episode"
+                title="Next episode"
+                className="flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 sm:px-3.5 sm:py-1.5 text-xs sm:text-sm font-semibold text-white transition-colors hover:bg-white/25 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]"
+              >
+                <img src={KARTOONS_ICONS.nextEp} alt="" className="h-4 w-4 sm:h-4.5 sm:w-4.5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
+                <span>Next</span>
               </button>
             )}
             {onToggleFullscreen && (

@@ -22,6 +22,7 @@ import {
 import { findKartoonsMatch } from '../../utils/kartoonsSearch.js';
 import { cleanAnimeTitle, resolveAnimeEntry } from '../../utils/animeResolver.js';
 import { reportPlayerIssue } from '../../utils/playerTelemetry.js';
+import { inferSubtitleLabel, isFakeSubtitleUrl } from '../../utils/subtitleUtils.js';
 import { useAppLayoutMode } from '../../hooks/useAppLayoutMode.js';
 import { useAuthSession } from '../../hooks/useAuthSession.js';
 import { restoreAppOrientation } from '../../utils/rotation.js';
@@ -2079,8 +2080,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     const pushSub = (sub) => {
       const u = String(sub?.url || '').trim();
       const prox = String(sub?.proxiedUrl || '').trim();
-      if (!u || !prox || byUrl.has(u)) return;
-      byUrl.set(u, { url: u, proxiedUrl: prox, baseLabel: String(sub.label || sub.language || 'Subtitle').trim() });
+      if (!u || !prox || byUrl.has(u) || isFakeSubtitleUrl(u) || isFakeSubtitleUrl(sub?.label)) return;
+      byUrl.set(u, { url: u, proxiedUrl: prox, baseLabel: inferSubtitleLabel(sub) });
     };
     for (const s of (providerAdapter.capturedSubtitles || [])) pushSub(s);
     for (const s of (probedSubtitles || [])) pushSub(s);
@@ -2327,11 +2328,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   passClickRef.current = Boolean(effectiveUrl) && !canUseVideoJs && !menuOpen && !matrixOpen;
 
   const stageStyle = (kind) => playerStageStyle({
-    fitMode: gestures.fitMode,
+    // Default YouTube playback to fit-to-screen (edge-to-edge on widescreen phones) unless the user changed fit mode.
+    fitMode: (isYouTubeActive && gestures.fitMode === 'normal') ? 'fit' : gestures.fitMode,
     fitScale: gestures.fitScale,
     buttonScale: scale,
     brightness: gestures.brightness,
-    boxAspect: gestures.boxAspect,
+    boxAspect: gestures.boxAspect || (typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerWidth / window.innerHeight : 16 / 9),
     kind
   });
 
@@ -3334,6 +3336,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 extraLanguages={extraUnifiedLanguages}
                 extraQualities={extraUnifiedQualities}
                 externalSubtitles={mergedSubtitles}
+                mediaRequest={request}
                 youtubeQualities={ytQualities}
                 youtubeCurrentQuality={ytCurrentQuality}
                 onSelectYouTubeQuality={(q) => directVideoRef.current?.setQuality?.(q)}
@@ -3488,6 +3491,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   extraLanguages={extraUnifiedLanguages}
                   extraQualities={extraUnifiedQualities}
                   externalSubtitles={mergedSubtitles}
+                  mediaRequest={request}
                   youtubeQualities={ytQualities}
                   youtubeCurrentQuality={ytCurrentQuality}
                   onSelectYouTubeQuality={(q) => directVideoRef.current?.setQuality?.(q)}

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo } from 'react';
 import { useNavigate, Outlet, useParams, useLocation, Navigate } from 'react-router-dom';
 import { useAuthSession } from '../../hooks/useAuthSession.js';
+import { usePlainBackground } from '../../hooks/usePlainBackground.js';
 import { useUserCollectionsPage } from '../../hooks/useUserCollectionsPage.js';
 import { createEmptyCollectionDraft, imageUrl, resolveCollectionBanner } from '../../utils/formatters.js';
 
@@ -13,6 +14,7 @@ import { ConfirmModal } from '../../components/ui/Modals/ConfirmModal.jsx';
 
 function OwnerCollectionsLayout() {
   const page = useUserCollectionsPage();
+  const [plainBackground] = usePlainBackground();
   const { navigate } = page;
 
   const showDetailPane = !page.isCompactCollectionsView || !page.mobileSidebarVisible;
@@ -30,7 +32,7 @@ function OwnerCollectionsLayout() {
 
   // Apply body class + CSS vars — only when collection detail pane is actually active.
   useEffect(() => {
-    const hasCollection = showDetailPane && !!page.selectedCollection;
+    const hasCollection = !plainBackground && showDetailPane && !!page.selectedCollection;
     document.body.style.removeProperty('--collection-artwork-image');
     document.body.style.removeProperty('--collection-tint');
     if (!hasCollection) {
@@ -90,7 +92,7 @@ function OwnerCollectionsLayout() {
       document.body.style.removeProperty('--collection-tint');
       document.body.classList.remove('collection-artwork-theme');
     };
-  }, [showDetailPane, bgPosterPath, page.selectedCollection]);
+  }, [plainBackground, showDetailPane, bgPosterPath, page.selectedCollection]);
 
   return (
     <div className="w-full max-w-none px-2 sm:px-5 md:px-4 lg:px-5 xl:px-5 2xl:px-8">

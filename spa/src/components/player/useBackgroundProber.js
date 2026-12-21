@@ -27,6 +27,7 @@ import {
   parseHlsMasterMetadata
 } from './useStreamMatrix.js';
 import { getServerReliability, isLanguageLabel, normalizeLanguage, recordServerOutcome } from './precisionMatrix.js';
+import { inferSubtitleLabel, isFakeSubtitleUrl } from '../../utils/subtitleUtils.js';
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h metadata cache (never caches __vbTok)
 const MAX_FAILS = 5;
@@ -295,11 +296,11 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', isA
       let added = false;
       for (const sub of rawSubs) {
         const u = String(sub?.url || '').trim();
-        if (!u || !u.startsWith('http') || byUrl.has(u)) continue;
+        if (!u || !u.startsWith('http') || byUrl.has(u) || isFakeSubtitleUrl(u)) continue;
         const headers = sub.referer ? { referer: sub.referer, origin: sub.origin || '' } : {};
         byUrl.set(u, {
           url: u,
-          label: String(sub.label || sub.language || 'Subtitle').trim(),
+          label: inferSubtitleLabel(sub),
           proxiedUrl: buildNativeProxyUrl(u, headers),
           providerId: pid
         });

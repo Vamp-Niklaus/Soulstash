@@ -17,6 +17,7 @@ import {
   resolveCollectionBanner
 } from '../../utils/formatters.js';
 import { useLiveCollections, useAuthSession, useSessionState } from '../../hooks/index.js';
+import { usePlainBackground } from '../../hooks/usePlainBackground.js';
 import { toast } from '../../utils/toast.js';
 import { CollectionDetailPane } from '../../components/ui/Misc/CollectionDetailPane.jsx';
 import { GridSkeleton } from '../../components/ui/Skeletons/index.js';
@@ -343,10 +344,12 @@ export function UserCollectionDetailPage() {
     return resolveCollectionBanner(collection, 'original') || null;
   }, [collection]);
 
+  const [plainBackground] = usePlainBackground();
   useEffect(() => {
     // Mirrors exactly what DetailHero does for movie/series pages.
-    // Skip when rendered inside CollectionsLayout (which manages the artwork theme itself).
-    const hasCollection = !inLayout && !!collection?.name;
+    // Skip when rendered inside CollectionsLayout (which manages the artwork theme itself)
+    // or when Page background is turned Off (collection banner inside the page still renders).
+    const hasCollection = !inLayout && !plainBackground && !!collection?.name;
     document.body.style.removeProperty('--collection-artwork-image');
     document.body.style.removeProperty('--collection-tint');
     if (!hasCollection) {
@@ -421,7 +424,7 @@ export function UserCollectionDetailPage() {
         document.body.classList.remove('collection-artwork-theme');
       }
     };
-  }, [inLayout, singleCollectionBg, collection?.name]);
+  }, [inLayout, plainBackground, singleCollectionBg, collection?.name]);
 
   const movies = useMemo(() => filteredCollectionMovies(collection, filters, watchedIds), [collection, filters, watchedIds]);
 

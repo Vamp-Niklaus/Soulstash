@@ -1714,6 +1714,10 @@ public class HeadlessExtractor {
 
     private void addSubtitle(String url, String label, String referer, String origin) {
         if (url == null || !url.startsWith("http")) return;
+        String lu = url.toLowerCase(Locale.ROOT);
+        if (lu.contains("thumb") || lu.contains("sprite") || lu.contains("storyboard") || lu.contains("trickplay") || lu.contains("preview") || lu.contains(".bif")) {
+            return;
+        }
         synchronized (lock) {
             if (!seenKeys.add("sub:" + url)) return;
             JSObject sub = new JSObject();
