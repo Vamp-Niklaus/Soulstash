@@ -3261,6 +3261,15 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   }}
                   onSwitchSource={switchAwayFromYt}
                   onClose={() => onCloseRef.current?.()}
+                  onDiag={(kind, message) => {
+                    reportPlayerIssue('youtube_diag', {
+                      provider: 'youtube',
+                      reason: `${kind}: ${message}`.slice(0, 320),
+                      mediaTitle: request?.seriesTitle || request?.title || '',
+                      tmdbId: String(request?.tmdbId || ''),
+                      url: activeUrl
+                    });
+                  }}
                 />
               </YouTubePlayerChrome>
             );

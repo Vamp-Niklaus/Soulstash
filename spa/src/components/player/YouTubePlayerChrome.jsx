@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 
 const pad = (n) => String(n).padStart(2, '0');
 function formatTime(seconds) {
@@ -25,24 +25,19 @@ export function YouTubePlayerChrome({
   currentTime,
   duration,
   muted,
-  qualities = [],
-  currentQuality = 'auto',
   errorCode = '',
   hasAlternatives = false,
   onBack,
   onTogglePlay,
   onSeek,
   onToggleMute,
-  onSelectQuality,
   onNextSource,
   onNextEpisode,
   onToggleFullscreen,
   fullscreenActive = false,
   children
 }) {
-  const [qualityOpen, setQualityOpen] = useState(false);
   const pct = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
-  const curQLabel = qualities.find((q) => q.id === currentQuality)?.label || 'Auto';
   const ytUrl = videoId ? `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}` : '';
 
   return (
@@ -57,16 +52,6 @@ export function YouTubePlayerChrome({
         <div className="min-w-0 flex-1 truncate text-sm font-semibold text-white">
           {playing ? 'Playing' : 'Paused'} | {title || 'YouTube'}
         </div>
-        {qualities.length > 0 ? (
-          <button
-            type="button"
-            onClick={() => setQualityOpen((v) => !v)}
-            className={PILL}
-            aria-expanded={qualityOpen}
-          >
-            {curQLabel}
-          </button>
-        ) : null}
         {ytUrl ? (
           <a href={ytUrl} target="_blank" rel="noreferrer" className={PILL}>
             YouTube ↗
@@ -75,30 +60,12 @@ export function YouTubePlayerChrome({
       </div>
 
       {/* 2. MIDDLE BAND — PURE unobstructed YouTube iframe */}
-      <div className="relative min-h-0 flex-1 w-full bg-black overflow-hidden">
+      <div className="relative min-h-[220px] min-w-[220px] flex-1 w-full bg-black overflow-hidden">
         {children}
       </div>
 
       {/* 3. BOTTOM BAR — strictly BELOW the player */}
       <div className="flex shrink-0 flex-col gap-1.5 border-t border-[#272a32] bg-[#090a0c] px-3 pt-2 pb-[calc(env(safe-area-inset-bottom,0px)+10px)]">
-        {qualityOpen && qualities.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-1.5 pb-1">
-            {qualities.map((q) => (
-              <button
-                key={q.id}
-                type="button"
-                onClick={() => {
-                  onSelectQuality?.(q.id);
-                  setQualityOpen(false);
-                }}
-                className={q.id === currentQuality ? ACCENT_PILL : PILL}
-              >
-                {q.label}
-              </button>
-            ))}
-          </div>
-        ) : null}
-
         {errorCode ? (
           <div className="flex flex-wrap items-center gap-2 pb-1">
             <span className="min-w-0 flex-1 truncate text-xs font-medium text-amber-300">

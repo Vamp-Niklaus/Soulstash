@@ -3,6 +3,8 @@ package app.soul.soulstash;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -10,17 +12,24 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.ConsoleMessage;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -29,18 +38,18 @@ import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
-import com.getcapacitor.JSArray;
+import androidx.webkit.WebViewCompat;
+
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.Locale;
 
 /**
@@ -53,9 +62,15 @@ import java.util.Locale;
  *   without changing Capacitor's hostname (preserving localStorage).
  * - Strictly non-overlapping ONE UI chrome: top bar above and bottom bar below the WebView.
  *   ZERO views, controls, spinners, or error cards are ever drawn on top of the YouTube player.
+ * - No unsupported caption/quality API calls; minimal 500ms time+state polling.
+ * - Third-party cookies enabled for YouTube WebView A/B test.
+ * - Full diagnostic logging (Log.d("YT", ...), inline Log strip in bottom bar, and diag events to JS).
  */
 @CapacitorPlugin(name = "YouTubePlayer")
 public class YouTubePlayerPlugin extends Plugin {
+    private static final String TAG = "YT";
+    private static final int MAX_DIAG_LINES = 14;
+
     private static final int COLOR_BG = Color.parseColor("#000000");
     private static final int COLOR_BAR = Color.parseColor("#090A0C");
     private static final int COLOR_SURFACE = Color.parseColor("#1A1D24");
@@ -67,40 +82,34 @@ public class YouTubePlayerPlugin extends Plugin {
     private static final int COLOR_BORDER = Color.parseColor("#272A32");
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Deque<String> diagLines = new ArrayDeque<>();
 
     private LinearLayout rootLayout;
     private WebView ytWebView;
     private TextView titleView;
-    private TextView qualityBtn;
+    private TextView bareModeBtn;
+    private TextView logToggleBtn;
+    private TextView logTextView;
     private TextView playPauseBtn;
     private TextView timeView;
     private TextView muteBtn;
     private TextView nextSourceBtn;
     private TextView statusTextView;
     private LinearLayout statusBar;
-    private LinearLayout qualityStrip;
+    private LinearLayout logStrip;
     private SeekBar seekBar;
 
     private String currentVideoId = "";
     private String currentTitle = "";
     private boolean hasAlternatives = false;
+    private boolean bareMode = false;
     private boolean isPlaying = false;
     private boolean isMuted = false;
     private boolean userSeeking = false;
     private boolean closing = false;
     private double currentTimeSec = 0;
     private double durationSec = 0;
-    private String currentQuality = "auto";
-    private final List<QualityItem> availableQualities = new ArrayList<>();
-
-    private static class QualityItem {
-        final String id;
-        final String label;
-        QualityItem(String id, String label) {
-            this.id = id;
-            this.label = label;
-        }
-    }
+    private String appUrlCached = "";
 
     @PluginMethod
     public void open(PluginCall call) {
@@ -126,12 +135,12 @@ public class YouTubePlayerPlugin extends Plugin {
             currentVideoId = videoId;
             currentTitle = (title == null || title.trim().isEmpty()) ? "YouTube" : title.trim();
             hasAlternatives = alts;
+            bareMode = false;
             isPlaying = autoPlay;
             isMuted = false;
             currentTimeSec = startAt;
             durationSec = 0;
-            currentQuality = "auto";
-            availableQualities.clear();
+            diagLines.clear();
 
             buildAndAttachUi(activity, videoId, autoPlay, startAt);
             call.resolve(new JSObject().put("ok", true));
@@ -190,12 +199,7 @@ public class YouTubePlayerPlugin extends Plugin {
 
     @PluginMethod
     public void setQuality(PluginCall call) {
-        String q = call.getString("quality", "auto");
-        if (q == null || q.isEmpty()) q = "auto";
-        String safeQ = q.replaceAll("[^A-Za-z0-9_-]", "");
-        currentQuality = safeQ;
-        execPlayerJs("window.__ssYt && window.__ssYt.quality('" + safeQ + "');");
-        mainHandler.post(this::renderQualityControls);
+        // YouTube deprecated IFrame API quality selection; kept as no-op for JS shim compatibility.
         call.resolve();
     }
 
@@ -213,9 +217,26 @@ public class YouTubePlayerPlugin extends Plugin {
     @Override
     protected void handleOnPause() {
         super.handleOnPause();
-        if (ytWebView != null) {
-            execPlayerJs("window.__ssYt && window.__ssYt.pause();");
-        }
+        mainHandler.post(() -> {
+            if (ytWebView != null) {
+                try {
+                    ytWebView.evaluateJavascript("window.__ssYt && window.__ssYt.pause();", null);
+                    ytWebView.onPause();
+                } catch (Exception ignored) {}
+            }
+        });
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        mainHandler.post(() -> {
+            if (ytWebView != null) {
+                try {
+                    ytWebView.onResume();
+                } catch (Exception ignored) {}
+            }
+        });
     }
 
     @Override
@@ -231,8 +252,8 @@ public class YouTubePlayerPlugin extends Plugin {
             @Override
             public boolean dispatchKeyEvent(KeyEvent event) {
                 if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
-                    if (qualityStrip != null && qualityStrip.getVisibility() == View.VISIBLE) {
-                        qualityStrip.setVisibility(View.GONE);
+                    if (logStrip != null && logStrip.getVisibility() == View.VISIBLE) {
+                        logStrip.setVisibility(View.GONE);
                         return true;
                     }
                     destroyPlayerInternal("back", true);
@@ -260,7 +281,7 @@ public class YouTubePlayerPlugin extends Plugin {
         TextView backBtn = makePillButton(ctx, "←", true);
         backBtn.setContentDescription("Back");
         backBtn.setOnClickListener(v -> destroyPlayerInternal("back", true));
-        topBar.addView(backBtn, marginLp(dp(ctx, 0), 0, dp(ctx, 8), 0));
+        topBar.addView(backBtn, marginLp(0, 0, dp(ctx, 8), 0));
 
         titleView = new TextView(ctx);
         titleView.setTextColor(COLOR_TEXT);
@@ -269,19 +290,23 @@ public class YouTubePlayerPlugin extends Plugin {
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         titleView.setText(formatTitle());
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        topBar.addView(titleView, titleLp);
+        topBar.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        qualityBtn = makePillButton(ctx, "Auto", false);
-        qualityBtn.setContentDescription("Quality");
-        qualityBtn.setOnClickListener(v -> {
-            if (qualityStrip != null) {
-                boolean show = qualityStrip.getVisibility() != View.VISIBLE;
-                qualityStrip.setVisibility(show ? View.VISIBLE : View.GONE);
-                if (show) renderQualityControls();
+        bareModeBtn = makePillButton(ctx, "Bare Test", false);
+        bareModeBtn.setContentDescription("Toggle bare YouTube controls=1 test");
+        bareModeBtn.setOnClickListener(v -> toggleBareMode());
+        topBar.addView(bareModeBtn, marginLp(dp(ctx, 6), 0, dp(ctx, 6), 0));
+
+        logToggleBtn = makePillButton(ctx, "Log", false);
+        logToggleBtn.setContentDescription("Toggle diagnostics log");
+        logToggleBtn.setOnClickListener(v -> {
+            if (logStrip != null) {
+                boolean show = logStrip.getVisibility() != View.VISIBLE;
+                logStrip.setVisibility(show ? View.VISIBLE : View.GONE);
+                renderDiagLog();
             }
         });
-        topBar.addView(qualityBtn, marginLp(dp(ctx, 6), 0, dp(ctx, 6), 0));
+        topBar.addView(logToggleBtn, marginLp(0, 0, dp(ctx, 6), 0));
 
         TextView openYtTopBtn = makePillButton(ctx, "YouTube ↗", false);
         openYtTopBtn.setContentDescription("Open in YouTube");
@@ -297,6 +322,13 @@ public class YouTubePlayerPlugin extends Plugin {
         // ============================================================
         FrameLayout playerFrame = new FrameLayout(ctx);
         playerFrame.setBackgroundColor(COLOR_BG);
+        playerFrame.setMinimumWidth(dp(ctx, 220));
+        playerFrame.setMinimumHeight(dp(ctx, 220));
+
+        boolean isDebuggable = (ctx.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        if (isDebuggable) {
+            WebView.setWebContentsDebuggingEnabled(true);
+        }
 
         ytWebView = new WebView(ctx);
         ytWebView.setBackgroundColor(COLOR_BG);
@@ -312,6 +344,25 @@ public class YouTubePlayerPlugin extends Plugin {
         // Intentionally DO NOT call ws.setUserAgentString(...) — keep default Android System WebView UA!
         // Intentionally DO NOT set shouldInterceptRequest(...) — keep requests untouched!
 
+        // A/B test flagged by diagnostics review: allow third-party cookies on this dedicated YouTube WebView.
+        boolean thirdPartyCookies = false;
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            cm.setAcceptThirdPartyCookies(ytWebView, true);
+            thirdPartyCookies = cm.acceptThirdPartyCookies(ytWebView);
+        } catch (Exception e) {
+            recordDiag("cookie", "err " + e.getMessage(), true);
+        }
+
+        PackageInfo wvPkg = null;
+        try {
+            wvPkg = WebViewCompat.getCurrentWebViewPackage(ctx);
+        } catch (Exception ignored) {}
+        String wvInfo = wvPkg == null ? "?" : (wvPkg.packageName + " " + wvPkg.versionName);
+        appUrlCached = "https://" + ctx.getPackageName().toLowerCase(Locale.ROOT);
+        recordDiag("webview", "WebView " + wvInfo + " | 3pCookies=" + thirdPartyCookies + " | origin=" + appUrlCached, true);
+
         ytWebView.setWebChromeClient(new WebChromeClient() {
             @Override
             public Bitmap getDefaultVideoPoster() {
@@ -319,8 +370,13 @@ public class YouTubePlayerPlugin extends Plugin {
             }
 
             @Override
-            public boolean onConsoleMessage(ConsoleMessage msg) {
-                return super.onConsoleMessage(msg);
+            public boolean onConsoleMessage(ConsoleMessage m) {
+                if (m != null) {
+                    String msg = m.message() + " @" + m.sourceId() + ":" + m.lineNumber();
+                    Log.d(TAG, msg);
+                    recordDiag("console", msg, false);
+                }
+                return true;
             }
         });
         ytWebView.setWebViewClient(new WebViewClient() {
@@ -331,6 +387,47 @@ public class YouTubePlayerPlugin extends Plugin {
                     return true;
                 }
                 return false;
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request == null || error == null) return;
+                String line = "net " + error.getErrorCode() + " " + error.getDescription() + " " + shortenUrl(request.getUrl().toString());
+                Log.d(TAG, line);
+                boolean important = isImportantYtUrl(request.getUrl().toString());
+                recordDiag("net", line, important);
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                if (request == null || response == null) return;
+                String url = request.getUrl().toString();
+                String line = "http " + response.getStatusCode() + " " + shortenUrl(url);
+                Log.d(TAG, line);
+                boolean important = isImportantYtUrl(url) || response.getStatusCode() >= 400;
+                recordDiag("http", line, important);
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                boolean crash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail != null && detail.didCrash();
+                String line = "renderer gone, crash=" + crash;
+                Log.d(TAG, line);
+                recordDiag("renderer", line, true);
+                mainHandler.post(() -> {
+                    if (view.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) view.getParent()).removeView(view);
+                    }
+                    try {
+                        view.destroy();
+                    } catch (Exception ignored) {}
+                    if (ytWebView == view) ytWebView = null;
+                    if (statusTextView != null) {
+                        statusTextView.setText("WebView renderer stopped (crash=" + crash + ").");
+                    }
+                    if (statusBar != null) statusBar.setVisibility(View.VISIBLE);
+                });
+                return true;
             }
         });
         ytWebView.addJavascriptInterface(new YtBridge(), "SSYT");
@@ -350,14 +447,20 @@ public class YouTubePlayerPlugin extends Plugin {
         bottomBar.setBackgroundColor(COLOR_BAR);
         bottomBar.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 8));
 
-        // Inline quality strip (only visible inside bottom bar, NEVER over video)
-        qualityStrip = new LinearLayout(ctx);
-        qualityStrip.setOrientation(LinearLayout.HORIZONTAL);
-        qualityStrip.setGravity(Gravity.CENTER_VERTICAL);
-        qualityStrip.setPadding(0, dp(ctx, 4), 0, dp(ctx, 6));
-        qualityStrip.setVisibility(View.GONE);
-        bottomBar.addView(qualityStrip, new LinearLayout.LayoutParams(
+        // Toggleable diagnostic log strip (strictly inside bottom bar, NEVER over video)
+        logStrip = new LinearLayout(ctx);
+        logStrip.setOrientation(LinearLayout.VERTICAL);
+        logStrip.setBackgroundColor(Color.parseColor("#111318"));
+        logStrip.setPadding(dp(ctx, 8), dp(ctx, 6), dp(ctx, 8), dp(ctx, 6));
+        logStrip.setVisibility(View.GONE);
+        logTextView = new TextView(ctx);
+        logTextView.setTextColor(COLOR_MUTED);
+        logTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        logTextView.setTypeface(Typeface.MONOSPACE);
+        logTextView.setMaxLines(10);
+        logStrip.addView(logTextView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bottomBar.addView(logStrip, marginLpMatch(0, 0, 0, dp(ctx, 6)));
 
         // Inline status / error row (only visible inside bottom bar, NEVER over video)
         statusBar = new LinearLayout(ctx);
@@ -471,10 +574,54 @@ public class YouTubePlayerPlugin extends Plugin {
         }
         rootLayout.requestFocus();
 
-        // Load official YouTube IFrame API with real Android package identity as Referer/origin
-        String appUrl = "https://" + ctx.getPackageName().toLowerCase(Locale.ROOT);
-        String html = buildPlayerHtml(videoId, appUrl, autoPlay, startAt);
-        ytWebView.loadDataWithBaseURL(appUrl + "/", html, "text/html", "utf-8", null);
+        loadCurrentMode(autoPlay, startAt);
+    }
+
+    private void toggleBareMode() {
+        bareMode = !bareMode;
+        if (bareModeBtn != null) {
+            bareModeBtn.setText(bareMode ? "ONE UI" : "Bare Test");
+        }
+        if (statusBar != null) statusBar.setVisibility(View.GONE);
+        recordDiag("mode", bareMode ? "switched to bare controls=1 (no polling)" : "switched to ONE UI controls=0 (500ms poll)", true);
+        loadCurrentMode(true, (int) Math.max(0, Math.floor(currentTimeSec)));
+    }
+
+    private void loadCurrentMode(boolean autoPlay, int startAt) {
+        if (ytWebView == null || appUrlCached.isEmpty()) return;
+        String html = bareMode
+                ? buildBareTestHtml(currentVideoId, appUrlCached, startAt)
+                : buildPlayerHtml(currentVideoId, appUrlCached, autoPlay, startAt);
+        ytWebView.loadDataWithBaseURL(appUrlCached + "/", html, "text/html", "utf-8", null);
+    }
+
+    private void recordDiag(String kind, String msg, boolean emitToJs) {
+        String safeMsg = msg == null ? "" : msg.trim();
+        if (safeMsg.length() > 360) safeMsg = safeMsg.substring(0, 360) + "...";
+        String line = "[" + kind + "] " + safeMsg;
+        Log.d(TAG, line);
+        mainHandler.post(() -> {
+            while (diagLines.size() >= MAX_DIAG_LINES) diagLines.removeFirst();
+            diagLines.addLast(line);
+            renderDiagLog();
+            if (emitToJs) {
+                JSObject ev = new JSObject();
+                ev.put("type", "diag");
+                ev.put("kind", kind);
+                ev.put("message", safeMsg);
+                notifyListeners("ytEvent", ev);
+            }
+        });
+    }
+
+    private void renderDiagLog() {
+        if (logTextView == null) return;
+        StringBuilder sb = new StringBuilder();
+        for (String line : diagLines) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(line);
+        }
+        logTextView.setText(sb.toString());
     }
 
     private void emitSwitchSource() {
@@ -509,14 +656,16 @@ public class YouTubePlayerPlugin extends Plugin {
             rootLayout = null;
         }
         titleView = null;
-        qualityBtn = null;
+        bareModeBtn = null;
+        logToggleBtn = null;
+        logTextView = null;
         playPauseBtn = null;
         timeView = null;
         muteBtn = null;
         nextSourceBtn = null;
         statusTextView = null;
         statusBar = null;
-        qualityStrip = null;
+        logStrip = null;
         seekBar = null;
 
         if (emitClosed) {
@@ -558,7 +707,8 @@ public class YouTubePlayerPlugin extends Plugin {
     }
 
     private String formatTitle() {
-        return (isPlaying ? "Playing" : "Paused") + " | " + currentTitle;
+        String mode = bareMode ? " [Bare]" : "";
+        return (isPlaying ? "Playing" : "Paused") + " | " + currentTitle + mode;
     }
 
     private void updateMuteLabel() {
@@ -585,41 +735,6 @@ public class YouTubePlayerPlugin extends Plugin {
         }
     }
 
-    private void renderQualityControls() {
-        if (qualityBtn != null) {
-            String lbl = "Auto";
-            for (QualityItem qi : availableQualities) {
-                if (qi.id.equals(currentQuality)) {
-                    lbl = qi.label;
-                    break;
-                }
-            }
-            qualityBtn.setText(lbl);
-        }
-        if (qualityStrip == null) return;
-        Context ctx = qualityStrip.getContext();
-        qualityStrip.removeAllViews();
-        if (availableQualities.isEmpty()) {
-            TextView empty = new TextView(ctx);
-            empty.setText("Quality: Auto");
-            empty.setTextColor(COLOR_MUTED);
-            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            qualityStrip.addView(empty);
-            return;
-        }
-        for (QualityItem qi : availableQualities) {
-            boolean active = qi.id.equals(currentQuality);
-            TextView chip = active ? makeAccentButton(ctx, qi.label) : makePillButton(ctx, qi.label, false);
-            chip.setOnClickListener(v -> {
-                currentQuality = qi.id;
-                execPlayerJs("window.__ssYt && window.__ssYt.quality('" + qi.id + "');");
-                qualityStrip.setVisibility(View.GONE);
-                renderQualityControls();
-            });
-            qualityStrip.addView(chip, marginLp(0, 0, dp(ctx, 6), 0));
-        }
-    }
-
     private class YtBridge {
         @JavascriptInterface
         public void postMessage(String rawJson) {
@@ -636,6 +751,9 @@ public class YouTubePlayerPlugin extends Plugin {
                         double dur = obj.optDouble("duration", 0);
                         if (dur > 0) durationSec = dur;
                         ev.put("duration", durationSec);
+                        String ref = obj.optString("referrer", "");
+                        String src = obj.optString("iframeSrc", "");
+                        recordDiag("ready", "dur=" + Math.round(durationSec) + "s ref=" + ref + " src=" + shortenUrl(src), true);
                         if (statusBar != null) statusBar.setVisibility(View.GONE);
                         updateTimeAndSeekUi();
                     } else if ("state".equals(type)) {
@@ -668,34 +786,23 @@ public class YouTubePlayerPlugin extends Plugin {
                         ev.put("duration", durationSec);
                         ev.put("state", ps);
                         updateTimeAndSeekUi();
-                    } else if ("qualities".equals(type)) {
-                        String cur = obj.optString("current", "auto");
-                        JSONArray arr = obj.optJSONArray("levels");
-                        availableQualities.clear();
-                        JSArray jsLevels = new JSArray();
-                        if (arr != null) {
-                            for (int i = 0; i < arr.length(); i++) {
-                                JSONObject l = arr.optJSONObject(i);
-                                if (l == null) continue;
-                                String id = l.optString("id", "auto");
-                                String label = l.optString("label", id);
-                                availableQualities.add(new QualityItem(id, label));
-                                jsLevels.put(new JSObject().put("id", id).put("label", label));
-                            }
-                        }
-                        currentQuality = cur;
-                        ev.put("current", cur);
-                        ev.put("levels", jsLevels);
-                        renderQualityControls();
                     } else if ("error".equals(type)) {
                         String code = String.valueOf(obj.opt("code"));
+                        double ct = obj.optDouble("currentTime", currentTimeSec);
+                        String src = obj.optString("iframeSrc", "");
+                        String ref = obj.optString("referrer", "");
                         isPlaying = false;
                         ev.put("code", code);
+                        ev.put("currentTime", ct);
+                        recordDiag("error", "code=" + code + " t=" + String.format(Locale.US, "%.1f", ct) + "s ref=" + ref + " src=" + shortenUrl(src), true);
                         if (statusTextView != null) {
-                            statusTextView.setText("YouTube playback stopped (" + code + ").");
+                            statusTextView.setText("YouTube stopped (" + code + ") at " + formatTime(ct));
                         }
                         if (statusBar != null) {
                             statusBar.setVisibility(View.VISIBLE);
+                        }
+                        if (logStrip != null) {
+                            logStrip.setVisibility(View.VISIBLE);
                         }
                         updateTimeAndSeekUi();
                     }
@@ -717,36 +824,75 @@ public class YouTubePlayerPlugin extends Plugin {
                 + "</head><body>\n"
                 + "<div id=\"p\"></div>\n"
                 + "<script>\n"
-                + "var player=null,ready=false,lastCt=-1,lastDur=-1,lastQ='';\n"
-                + "var QL={auto:'Auto',highres:'4K+',hd2160:'2160p',hd1440:'1440p',hd1080:'1080p',hd720:'720p',large:'480p',medium:'360p',small:'240p',tiny:'144p'};\n"
+                + "var player=null,ready=false,lastCt=-1,lastDur=-1,lastPs=-99;\n"
                 + "function emit(obj){try{if(window.SSYT&&window.SSYT.postMessage)window.SSYT.postMessage(JSON.stringify(obj));}catch(e){}}\n"
-                + "function syncQ(){try{if(!player||!player.getAvailableQualityLevels)return;var lv=player.getAvailableQualityLevels()||[];if(!lv.length)return;var cur=String(player.getPlaybackQuality()||'auto');var m=['auto'].concat(lv.filter(function(q){return q&&q!=='auto';}));var k=m.join(',')+'|'+cur;if(k===lastQ)return;lastQ=k;emit({type:'qualities',current:cur,levels:m.map(function(q){return {id:q,label:QL[q]||q};})});}catch(e){}}\n"
-                + "function noCC(){try{player.unloadModule&&player.unloadModule('captions');player.unloadModule&&player.unloadModule('cc');player.setOption&&player.setOption('captions','track',{});}catch(e){}}\n"
+                + "function getSrc(){try{var f=player&&player.getIframe&&player.getIframe();return f?f.src:'';}catch(e){return '';}}\n"
                 + "window.__ssYt={\n"
                 + "  play:function(){try{player&&player.playVideo();}catch(e){}},\n"
                 + "  pause:function(){try{player&&player.pauseVideo();}catch(e){}},\n"
                 + "  seek:function(t){try{player&&player.seekTo(Math.max(0,Number(t)||0),true);}catch(e){}},\n"
                 + "  volume:function(v){try{player&&player.setVolume(Math.max(0,Math.min(100,Math.round((Number(v)||0)*100))));}catch(e){}},\n"
                 + "  mute:function(m){try{if(m)player&&player.mute();else player&&player.unMute();}catch(e){}},\n"
-                + "  rate:function(r){try{player&&player.setPlaybackRate(Number(r)||1);}catch(e){}},\n"
-                + "  quality:function(q){try{if(!player)return;if(q==='auto')player.setPlaybackQuality('default');else{if(player.setPlaybackQualityRange)player.setPlaybackQualityRange(q,q);player.setPlaybackQuality(q);}setTimeout(syncQ,200);}catch(e){}}\n"
+                + "  rate:function(r){try{player&&player.setPlaybackRate(Number(r)||1);}catch(e){}}\n"
                 + "};\n"
                 + "function onYouTubeIframeAPIReady(){\n"
                 + "  player=new YT.Player('p',{\n"
                 + "    width:'100%',height:'100%',videoId:'" + safeVid + "',\n"
-                + "    playerVars:{autoplay:" + (autoPlay ? 1 : 0) + ",controls:0,disablekb:1,fs:0,modestbranding:1,rel:0,playsinline:1,iv_load_policy:3,cc_load_policy:0,start:" + startAt + ",origin:'" + safeOrigin + "'},\n"
+                + "    playerVars:{autoplay:" + (autoPlay ? 1 : 0) + ",controls:0,playsinline:1,rel:0,start:" + startAt + ",origin:'" + safeOrigin + "'},\n"
                 + "    events:{\n"
-                + "      onReady:function(e){ready=true;noCC();var d=Number(e.target.getDuration()||0);lastDur=d;emit({type:'ready',duration:d});syncQ();if(" + (autoPlay ? "true" : "false") + ")try{e.target.playVideo();}catch(x){}},\n"
-                + "      onPlaybackQualityChange:function(){syncQ();},\n"
-                + "      onStateChange:function(e){var s=e.data;if(s===1){noCC();syncQ();emit({type:'state',state:'playing',duration:Number(player.getDuration()||0),currentTime:Number(player.getCurrentTime()||0)});}else if(s===2){emit({type:'state',state:'paused',currentTime:Number(player.getCurrentTime()||0)});}else if(s===3){emit({type:'state',state:'buffering'});}else if(s===0){emit({type:'state',state:'ended'});}},\n"
-                + "      onError:function(e){emit({type:'error',code:e&&e.data});}\n"
+                + "      onReady:function(e){ready=true;var d=Number(e.target.getDuration()||0);lastDur=d;emit({type:'ready',duration:d,referrer:document.referrer||'',iframeSrc:getSrc()});if(" + (autoPlay ? "true" : "false") + ")try{e.target.playVideo();}catch(x){}},\n"
+                + "      onStateChange:function(e){var s=e.data;if(s===1){emit({type:'state',state:'playing',duration:Number(player.getDuration()||0),currentTime:Number(player.getCurrentTime()||0)});}else if(s===2){emit({type:'state',state:'paused',currentTime:Number(player.getCurrentTime()||0)});}else if(s===3){emit({type:'state',state:'buffering'});}else if(s===0){emit({type:'state',state:'ended'});}},\n"
+                + "      onError:function(e){var ct=0;try{ct=Number(player.getCurrentTime()||0);}catch(x){}emit({type:'error',code:e&&e.data,currentTime:ct,referrer:document.referrer||'',iframeSrc:getSrc()});}\n"
                 + "    }\n"
                 + "  });\n"
-                + "  setInterval(function(){if(!ready||!player)return;try{var ct=Number(player.getCurrentTime()||0);var d=Number(player.getDuration()||0);var ps=Number(player.getPlayerState());if(Math.abs(ct-lastCt)>0.1||(d>0&&Math.abs(d-lastDur)>0.1)){lastCt=ct;lastDur=d;emit({type:'time',currentTime:ct,duration:d,state:ps});}if(ps===1||!lastQ)syncQ();}catch(e){}},300);\n"
+                + "  setInterval(function(){if(!ready||!player)return;try{var ct=Number(player.getCurrentTime()||0);var d=Number(player.getDuration()||0);var ps=Number(player.getPlayerState());if(ps!==lastPs||Math.abs(ct-lastCt)>=0.4||(d>0&&Math.abs(d-lastDur)>0.5)){lastPs=ps;lastCt=ct;lastDur=d;emit({type:'time',currentTime:ct,duration:d,state:ps});}}catch(e){}},500);\n"
                 + "}\n"
                 + "</script>\n"
-                + "<script src=\"https://www.youtube.com/iframe_api\" onerror=\"emit({type:'error',code:'api_load_failed'})\"></script>\n"
+                + "<script src=\"https://www.youtube.com/iframe_api\" onerror=\"emit({type:'error',code:'api_load_failed',currentTime:0,referrer:document.referrer||'',iframeSrc:''})\"></script>\n"
                 + "</body></html>";
+    }
+
+    /** Bare diagnostic page: controls=1, zero polling, minimal playerVars. */
+    private static String buildBareTestHtml(String videoId, String appUrl, int startAt) {
+        String safeVid = sanitizeVideoId(videoId);
+        String safeOrigin = appUrl.replace("'", "");
+        return "<!doctype html>\n"
+                + "<html><head>\n"
+                + "<meta charset=\"utf-8\">\n"
+                + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
+                + "<meta name=\"referrer\" content=\"strict-origin-when-cross-origin\">\n"
+                + "<style>html,body,#p{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}iframe{border:0;width:100%;height:100%;display:block}</style>\n"
+                + "</head><body>\n"
+                + "<div id=\"p\"></div>\n"
+                + "<script>\n"
+                + "var player=null;\n"
+                + "function emit(obj){try{if(window.SSYT&&window.SSYT.postMessage)window.SSYT.postMessage(JSON.stringify(obj));}catch(e){}}\n"
+                + "function getSrc(){try{var f=player&&player.getIframe&&player.getIframe();return f?f.src:'';}catch(e){return '';}}\n"
+                + "function onYouTubeIframeAPIReady(){\n"
+                + "  player=new YT.Player('p',{\n"
+                + "    width:'100%',height:'100%',videoId:'" + safeVid + "',\n"
+                + "    playerVars:{controls:1,playsinline:1,start:" + startAt + ",origin:'" + safeOrigin + "'},\n"
+                + "    events:{\n"
+                + "      onReady:function(e){emit({type:'ready',duration:Number(e.target.getDuration()||0),referrer:document.referrer||'',iframeSrc:getSrc()});},\n"
+                + "      onError:function(e){var ct=0;try{ct=Number(player.getCurrentTime()||0);}catch(x){}emit({type:'error',code:e&&e.data,currentTime:ct,referrer:document.referrer||'',iframeSrc:getSrc()});}\n"
+                + "    }\n"
+                + "  });\n"
+                + "}\n"
+                + "</script>\n"
+                + "<script src=\"https://www.youtube.com/iframe_api\" onerror=\"emit({type:'error',code:'api_load_failed',currentTime:0,referrer:document.referrer||'',iframeSrc:''})\"></script>\n"
+                + "</body></html>";
+    }
+
+    private static boolean isImportantYtUrl(String url) {
+        if (url == null) return false;
+        String l = url.toLowerCase(Locale.ROOT);
+        return l.contains("googlevideo.com") || l.contains("youtube.com/embed") || l.contains("iframe_api") || l.contains("player_api");
+    }
+
+    private static String shortenUrl(String url) {
+        if (url == null) return "";
+        if (url.length() <= 140) return url;
+        return url.substring(0, 140) + "...";
     }
 
     private static String sanitizeVideoId(String raw) {
@@ -771,6 +917,13 @@ public class YouTubePlayerPlugin extends Plugin {
     private static LinearLayout.LayoutParams marginLp(int l, int t, int r, int b) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(l, t, r, b);
+        return lp;
+    }
+
+    private static LinearLayout.LayoutParams marginLpMatch(int l, int t, int r, int b) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(l, t, r, b);
         return lp;
     }
