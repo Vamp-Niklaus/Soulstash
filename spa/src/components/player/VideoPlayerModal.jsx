@@ -21,6 +21,7 @@ import {
 } from '../../api/kartoons.js';
 import { findKartoonsMatch } from '../../utils/kartoonsSearch.js';
 import { cleanAnimeTitle, resolveAnimeEntry } from '../../utils/animeResolver.js';
+import { reportPlayerIssue } from '../../utils/playerTelemetry.js';
 import { useAppLayoutMode } from '../../hooks/useAppLayoutMode.js';
 import { useAuthSession } from '../../hooks/useAuthSession.js';
 import { restoreAppOrientation } from '../../utils/rotation.js';
@@ -118,7 +119,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const preferredQualityRef = useRef(0);
   const [prodWaitTimedOut, setProdWaitTimedOut] = useState(false);
   const startupTriedUrlsRef = useRef(new Set());
+  const workingUrlsRef = useRef(new Set());
+  const lastWorkingServerRef = useRef(null);
   const [startupStatusMsg, setStartupStatusMsg] = useState('');
+  const [ytQualities, setYtQualities] = useState([]);
+  const [ytCurrentQuality, setYtCurrentQuality] = useState('auto');
   const [favSourceKey, setFavSourceKey] = useState(() => {
     try {
       const single = localStorage.getItem('ss_fav_source_v1');
@@ -147,7 +152,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, []);
   useEffect(() => {
     startupTriedUrlsRef.current = new Set();
+    workingUrlsRef.current = new Set();
+    lastWorkingServerRef.current = null;
     setStartupStatusMsg('');
+    setYtQualities([]);
+    setYtCurrentQuality('auto');
   }, [request?.tmdbId, request?.kartoonsSlug, request?.seasonNumber, request?.episodeNumber]);
   const [activeServerId, setActiveServerId] = useState(null);
   const [matrixOpen, setMatrixOpen] = useState(false);
@@ -278,22 +287,30 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
 
   const resolvedEmbedUrl = useMemo(() => {
     if (!activeUrl) return '';
-    if (initialResumeTime <= 5) return activeUrl;
+    let out = activeUrl;
     try {
-      const u = new URL(activeUrl);
+      const u = new URL(out);
       const host = u.hostname.toLowerCase();
-      const t = Math.floor(initialResumeTime);
-      if (host.includes('vidbolt') || host.includes('vidfast') || host.includes('vidrift')) {
-        if (!u.searchParams.has('startAt')) u.searchParams.set('startAt', String(t));
+      if (initialResumeTime > 5) {
+        const t = Math.floor(initialResumeTime);
+        if (host.includes('vidbolt') || host.includes('vidfast') || host.includes('vidrift')) {
+          if (!u.searchParams.has('startAt')) u.searchParams.set('startAt', String(t));
+        }
+        if (host.includes('framex') || host.includes('framextv')) {
+          if (!u.searchParams.has('t') && !u.searchParams.has('start')) u.searchParams.set('t', String(t));
+        }
       }
-      if (host.includes('framex') || host.includes('framextv')) {
-        if (!u.searchParams.has('t') && !u.searchParams.has('start')) u.searchParams.set('t', String(t));
+      // Never let hidden background probe iframes auto-play audio behind our Unified player!
+      if (prodMode && !/youtube|youtu\.be/i.test(host) && (host.includes('vidbolt') || host.includes('vidrift') || host.includes('vidfast'))) {
+        if (u.searchParams.has('autoPlay')) u.searchParams.set('autoPlay', 'false');
+        if (u.searchParams.has('autoplay')) u.searchParams.set('autoplay', '0');
       }
-      return u.toString();
+      out = u.toString();
     } catch (_) {
       return activeUrl;
     }
-  }, [activeUrl, initialResumeTime]);
+    return out;
+  }, [activeUrl, initialResumeTime, prodMode]);
 
   const { isTvLayout } = useAppLayoutMode();
   const isTv = isTvLayout || (typeof document !== 'undefined' && document.documentElement.classList.contains('layout-tv-mode'));
@@ -1611,6 +1628,19 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       return undefined;
     }
 
+    const releaseYear = Number(
+      request?.releaseYear
+      || request?.year
+      || String(request?.releaseDate || request?.firstAirDate || '').slice(0, 4)
+      || 0
+    );
+    const isOldTitle = releaseYear > 1900 && releaseYear < 2012;
+    const origLang = String(request?.originalLanguage || '').toLowerCase();
+    const isIndianTitle = /^(hi|ta|te|ml|kn|bn|pa|mr|gu)$/.test(origLang)
+      || (Array.isArray(request?.originCountry) && request.originCountry.some((c) => String(c).toUpperCase() === 'IN'));
+    const isOldIndian = isOldTitle && isIndianTitle;
+    const isOldForeign = isOldTitle && !isIndianTitle;
+
     const favSource = favSourceKey
       ? playable.find((s) => (s.id || s.label) === favSourceKey && !failedUrls.has(s.url) && !/youtube|youtu\.be/i.test(String(s.url || '')))
       : null;
@@ -1627,6 +1657,28 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       setVerifiedUrls((prev) => new Set(prev).add(vidboltSource.url));
       setStartupStatusMsg(`Trying ${vidboltSource.label || 'VidBolt'}…`);
       return undefined;
+    }
+
+    // Edge case: old Indian movies/shows -> try YouTube if available after VidBolt
+    if (isOldIndian) {
+      const ytSrc = playable.find((s) => /youtube|youtu\.be/i.test(String(s.url || s.id || s.key || '')) && !failedUrls.has(s.url));
+      if (ytSrc) {
+        setActiveUrl(ytSrc.url);
+        setVerifiedUrls((prev) => new Set(prev).add(ytSrc.url));
+        setStartupStatusMsg(`Trying ${ytSrc.label || 'YouTube'}…`);
+        return undefined;
+      }
+    }
+
+    // Edge case: old foreign movies/shows -> prioritize VidSrc PM after VidBolt
+    if (isOldForeign) {
+      const vpmSrc = playable.find((s) => /vidsrc-pm|vidsrc\.pm|vidprime/i.test(String(s.url || s.id || s.key || '')) && !failedUrls.has(s.url));
+      if (vpmSrc) {
+        setActiveUrl(vpmSrc.url);
+        setVerifiedUrls((prev) => new Set(prev).add(vpmSrc.url));
+        setStartupStatusMsg(`Trying ${vpmSrc.label || 'VidSrc PM'}…`);
+        return undefined;
+      }
     }
 
     const token = ++raceTokenRef.current;
@@ -1985,9 +2037,21 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     enabled: isBetaApk && displayedSources.length > 0,
     onProbeEvent: (ev) => {
       pushDevUiEvent(ev.type, ev);
+      if (ev.type === 'extract_err' && ev.finalFailure) {
+        reportPlayerIssue('extract_final_fail', {
+          provider: ev.provider || '',
+          reason: ev.err || 'max-retries',
+          mediaTitle: request?.seriesTitle || request?.title || '',
+          mediaType: request?.mediaType || (Number(request?.seasonNumber || 0) > 0 ? 'tv' : 'movie'),
+          tmdbId: String(request?.tmdbId || ''),
+          season: Number(request?.seasonNumber || 0) || 0,
+          episode: Number(request?.episodeNumber || 0) || 0,
+          url: ev.url || ''
+        });
+      }
       // Only toast when the currently active source permanently fails all retries
       // (background parallel workers retry silently so they don't spam the user).
-      if (ev.type === 'extract_err' && ev.finalFailure && ev.url && ev.url === activeUrl) {
+      if (ev.type === 'extract_err' && ev.finalFailure && ev.url && ev.url === activeUrl && !prodMode) {
         const failedLabel = activeSource?.label || ev.provider || 'Source';
         setSwitchStatus('');
         showSwitchToast(`${failedLabel} not working — try another source or server`, 3500);
@@ -2308,9 +2372,37 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         server: curSrv?.label || providerAdapter.activeServer?.id || '',
         url: failedUrl
       });
-      // Language + Quality-aware fallback:
-      // 1) First try another working server that ALSO offers preferredAudioLang (closest/highest quality!)
-      // 2) Only if none match preferredAudioLang, fall back to any other working server.
+      reportPlayerIssue('unified_error', {
+        provider: curSrv?.providerId || providerAdapter.providerId,
+        server: curSrv?.label || activeServerId || '',
+        reason: String(reason || 'unknown'),
+        mediaTitle: request?.seriesTitle || request?.title || '',
+        mediaType: request?.mediaType || (Number(request?.seasonNumber || 0) > 0 ? 'tv' : 'movie'),
+        tmdbId: String(request?.tmdbId || ''),
+        season: Number(request?.seasonNumber || 0) || 0,
+        episode: Number(request?.episodeNumber || 0) || 0,
+        url: failedUrl
+      });
+      const failedName = curSrv?.label || 'Stream';
+      const buildSwitchMsg = (nextLabel, nextUrl) => {
+        const proven = Boolean(nextUrl && workingUrlsRef.current.has(nextUrl));
+        return proven
+          ? { status: `${failedName} failed — falling back to ${nextLabel}...`, toast: `${failedName} not working — falling back to ${nextLabel}` }
+          : { status: `${failedName} failed — trying ${nextLabel}...`, toast: `${failedName} failed — trying ${nextLabel}` };
+      };
+      // 1) If a PREVIOUSLY WORKING server exists (user switched to a bad server), truly fall back to it first!
+      const lastGood = lastWorkingServerRef.current;
+      if (lastGood?.url && lastGood.url !== failedUrl && !failedUnifiedUrlsRef.current.has(lastGood.url)) {
+        preserveCurrentTime();
+        const m = buildSwitchMsg(lastGood.label || 'previous server', lastGood.url);
+        setSwitchStatus(m.status);
+        showSwitchToast(m.toast, 3000);
+        if (lastGood.id) setActiveServerId(lastGood.id);
+        setUnifiedError('');
+        setUnifiedOverrideUrl(lastGood.url);
+        return;
+      }
+      // 2) Language + Quality-aware next server (uses "trying <Name>" unless it already worked before!)
       const qNum = (q) => {
         const s = String(q || '').toUpperCase();
         if (s.includes('4K') || s.includes('2160')) return 2160;
@@ -2330,8 +2422,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         preserveCurrentTime();
         const pick = langMatches[0];
         const nextName = pick.bestEntry?.serverLabel || 'backup';
-        setSwitchStatus(`${curSrv?.label || 'Stream'} failed — falling back to ${nextName}...`);
-        showSwitchToast(`${curSrv?.label || 'Stream'} not working — falling back to ${nextName}`, 3200);
+        const m = buildSwitchMsg(nextName, pick.playUrl);
+        setSwitchStatus(m.status);
+        showSwitchToast(m.toast, 3000);
         setActiveServerId(`probe-${pick.bestEntry?.providerId}-${pick.bestEntry?.serverId}`);
         setUnifiedError('');
         setUnifiedOverrideUrl(pick.playUrl);
@@ -2346,18 +2439,39 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         if (nextSrv) {
           preserveCurrentTime();
           const nextUrl = nextSrv.proxiedUrl || nextSrv.manifestUrl;
-          setSwitchStatus(`${curSrv?.label || 'Stream'} failed — falling back to ${nextSrv.label || 'next'}...`);
-          showSwitchToast(`${curSrv?.label || 'Stream'} not working — falling back to ${nextSrv.label || 'next'}`, 3200);
+          const m = buildSwitchMsg(nextSrv.label || 'next server', nextUrl);
+          setSwitchStatus(m.status);
+          showSwitchToast(m.toast, 3000);
           setActiveServerId(nextSrv.id);
           setUnifiedError('');
           setUnifiedOverrideUrl(nextUrl);
           return;
         }
+        // No more probed servers right now: move silently to next untried source (NEVER show VLC / http-403 error modal in Alpha/Prod!)
+        const nextSrc = displayedSources.find((s) => s?.url && s.url !== activeUrl && !failedUrls.has(s.url) && !startupTriedUrlsRef.current.has(s.url) && !/youtube|youtu\.be/i.test(s.url))
+          || displayedSources.find((s) => s?.url && s.url !== activeUrl && !failedUrls.has(s.url) && !/youtube|youtu\.be/i.test(s.url));
+        setUnifiedError('');
+        if (nextSrc) {
+          startupTriedUrlsRef.current.add(nextSrc.url);
+          const nextMsg = `${failedName} failed — trying ${nextSrc.label || 'next source'}…`;
+          setSwitchStatus(nextMsg);
+          setStartupStatusMsg(nextMsg);
+          setUnifiedOverrideUrl('');
+          setActiveUrl(nextSrc.url);
+        } else {
+          setSwitchStatus('Searching for a working server…');
+          setIsStreamLoading(true);
+        }
+        reportPlayerIssue('source_all_servers_failed', {
+          provider: curSrv?.providerId || providerAdapter.providerId,
+          reason: String(reason || 'exhausted'),
+          mediaTitle: request?.seriesTitle || request?.title || '',
+          tmdbId: String(request?.tmdbId || '')
+        });
+        return;
       }
       setSwitchStatus('');
-      const msg = prodMode
-        ? `Stream failed (${String(reason || 'error')}). Try another server or source.`
-        : `Unified stream failed (${String(reason || 'error')}). Try another server or switch back to Native.`;
+      const msg = `Unified stream failed (${String(reason || 'error')}). Try another server or switch back to Native.`;
       setIsStreamLoading(false);
       setUnifiedError(msg);
       return;
@@ -2524,6 +2638,32 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     };
   }, []);
 
+  // Deadlock watchdog: if a unified override stream stays stuck with no playback start for 10s,
+  // log silently to MongoDB and automatically advance to the next server/source.
+  useEffect(() => {
+    if (!unifiedOverrideUrl || isDirectVideoPlaying || isYouTubeActive) return undefined;
+    const t = window.setTimeout(() => {
+      const v = directVideoRef.current;
+      const curTime = v && Number.isFinite(v.currentTime) ? v.currentTime : 0;
+      if (v && !v.paused && curTime > 0.25) {
+        setIsStreamLoading(false);
+        setSwitchStatus('');
+        setIsDirectVideoPlaying(true);
+        return;
+      }
+      reportPlayerIssue('stall_watchdog', {
+        provider: providerAdapter.providerId || '',
+        server: activeServerId || '',
+        reason: 'no_playback_10s',
+        mediaTitle: request?.seriesTitle || request?.title || '',
+        tmdbId: String(request?.tmdbId || ''),
+        url: unifiedOverrideUrl
+      });
+      handleDirectStuckRef.current?.('stall-watchdog');
+    }, 10000);
+    return () => window.clearTimeout(t);
+  }, [unifiedOverrideUrl, isDirectVideoPlaying, isYouTubeActive, activeServerId, providerAdapter.providerId, request]);
+
   const canEmbedSource = canUseVideoJs || activeSource?.embeddable !== false;
   // Keep the VidBolt iframe mounted silently off-screen while Unified Mode is active and Strategy A is still probing,
   // so React never unmounts/kills the in-iframe fetch loop before Atlas/Comet/Quantum/Vega/Dracula/Stray finish!
@@ -2534,10 +2674,17 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     && /vidbolt\./i.test(resolvedEmbedUrl || '')
     && sourceStates?.vidbolt?.state === 'loading'
   );
+  // Continuously enforce ss-probe-silent whenever any iframe is hidden behind our black startup cover OR off-screen
+  const shouldSilenceIframe = keepProbeIframeAlive || (prodMode && !canUseVideoJs && !isYouTubeActive);
   useEffect(() => {
-    if (!keepProbeIframeAlive || !iframeRef.current?.contentWindow) return;
-    try { iframeRef.current.contentWindow.postMessage({ type: 'ss-probe-silent' }, '*'); } catch {}
-  }, [keepProbeIframeAlive]);
+    if (!shouldSilenceIframe) return undefined;
+    const sendSilent = () => {
+      try { iframeRef.current?.contentWindow?.postMessage({ type: 'ss-probe-silent' }, '*'); } catch {}
+    };
+    sendSilent();
+    const id = window.setInterval(sendSilent, 450);
+    return () => window.clearInterval(id);
+  }, [shouldSilenceIframe, resolvedEmbedUrl]);
   // Modern movie aspect ratio (16:9 widescreen) with increased desktop height and ratio.
   // Dynamically contracts when the bottom sources panel is expanded so sources never clip offscreen.
   const desktopMediaMaxH = sourcesExpanded ? 'min(44vh, 460px)' : 'min(64vh, 660px)';
@@ -2951,17 +3098,45 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   url={activeUrl}
                   autoPlay
                   style={stageStyle('iframe')}
-                  onPlaying={() => { setIsStreamLoading(false); setSwitchStatus(''); setIsDirectVideoPlaying(true); }}
+                  onQualitiesChange={(list, cur) => {
+                    setYtQualities(list || []);
+                    setYtCurrentQuality(cur || 'auto');
+                  }}
+                  onPlaying={() => {
+                    workingUrlsRef.current.add(activeUrl);
+                    lastWorkingServerRef.current = { id: activeServerId || 'youtube', label: activeSource?.label || 'YouTube', url: activeUrl };
+                    setIsStreamLoading(false);
+                    setSwitchStatus('');
+                    setStartupStatusMsg('');
+                    setUnifiedError('');
+                    setIsDirectVideoPlaying(true);
+                  }}
+                  onTimeUpdate={(ct) => {
+                    if (ct > 0.2) {
+                      workingUrlsRef.current.add(activeUrl);
+                      setIsStreamLoading(false);
+                      setSwitchStatus('');
+                      setStartupStatusMsg('');
+                      setIsDirectVideoPlaying(true);
+                    }
+                  }}
                   onPause={() => setIsDirectVideoPlaying(false)}
                   onWaiting={() => setIsStreamLoading(true)}
                   onEnded={() => advanceToNextEpisodeOrRemove(request)}
                   onError={(code) => {
                     setIsStreamLoading(false);
                     setSwitchStatus('');
+                    reportPlayerIssue('youtube_error', {
+                      provider: 'youtube',
+                      reason: `yt-${code}`,
+                      mediaTitle: request?.seriesTitle || request?.title || '',
+                      tmdbId: String(request?.tmdbId || ''),
+                      url: activeUrl
+                    });
                     const nextAlt = displayedSources.find((s) => s.url && s.url !== activeUrl && !failedUrls.has(s.url) && !/youtube|youtu\.be/i.test(s.url));
                     if (nextAlt) {
                       setFailedUrls((prev) => new Set(prev).add(activeUrl));
-                      showSwitchToast(`YouTube blocked (${code}) — switching to ${nextAlt.label || 'next source'}`, 3500);
+                      showSwitchToast(`YouTube blocked (${code}) — trying ${nextAlt.label || 'next source'}`, 3200);
                       handleSelectSource(nextAlt);
                     }
                   }}
@@ -2995,9 +3170,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 }}
                 onTimeUpdate={(e) => {
                   const v = e.currentTarget;
-                  if (!v.paused && v.currentTime > 0) {
+                  if (!v.paused && v.currentTime > 0.15) {
+                    const curPlay = unifiedOverrideRef.current || activeUrl;
+                    if (curPlay) workingUrlsRef.current.add(curPlay);
                     setIsStreamLoading(false);
                     setSwitchStatus('');
+                    setStartupStatusMsg('');
+                    setUnifiedError('');
+                    setIsDirectVideoPlaying(true);
                   }
                   if (v.currentTime > 5) {
                     latestPlaybackTimeRef.current = v.currentTime;
@@ -3011,7 +3191,20 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 }}
                 onPlaying={(e) => {
                   setIsStreamLoading(false);
+                  setSwitchStatus('');
+                  setStartupStatusMsg('');
+                  setUnifiedError('');
                   setIsDirectVideoPlaying(true);
+                  const curPlay = unifiedOverrideRef.current || activeUrl;
+                  if (curPlay) {
+                    const curSrv = mergedUnifiedServers.find((s) => s.id === activeServerId) || providerAdapter.activeServer;
+                    workingUrlsRef.current.add(curPlay);
+                    lastWorkingServerRef.current = {
+                      id: activeServerId || curSrv?.id || '',
+                      label: curSrv?.label || activeSource?.label || 'previous server',
+                      url: curPlay
+                    };
+                  }
                   if (unifiedOverrideRef.current) {
                     const curSrv = mergedUnifiedServers.find((s) => s.id === activeServerId) || providerAdapter.activeServer;
                     recordServerOutcome(
@@ -3052,7 +3245,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 ))}
               </video>
               )}
-              {unifiedOverrideUrl && unifiedError && (
+              {unifiedOverrideUrl && unifiedError && !prodMode && (
                 <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center">
                   <p className="max-w-sm text-xs sm:text-sm text-amber-200">{unifiedError}</p>
                   <div className="flex flex-wrap items-center justify-center gap-2">
@@ -3102,6 +3295,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               <DirectVideoControls
                 videoRef={directVideoRef}
                 hlsRef={hlsInstanceRef}
+                mediaKey={effectiveUrl}
                 isTv={isTv}
                 title={request?.seriesTitle || request?.title || ''}
                 onToggleFullscreen={inlineOpen ? enterPlayerFullscreen : (inlineCapableRef.current ? exitPlayerFullscreen : toggleUnifiedFs)}
@@ -3139,6 +3333,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 }}
                 extraLanguages={extraUnifiedLanguages}
                 extraQualities={extraUnifiedQualities}
+                externalSubtitles={mergedSubtitles}
+                youtubeQualities={ytQualities}
+                youtubeCurrentQuality={ytCurrentQuality}
+                onSelectYouTubeQuality={(q) => directVideoRef.current?.setQuality?.(q)}
                 onOpenExternal={isBetaApk ? handleOpenExternalPlayer : null}
                 statusText={switchStatus}
                 statusToast={switchToast}
@@ -3251,32 +3449,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               title="Soulstash Player"
             />
             {!canUseVideoJs && prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl) && (
-              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black px-6 text-center pointer-events-none">
-                {!prodWaitTimedOut ? (
-                  <>
-                    <img src="/kartoons-icons/running.gif" alt="Loading..." className="h-14 w-14 object-contain" />
-                    <div className="text-xs font-medium tracking-widest text-white/60 uppercase max-w-md">
-                      {startupStatusMsg
-                        || (probeStatus?.active && probeStatus.currentLabel
-                          ? `Checking ${probeStatus.currentLabel} (${probeStatus.done}/${probeStatus.total})…`
-                          : 'Finding best stream…')}
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <i className="fas fa-circle-exclamation text-2xl text-amber-400/90" />
-                    <div className="max-w-sm text-sm font-medium text-white/85">
-                      {activeSource?.label || 'This source'} didn’t return a playable stream yet.
-                    </div>
-                  </>
-                )}
-              </div>
+              <div className="absolute inset-0 z-10 bg-black pointer-events-none" />
             )}
             {!canUseVideoJs && prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl) && (
               <div className="absolute inset-0 z-20">
                 <DirectVideoControls
                   videoRef={directVideoRef}
                   hlsRef={hlsInstanceRef}
+                  mediaKey={effectiveUrl}
                   isTv={isTv}
                   title={request?.seriesTitle || request?.title || ''}
                   onToggleFullscreen={inlineOpen ? enterPlayerFullscreen : (inlineCapableRef.current ? exitPlayerFullscreen : toggleUnifiedFs)}
@@ -3307,8 +3487,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   }}
                   extraLanguages={extraUnifiedLanguages}
                   extraQualities={extraUnifiedQualities}
+                  externalSubtitles={mergedSubtitles}
+                  youtubeQualities={ytQualities}
+                  youtubeCurrentQuality={ytCurrentQuality}
+                  onSelectYouTubeQuality={(q) => directVideoRef.current?.setQuality?.(q)}
                   onOpenExternal={isBetaApk ? handleOpenExternalPlayer : null}
-                  statusText={switchStatus || startupStatusMsg}
+                  statusText={switchStatus || startupStatusMsg || 'Finding best stream…'}
                   statusToast={switchToast}
                 />
                 {prodWaitTimedOut && (

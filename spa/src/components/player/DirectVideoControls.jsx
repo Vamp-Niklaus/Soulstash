@@ -121,28 +121,73 @@ function readFavSource() {
   }
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], onOpenExternal = null, statusText = '', statusToast = '' }) {
-  const [screenLocked, setScreenLocked] = useState(false);
+function parseCueTime(str) {
+  const m = String(str || '').trim().match(/(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/);
+  if (!m) return null;
+  const h = Number(m[1] || 0);
+  const min = Number(m[2] || 0);
+  const sec = Number(m[3] || 0);
+  const ms = Number(String(m[4] || '0').padEnd(3, '0').slice(0, 3));
+  return h * 3600 + min * 60 + sec + ms / 1000;
+}
+
+function parseSubtitleCues(rawText) {
+  const text = String(rawText || '').replace(/\uFEFF/g, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (!text.trim()) return [];
+  const blocks = text.split(/\n{2,}/);
+  const cues = [];
+  for (const blk of blocks) {
+    const lines = blk.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) continue;
+    const tIdx = lines.findIndex((l) => l.includes('-->'));
+    if (tIdx < 0) continue;
+    const [rawStart, rawEnd] = lines[tIdx].split('-->');
+    const start = parseCueTime(rawStart);
+    const end = parseCueTime(rawEnd);
+    if (start === null || end === null || end <= start) continue;
+    const body = lines
+      .slice(tIdx + 1)
+      .join('\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\{\\[^}]*\}/g, '')
+      .trim();
+    if (body) cues.push({ start, end, text: body });
+  }
+  return cues;
+}
+
+export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '' }) {
   const [brightnessPct, setBrightnessPct] = useState(100);
   const [subOffsetSec, setSubOffsetSec] = useState(0);
-  const lastAppliedSubOffsetRef = useRef(0);
+  const [selectedSubUrl, setSelectedSubUrl] = useState('');
+  const [selectedSubCues, setSelectedSubCues] = useState([]);
+  const subCacheRef = useRef(new Map());
   const applySubOffset = (nextOffset) => {
     const clamped = Math.max(-10, Math.min(10, Math.round(nextOffset * 2) / 2));
-    const delta = clamped - lastAppliedSubOffsetRef.current;
-    lastAppliedSubOffsetRef.current = clamped;
     setSubOffsetSec(clamped);
-    const vEl = videoRef.current;
-    if (!vEl?.textTracks || Math.abs(delta) < 0.001) return;
-    try {
-      for (const track of Array.from(vEl.textTracks)) {
-        if (!track.cues) continue;
-        for (const cue of Array.from(track.cues)) {
-          cue.startTime = Math.max(0, cue.startTime + delta);
-          cue.endTime = Math.max(0, cue.endTime + delta);
-        }
-      }
-    } catch { /* ignore immutable cues */ }
   };
+  useEffect(() => {
+    if (!selectedSubUrl || selectedSubUrl.startsWith('native:')) {
+      setSelectedSubCues([]);
+      return undefined;
+    }
+    const cached = subCacheRef.current.get(selectedSubUrl);
+    if (cached) {
+      setSelectedSubCues(cached);
+      return undefined;
+    }
+    let cancelled = false;
+    fetch(selectedSubUrl)
+      .then((r) => (r.ok ? r.text() : ''))
+      .then((txt) => {
+        if (cancelled) return;
+        const parsed = parseSubtitleCues(txt);
+        if (parsed.length) subCacheRef.current.set(selectedSubUrl, parsed);
+        setSelectedSubCues(parsed);
+      })
+      .catch(() => { if (!cancelled) setSelectedSubCues([]); });
+    return () => { cancelled = true; };
+  }, [selectedSubUrl]);
   const [volumeToastPct, setVolumeToastPct] = useState(null);
   const volumeToastTimerRef = useRef(0);
   const showVolumeToast = (pct) => {
@@ -151,20 +196,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     volumeToastTimerRef.current = window.setTimeout(() => setVolumeToastPct(null), 1500);
   };
   useEffect(() => () => window.clearTimeout(volumeToastTimerRef.current), []);
-  const [unlockShown, setUnlockShown] = useState(true);
-  const [unlockWakeTick, setUnlockWakeTick] = useState(0);
-  const [slidePct, setSlidePct] = useState(0);
-  const slideTrackRef = useRef(null);
-  const slidingRef = useRef(false);
   const lastAdvTimeRef = useRef(-1);
-  useEffect(() => {
-    if (!screenLocked) { setUnlockShown(true); setSlidePct(0); slidingRef.current = false; return undefined; }
-    setUnlockShown(true);
-    const t = window.setTimeout(() => {
-      if (!slidingRef.current) setUnlockShown(false);
-    }, 2200);
-    return () => window.clearTimeout(t);
-  }, [screenLocked, unlockWakeTick]);
   const [seenServerCount, setSeenServerCount] = useState(servers.length);
   const [favSource, setFavSource] = useState(readFavSource);
   const hasNewServer = servers.length > seenServerCount;
@@ -269,13 +301,14 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     const sync = (ev) => setSnap((prev) => {
       const evType = ev?.type;
       const curTime = el.currentTime || 0;
-      const advanced = !el.paused && Math.abs(curTime - lastAdvTimeRef.current) > 0.05;
+      const advanced = !el.paused && Math.abs(curTime - lastAdvTimeRef.current) > 0.02;
       if (advanced) lastAdvTimeRef.current = curTime;
       let waiting = prev.waiting;
-      if (evType === 'waiting' || evType === 'seeking') waiting = true;
+      if (evType === 'seeking') waiting = true;
+      else if (evType === 'waiting') waiting = Boolean(el.paused || !advanced);
       else if (
         evType === 'playing' || evType === 'canplay' || evType === 'canplaythrough' || evType === 'seeked'
-        || (!el.paused && (el.readyState >= 3 || advanced || curTime > 0.25))
+        || (!el.paused && (el.readyState >= 3 || advanced || curTime > 0.15))
       ) {
         waiting = false;
       }
@@ -296,7 +329,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     EVENTS.forEach((ev) => el.addEventListener(ev, sync));
     sync();
     return () => EVENTS.forEach((ev) => el.removeEventListener(ev, sync));
-  }, [videoRef, hlsRef]);
+  }, [videoRef, hlsRef, mediaKey]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -396,10 +429,6 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
   // Register synchronous back handler for Android TV hardware Back / Capacitor backButton
   useEffect(() => {
     const handleBack = () => {
-      if (screenLocked) {
-        setUnlockWakeTick((k) => k + 1);
-        return true;
-      }
       if (menu) {
         setMenu(null);
         return true;
@@ -428,7 +457,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
       window.removeEventListener('soulstash:player-back', onPlayerBack, true);
       window.removeEventListener('soulstash:native-back', onPlayerBack, true);
     };
-  }, [screenLocked, menu, shown]);
+  }, [menu, shown]);
 
   const el = () => videoRef.current;
 
@@ -578,16 +607,10 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     }
   };
 
-  // Global TV / keyboard Back + arrow navigation when controls are hidden or locked
+  // Global TV / keyboard Back + arrow navigation when controls are hidden
   useEffect(() => {
     const onKey = (e) => {
       if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack') {
-        if (screenLocked) {
-          e.preventDefault();
-          e.stopPropagation();
-          setUnlockWakeTick((k) => k + 1);
-          return;
-        }
         if (menu) {
           e.preventDefault();
           e.stopPropagation();
@@ -600,17 +623,6 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           setVisible(false);
           onHideChromeRef.current?.();
           return;
-        }
-        return;
-      }
-      if (screenLocked) {
-        if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowRight') {
-          e.preventDefault();
-          e.stopPropagation();
-          setUnlockWakeTick((k) => k + 1);
-          if (e.key === 'Enter' || e.key === ' ') {
-            setScreenLocked(false);
-          }
         }
         return;
       }
@@ -648,15 +660,56 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [screenLocked, menu, shown]);
+  }, [menu, shown]);
 
   const v = el();
+  const isYtMode = Boolean(v?.isYouTube && youtubeQualities.length > 0);
   const subtitleTracks = v ? Array.from(v.textTracks || []).filter((t) => t.kind === 'subtitles' || t.kind === 'captions') : [];
-  const activeSubtitle = subtitleTracks.find((t) => t.mode === 'showing');
+  const activeNativeSubtitle = subtitleTracks.find((t) => t.mode === 'showing' || t.mode === 'hidden');
+  const activeSubItems = (() => {
+    const out = [];
+    const seenUrls = new Set();
+    for (const s of (externalSubtitles || [])) {
+      const u = s?.proxiedUrl || s?.url || '';
+      if (!u || seenUrls.has(u)) continue;
+      seenUrls.add(u);
+      out.push({ key: u, label: s.label || 'Subtitle', url: u, track: null });
+    }
+    subtitleTracks.forEach((t, i) => {
+      const lbl = t.label || t.language || `Track ${i + 1}`;
+      // Skip duplicate native <track> entries already represented by externalSubtitles
+      if (out.some((x) => x.label.toLowerCase() === lbl.toLowerCase())) return;
+      out.push({ key: `native:${i}`, label: lbl, url: `native:${i}`, track: t });
+    });
+    return out;
+  })();
+  // Compute currently active subtitle cue(s) with instant sync offset
+  const activeCueText = (() => {
+    const targetTime = (snap.time || 0) - subOffsetSec;
+    if (selectedSubUrl && !selectedSubUrl.startsWith('native:') && selectedSubCues.length > 0) {
+      return selectedSubCues
+        .filter((c) => targetTime >= c.start && targetTime <= c.end)
+        .map((c) => c.text)
+        .join('\n');
+    }
+    if (selectedSubUrl.startsWith('native:')) {
+      const idx = Number(selectedSubUrl.slice(7));
+      const t = subtitleTracks[idx];
+      if (t && t.cues) {
+        const lines = [];
+        for (const c of Array.from(t.cues)) {
+          if (targetTime >= c.startTime && targetTime <= c.endTime && c.text) lines.push(c.text);
+        }
+        return lines.join('\n');
+      }
+    }
+    return '';
+  })();
   const hls = hlsRef?.current || null;
   const audioTracks = hls?.audioTracks || [];
   const qualityLevels = hls?.levels || [];
   const currentLevel = hls && hls.currentLevel >= 0 ? qualityLevels[hls.currentLevel] : null;
+  const currentYtQualityObj = isYtMode ? (youtubeQualities.find((q) => q.id === youtubeCurrentQuality) || { label: 'Auto' }) : null;
 
   const cycleSpeed = () => {
     const idx = SPEEDS.indexOf(snap.rate);
@@ -719,16 +772,29 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           onSelect: () => {},
           onStep: (d) => applySubOffset(subOffsetSec + d * 0.5)
         },
-        ...(subtitleTracks.length > 0 ? [
+        ...(activeSubItems.length > 0 ? [
           {
             label: 'Off',
-            active: !activeSubtitle,
-            onSelect: () => subtitleTracks.forEach((t) => { t.mode = 'disabled'; })
+            active: !selectedSubUrl && !activeNativeSubtitle,
+            onSelect: () => {
+              setSelectedSubUrl('');
+              setSelectedSubCues([]);
+              subtitleTracks.forEach((t) => { t.mode = 'disabled'; });
+            }
           },
-          ...subtitleTracks.map((t, i) => ({
-            label: t.label || t.language || `Track ${i + 1}`,
-            active: t.mode === 'showing',
-            onSelect: () => subtitleTracks.forEach((x) => { x.mode = x === t ? 'showing' : 'disabled'; })
+          ...activeSubItems.map((it) => ({
+            id: `sub-${it.key}`,
+            label: it.label,
+            active: selectedSubUrl === it.key,
+            onSelect: () => {
+              setSelectedSubUrl(it.key);
+              if (it.track) {
+                // Keep native track 'hidden' so our custom synced renderer draws cues cleanly (no double text!)
+                subtitleTracks.forEach((x) => { x.mode = x === it.track ? 'hidden' : 'disabled'; });
+              } else {
+                subtitleTracks.forEach((x) => { x.mode = 'disabled'; });
+              }
+            }
           }))
         ] : [])
       ]
@@ -794,7 +860,15 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     },
     quality: {
       title: 'Quality',
-      items: qualityLevels.length > 0 ? [
+      items: isYtMode ? youtubeQualities.map((q) => ({
+        id: `ytq-${q.id}`,
+        label: q.label,
+        active: youtubeCurrentQuality === q.id,
+        onSelect: () => {
+          if (onSelectYouTubeQuality) onSelectYouTubeQuality(q.id);
+          else v?.setQuality?.(q.id);
+        }
+      })) : qualityLevels.length > 0 ? [
         { label: 'Auto', active: !hls || hls.currentLevel === -1, onSelect: () => { if (hls) hls.currentLevel = -1; } },
         ...qualityLevels.map((level, i) => ({
           label: levelLabel(level),
@@ -910,80 +984,6 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
     ? KARTOONS_ICONS.volumeDown
     : KARTOONS_ICONS.volumeUp;
 
-  if (screenLocked) {
-    const handleSlideMove = (clientX) => {
-      const rect = slideTrackRef.current?.getBoundingClientRect();
-      if (!rect || rect.width <= 0) return;
-      const pct = Math.max(0, Math.min(1, (clientX - rect.left - 14) / Math.max(1, rect.width - 28)));
-      setSlidePct(pct);
-      setUnlockWakeTick((k) => k + 1);
-      if (pct >= 0.78) {
-        slidingRef.current = false;
-        setSlidePct(0);
-        setScreenLocked(false);
-      }
-    };
-    return (
-      <div
-        data-direct-player="true"
-        className="absolute inset-0 z-20 flex items-start justify-end p-2.5 sm:p-3"
-        onClick={(e) => {
-          e.stopPropagation();
-          setUnlockWakeTick((k) => k + 1);
-        }}
-        onPointerDown={(e) => {
-          e.stopPropagation();
-          setUnlockWakeTick((k) => k + 1);
-        }}
-      >
-        <div
-          ref={slideTrackRef}
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            slidingRef.current = true;
-            e.currentTarget.setPointerCapture?.(e.pointerId);
-            setUnlockWakeTick((k) => k + 1);
-            handleSlideMove(e.clientX);
-          }}
-          onPointerMove={(e) => {
-            if (!slidingRef.current) return;
-            e.stopPropagation();
-            handleSlideMove(e.clientX);
-          }}
-          onPointerUp={(e) => {
-            e.stopPropagation();
-            slidingRef.current = false;
-            setSlidePct(0);
-            setUnlockWakeTick((k) => k + 1);
-          }}
-          onPointerCancel={() => {
-            slidingRef.current = false;
-            setSlidePct(0);
-          }}
-          className={`relative flex h-8 w-36 items-center overflow-hidden rounded-full border border-white/25 bg-black/75 shadow-lg backdrop-blur-sm transition-opacity duration-300 select-none ${
-            unlockShown ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
-          }`}
-          style={{ touchAction: 'none' }}
-          aria-label="Slide to unlock screen"
-        >
-          <div
-            className="absolute inset-y-0 left-0 rounded-full bg-emerald-400/25"
-            style={{ width: `${Math.max(12, slidePct * 100)}%` }}
-          />
-          <span className="pointer-events-none relative z-10 w-full pl-8 pr-2 text-center text-[10px] font-semibold tracking-wide text-white/80">
-            Slide to unlock
-          </span>
-          <div
-            className="absolute left-1 z-20 flex h-6 w-6 items-center justify-center rounded-full bg-white text-black shadow"
-            style={{ transform: `translateX(${slidePct * 112}px)`, transition: slidingRef.current ? 'none' : 'transform 160ms ease' }}
-          >
-            <i className="fas fa-lock-open text-[9px]" />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div
       ref={overlayRef}
@@ -1052,7 +1052,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           <button
             type="button"
             className={TOP_ICON_BTN}
-            title={`Quality (${currentLevel ? levelLabel(currentLevel) : 'Auto'})`}
+            title={`Quality (${isYtMode ? (currentYtQualityObj?.label || 'Auto') : (currentLevel ? levelLabel(currentLevel) : 'Auto')})`}
             aria-label="Quality"
             aria-expanded={menu === 'quality'}
             onClick={() => setMenu(menu === 'quality' ? null : 'quality')}
@@ -1087,17 +1087,6 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
               onClick={() => setMenu(menu === 'sources' ? null : 'sources')}
             >
               <i className="fas fa-layer-group text-sm sm:text-base text-white" />
-            </button>
-          )}
-          {!isTv && (
-            <button
-              type="button"
-              className={TOP_ICON_BTN}
-              title="Lock screen"
-              aria-label="Lock screen"
-              onClick={() => { setMenu(null); setScreenLocked(true); }}
-            >
-              <i className="fas fa-lock text-sm sm:text-base text-white" />
             </button>
           )}
           <button
@@ -1252,7 +1241,7 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           />
         </button>
 
-        {!snap.waiting ? (
+        {!(snap.waiting && (snap.paused || snap.time < 0.15)) ? (
           <button
             ref={centerPlayBtnRef}
             type="button"
@@ -1325,8 +1314,25 @@ export function DirectVideoControls({ videoRef, hlsRef, isTv, title, onToggleFul
           style={{ opacity: Math.min(0.7, (100 - brightnessPct) / 100) }}
         />
       )}
-      {/* Buffering overlay with running.gif + live switch status */}
-      {(snap.waiting || Boolean(statusText)) && (
+      {/* Custom synced subtitle renderer (supports WebVTT, SRT, HLS textTracks + instant Sync offset) */}
+      {activeCueText && (
+        <div
+          data-subtitle-overlay="true"
+          className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 text-center transition-all duration-200 ${shown ? 'bottom-16 sm:bottom-20' : 'bottom-6 sm:bottom-8'}`}
+        >
+          <div
+            className="max-w-[85%] whitespace-pre-line rounded px-2.5 py-1 text-sm sm:text-lg font-semibold leading-snug text-white"
+            style={{
+              backgroundColor: 'rgba(0, 0, 0, 0.55)',
+              textShadow: '0 1px 3px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.95)'
+            }}
+          >
+            {activeCueText}
+          </div>
+        </div>
+      )}
+      {/* Buffering overlay with running.gif + live switch status (never shown while time is advancing unless switching) */}
+      {((snap.waiting && (snap.paused || snap.time < 0.15)) || Boolean(statusText)) && (
         <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5 p-3 text-center">
           <img src={KARTOONS_ICONS.buffering} alt="Buffering..." className="h-[60px] sm:h-[80px] w-auto object-contain" />
           <div className="text-[10px] sm:text-[11px] font-medium text-white max-w-[260px]" style={{ textShadow: '0 0 4px rgba(0,0,0,0.8)' }}>

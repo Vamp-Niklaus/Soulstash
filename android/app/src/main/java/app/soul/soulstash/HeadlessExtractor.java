@@ -311,6 +311,7 @@ public class HeadlessExtractor {
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
 
         webView.addJavascriptInterface(new ExtractorBridge(), "SoulstashExtractor");
+        registerHardMuteDocumentStart();
         registerVidBoltDocumentStartHooks();
 
         webView.setWebChromeClient(new WebChromeClient() {
@@ -393,6 +394,7 @@ public class HeadlessExtractor {
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (!active || url == null || "about:blank".equals(url)) return;
                 emitLive("log", activeProvider, "page_start:" + shorten(url, 90));
+                ensureSilenceJs(activeGen);
                 if (activeProvider.contains("vidbolt")) return; // doc-start hook handles VidBolt inside the iframe
                 String earlyHook = "(function(){"
                     + "if(window.__ssHooked) return; window.__ssHooked=1;"
@@ -630,8 +632,9 @@ public class HeadlessExtractor {
                 + "if(window.__ssVB) return; window.__ssVB=1;"
                 + "var send=function(o){try{o.framePath=location.pathname;window.SoulstashVB.postMessage(JSON.stringify(o));}catch(e){}};"
                 + "var wait=function(ms){return new Promise(function(r){setTimeout(r,ms);});};"
-                + "window.addEventListener('message',function(ev){try{if(ev.data&&ev.data.type==='ss-probe-silent'){window.__ssSilent=true;document.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.pause();}catch(e){}});}}catch(e){}});"
-                + "document.addEventListener('play',function(ev){try{if(window.__ssSilent&&ev.target&&ev.target.pause){ev.target.muted=true;ev.target.pause();}}catch(e){}},true);"
+                + "window.addEventListener('message',function(ev){try{if(ev.data&&ev.data.type==='ss-probe-silent'){window.__ssSilent=true;document.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.volume=0;m.pause();}catch(e){}});try{if(window.__ssOrigPlay===undefined&&HTMLMediaElement&&HTMLMediaElement.prototype){window.__ssOrigPlay=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){if(window.__ssSilent){try{this.muted=true;this.volume=0;this.pause();}catch(e){}return Promise.resolve();}return window.__ssOrigPlay.apply(this,arguments);};}}catch(e){}}}catch(e){}});"
+                + "document.addEventListener('play',function(ev){try{if(window.__ssSilent&&ev.target&&ev.target.pause){ev.target.muted=true;ev.target.volume=0;ev.target.pause();}}catch(e){}},true);"
+                + "document.addEventListener('volumechange',function(ev){try{if(window.__ssSilent&&ev.target){ev.target.muted=true;ev.target.volume=0;}}catch(e){}},true);"
                 + "var base=null; var of=window.fetch;"
                 + "window.fetch=function(input,init){"
                 + "  try{"
@@ -1320,6 +1323,7 @@ public class HeadlessExtractor {
         }
         if (webView != null && jobUsedWebView) {
             try {
+                webView.evaluateJavascript("try{document.querySelectorAll('video,audio').forEach(function(m){m.muted=true;m.volume=0;m.pause();m.src='';});}catch(e){}", null);
                 webView.stopLoading();
                 if (loadBlank) webView.loadUrl("about:blank");
             } catch (Exception ignored) {}
@@ -1351,6 +1355,7 @@ public class HeadlessExtractor {
         emitLive(ok ? "done" : "error", finishedProvider, "finish:note=" + note + ":ok=" + ok + ":streams=" + capturedStreams.size() + ":clicks=" + dfsClicks);
         if (webView != null && jobUsedWebView) {
             try {
+                webView.evaluateJavascript("try{document.querySelectorAll('video,audio').forEach(function(m){m.muted=true;m.volume=0;m.pause();m.src='';});}catch(e){}", null);
                 webView.stopLoading();
                 webView.loadUrl("about:blank");
             } catch (Exception ignored) {}
@@ -1387,15 +1392,53 @@ public class HeadlessExtractor {
         return res;
     }
 
+    private void registerHardMuteDocumentStart() {
+        if (webView == null) return;
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(
+                    webView,
+                    buildHardMuteJs(),
+                    new HashSet<>(Arrays.asList("*"))
+                );
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private String buildHardMuteJs() {
+        return "(function(){"
+            + "if(window.__ssHardMuted) return; window.__ssHardMuted=1;"
+            + "function silence(el){try{el.muted=true;el.defaultMuted=true;el.volume=0;el.autoplay=false;if(el.pause&&!el.paused)el.pause();}catch(e){}}"
+            + "try{"
+            + "  var mp=HTMLMediaElement&&HTMLMediaElement.prototype;"
+            + "  if(mp){"
+            + "    try{Object.defineProperty(mp,'muted',{get:function(){return true;},set:function(){},configurable:true});}catch(e){}"
+            + "    try{Object.defineProperty(mp,'volume',{get:function(){return 0;},set:function(){},configurable:true});}catch(e){}"
+            + "    try{mp.play=function(){silence(this);return Promise.resolve();};}catch(e){}"
+            + "  }"
+            + "}catch(e){}"
+            + "try{"
+            + "  var AC=window.AudioContext||window.webkitAudioContext;"
+            + "  if(AC&&AC.prototype){"
+            + "    AC.prototype.resume=function(){return Promise.resolve();};"
+            + "    var origAC=AC;"
+            + "    var WrappedAC=function(){var ctx=new origAC();try{ctx.suspend();}catch(e){}return ctx;};"
+            + "    WrappedAC.prototype=origAC.prototype;"
+            + "    window.AudioContext=WrappedAC;"
+            + "    if(window.webkitAudioContext) window.webkitAudioContext=WrappedAC;"
+            + "  }"
+            + "}catch(e){}"
+            + "['play','playing','loadedmetadata','volumechange'].forEach(function(ev){"
+            + "  try{document.addEventListener(ev,function(e){if(e&&e.target&&e.target.tagName&&/^(VIDEO|AUDIO)$/i.test(e.target.tagName))silence(e.target);},true);}catch(err){}"
+            + "});"
+            + "try{new MutationObserver(function(){document.querySelectorAll('video,audio').forEach(silence);}).observe(document.documentElement||document,{childList:true,subtree:true});}catch(e){}"
+            + "setInterval(function(){try{document.querySelectorAll('video,audio').forEach(silence);}catch(e){}},400);"
+            + "})();";
+    }
+
     private void ensureSilenceJs(int gen) {
         if (webView == null || !active || activeGen != gen) return;
-        String muteJs = "(function(){"
-            + "function m(el){try{el.muted=true;el.volume=0;el.autoplay=false;}catch(e){}}"
-            + "document.querySelectorAll('video,audio').forEach(m);"
-            + "try{new MutationObserver(function(){document.querySelectorAll('video,audio').forEach(m);})"
-            + ".observe(document.documentElement||document,{childList:true,subtree:true});}catch(e){}"
-            + "})();";
-        try { webView.evaluateJavascript(muteJs, null); } catch (Exception ignored) {}
+        try { webView.evaluateJavascript(buildHardMuteJs(), null); } catch (Exception ignored) {}
     }
 
     private void scheduleExtractionScript(int gen, String loadedUrl) {

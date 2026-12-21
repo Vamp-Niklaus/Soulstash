@@ -53,18 +53,66 @@ export function extractYouTubeVideoId(url) {
   return '';
 }
 
+const YT_QUALITY_LABELS = {
+  auto: 'Auto',
+  highres: '4K+',
+  hd2160: '2160p',
+  hd1440: '1440p',
+  hd1080: '1080p',
+  hd720: '720p',
+  large: '480p',
+  medium: '360p',
+  small: '240p',
+  tiny: '144p'
+};
+
 export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlayer(
-  { url, autoPlay = true, style, onPlaying, onPause, onTimeUpdate, onEnded, onWaiting, onError },
+  { url, autoPlay = true, style, onPlaying, onPause, onTimeUpdate, onEnded, onWaiting, onError, onQualitiesChange },
   ref
 ) {
   const hostRef = useRef(null);
   const ytRef = useRef(null);
   const listenersRef = useRef(new Map());
-  const stateRef = useRef({ paused: !autoPlay, currentTime: 0, duration: 0, volume: 1, muted: false, rate: 1, ready: false, loop: false, seeking: false, readyState: 0 });
-  const cbsRef = useRef({ onPlaying, onPause, onTimeUpdate, onEnded, onWaiting, onError });
-  cbsRef.current = { onPlaying, onPause, onTimeUpdate, onEnded, onWaiting, onError };
+  const stateRef = useRef({
+    paused: !autoPlay,
+    isPlayingNow: false,
+    currentTime: 0,
+    duration: 0,
+    volume: 1,
+    muted: false,
+    rate: 1,
+    ready: false,
+    loop: false,
+    seeking: false,
+    readyState: 0,
+    qualities: [],
+    currentQuality: 'auto'
+  });
+  const cbsRef = useRef({ onPlaying, onPause, onTimeUpdate, onEnded, onWaiting, onError, onQualitiesChange });
+  cbsRef.current = { onPlaying, onPause, onTimeUpdate, onEnded, onWaiting, onError, onQualitiesChange };
   const [ytError, setYtError] = useState('');
   const videoId = extractYouTubeVideoId(url);
+
+  const syncQualities = (player) => {
+    try {
+      const levels = player?.getAvailableQualityLevels?.();
+      const cur = String(player?.getPlaybackQuality?.() || 'auto');
+      if (Array.isArray(levels) && levels.length > 0) {
+        const mapped = ['auto', ...levels.filter((q) => q && q !== 'auto')];
+        const prevKey = `${stateRef.current.qualities.join(',')}|${stateRef.current.currentQuality}`;
+        const nextKey = `${mapped.join(',')}|${cur}`;
+        stateRef.current.qualities = mapped;
+        stateRef.current.currentQuality = cur;
+        if (prevKey !== nextKey) {
+          cbsRef.current.onQualitiesChange?.(
+            mapped.map((q) => ({ id: q, label: YT_QUALITY_LABELS[q] || q })),
+            cur
+          );
+          emit('qualitychange');
+        }
+      }
+    } catch {}
+  };
 
   const emit = (type) => {
     const ev = { type, target: shimRef.current, currentTarget: shimRef.current };
@@ -118,6 +166,28 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
       set loop(val) { stateRef.current.loop = Boolean(val); },
       get seeking() { return stateRef.current.seeking; },
       get readyState() { return stateRef.current.readyState; },
+      get isYouTube() { return true; },
+      getAvailableQualities() {
+        return (stateRef.current.qualities || []).map((q) => ({ id: q, label: YT_QUALITY_LABELS[q] || q }));
+      },
+      getCurrentQuality() { return stateRef.current.currentQuality || 'auto'; },
+      setQuality(q) {
+        const nextQ = String(q || 'auto');
+        stateRef.current.currentQuality = nextQ;
+        try {
+          if (nextQ === 'auto') {
+            ytRef.current?.setPlaybackQuality?.('default');
+          } else {
+            ytRef.current?.setPlaybackQualityRange?.(nextQ, nextQ);
+            ytRef.current?.setPlaybackQuality?.(nextQ);
+          }
+        } catch {}
+        cbsRef.current.onQualitiesChange?.(
+          (stateRef.current.qualities || []).map((id) => ({ id, label: YT_QUALITY_LABELS[id] || id })),
+          nextQ
+        );
+        emit('qualitychange');
+      },
       play() {
         try { ytRef.current?.playVideo?.(); } catch {}
         stateRef.current.paused = false;
@@ -203,9 +273,19 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
               ev.target.setVolume?.(Math.round(stateRef.current.volume * 100));
               if (autoPlay) ev.target.playVideo?.();
             } catch {}
+            syncQualities(ev.target);
             emit('loadedmetadata');
             emit('canplay');
-            cbsRef.current.onPlaying?.();
+            if (autoPlay) {
+              stateRef.current.paused = false;
+              stateRef.current.isPlayingNow = true;
+              emit('playing');
+              cbsRef.current.onPlaying?.();
+            }
+          },
+          onPlaybackQualityChange: (ev) => {
+            if (cancelled) return;
+            syncQualities(ev.target);
           },
           onStateChange: (ev) => {
             if (cancelled) return;
@@ -213,6 +293,7 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
             const s = ev.data;
             if (s === YTState.PLAYING) {
               stateRef.current.paused = false;
+              stateRef.current.isPlayingNow = true;
               stateRef.current.readyState = 4;
               try {
                 ev.target.unloadModule?.('captions');
@@ -220,18 +301,24 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
                 ev.target.setOption?.('captions', 'track', {});
               } catch {}
               try { stateRef.current.duration = Number(ev.target.getDuration?.() || stateRef.current.duration); } catch {}
+              syncQualities(ev.target);
               emit('playing');
               emit('play');
               cbsRef.current.onPlaying?.();
             } else if (s === YTState.PAUSED) {
               stateRef.current.paused = true;
+              stateRef.current.isPlayingNow = false;
               emit('pause');
               cbsRef.current.onPause?.();
             } else if (s === YTState.BUFFERING) {
-              emit('waiting');
-              cbsRef.current.onWaiting?.();
+              // Avoid flashing buffering spinner if time is already moving right now
+              if (!stateRef.current.isPlayingNow) {
+                emit('waiting');
+                cbsRef.current.onWaiting?.();
+              }
             } else if (s === YTState.ENDED) {
               stateRef.current.paused = true;
+              stateRef.current.isPlayingNow = false;
               if (stateRef.current.loop) {
                 try { ev.target.seekTo?.(0, true); ev.target.playVideo?.(); } catch {}
               } else {
@@ -244,6 +331,7 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
             if (cancelled) return;
             const code = ev?.data || 'error';
             stateRef.current.paused = true;
+            stateRef.current.isPlayingNow = false;
             stateRef.current.readyState = 0;
             emit('canplay');
             emit('error');
@@ -258,11 +346,28 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
         try {
           const ct = Number(ytRef.current.getCurrentTime?.() || 0);
           const dur = Number(ytRef.current.getDuration?.() || 0);
+          const ps = Number(ytRef.current.getPlayerState?.());
           if (dur > 0) stateRef.current.duration = dur;
-          if (Math.abs(ct - stateRef.current.currentTime) > 0.05) {
+          const prevCt = stateRef.current.currentTime;
+          const advancing = ct > prevCt + 0.04;
+          if (ps === 1 || advancing) {
+            const wasNotPlaying = stateRef.current.paused || !stateRef.current.isPlayingNow;
+            stateRef.current.paused = false;
+            stateRef.current.isPlayingNow = true;
+            stateRef.current.readyState = 4;
+            if (wasNotPlaying) {
+              emit('playing');
+              emit('play');
+              cbsRef.current.onPlaying?.();
+            }
+          }
+          if (Math.abs(ct - prevCt) > 0.05 || (dur > 0 && Math.abs(dur - stateRef.current.duration) > 0.1)) {
             stateRef.current.currentTime = ct;
             emit('timeupdate');
             cbsRef.current.onTimeUpdate?.(ct, dur);
+          }
+          if (!stateRef.current.qualities.length || ps === 1) {
+            syncQualities(ytRef.current);
           }
         } catch {}
       }, 250);

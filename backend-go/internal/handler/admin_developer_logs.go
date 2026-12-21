@@ -211,3 +211,51 @@ func (h *AdminHandler) DeleteDeveloperLog(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
+
+const playerTelemetryCollection = "player_telemetry"
+
+type playerTelemetryPayload struct {
+	AppVersion string           `json:"appVersion,omitempty" bson:"appVersion,omitempty"`
+	Platform   string           `json:"platform,omitempty" bson:"platform,omitempty"`
+	Events     []map[string]any `json:"events" bson:"events"`
+}
+
+// PostPlayerTelemetry accepts small, silent, throttled player error/deadlock/fallback batches
+// from Alpha/Beta/Prod clients (no auth required, capped to 64 KB & 30 events per batch).
+func (h *AdminHandler) PostPlayerTelemetry(w http.ResponseWriter, r *http.Request) {
+	if h.db == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false})
+		return
+	}
+	var body playerTelemetryPayload
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid telemetry payload")
+		return
+	}
+	if len(body.Events) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "saved": 0})
+		return
+	}
+	if len(body.Events) > 30 {
+		body.Events = body.Events[:30]
+	}
+	now := time.Now().UTC()
+	docs := make([]any, 0, len(body.Events))
+	for _, ev := range body.Events {
+		if ev == nil {
+			continue
+		}
+		docs = append(docs, bson.M{
+			"createdAt":  now,
+			"appVersion": strings.TrimSpace(body.AppVersion),
+			"platform":   strings.TrimSpace(body.Platform),
+			"event":      ev,
+		})
+	}
+	if len(docs) > 0 {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		_, _ = h.db.Collection(playerTelemetryCollection).InsertMany(ctx, docs)
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "saved": len(docs)})
+}

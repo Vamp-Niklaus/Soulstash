@@ -51,8 +51,9 @@ func NewAdminHandler(
 }
 
 func (h *AdminHandler) RegisterRoutes(r chi.Router) {
-	// Unprotected client batch log post matching Node
+	// Unprotected client batch log & silent player telemetry posts
 	r.Post("/trafficLogs", h.PostTrafficLogs)
+	r.Post("/player-telemetry", h.PostPlayerTelemetry)
 
 	// Protected admin routes
 	r.Group(func(admin chi.Router) {

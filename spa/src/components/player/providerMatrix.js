@@ -50,7 +50,13 @@ export const PROVIDER_MATRIX = {
     telemetryDialect: 'simple',
     knownServers: [
       { id: 'vidbolt-cymru', label: 'Cymru', priority: 100, matchPattern: /api\.vidbolt\.cymru/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
-      { id: 'vidbolt-atlas', label: 'Atlas', priority: 70, matchPattern: /hakunaymatata\.com/i, protocol: 'mp4', supports: { quality: false, audio: false, subtitle: true } }
+      { id: 'vidbolt-orion', label: 'Orion', priority: 92, matchPattern: /only=orion|provider=orion/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'vidbolt-atlas', label: 'Atlas', priority: 90, matchPattern: /hakunaymatata\.com|only=atlas/i, protocol: 'mp4', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'vidbolt-comet', label: 'Comet', priority: 84, matchPattern: /only=comet/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'vidbolt-quantum', label: 'Quantum', priority: 82, matchPattern: /proxy\.vidbolt|only=quantum/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
+      { id: 'vidbolt-vega', label: 'Vega', priority: 78, matchPattern: /only=vega/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'vidbolt-dracula', label: 'Dracula', priority: 72, matchPattern: /only=dracula/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
+      { id: 'vidbolt-stray', label: 'Stray', priority: 68, matchPattern: /only=stray/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
     ],
     externalSubtitles: ['https://api.thesubtitledb.org/v1/by-tmdb/{type}/{tmdbId}'],
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }
@@ -69,8 +75,13 @@ export const PROVIDER_MATRIX = {
     telemetryDialect: 'vidrift',
     knownServers: [
       { id: 'vidrift-nexora', label: 'Nexora', priority: 95, matchPattern: /nexora\d*\.top/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
-      { id: 'vidrift-orion', label: 'Orion', priority: 60, matchPattern: /provider=orion/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
-      { id: 'vidrift-polaris', label: 'Polaris', priority: 65, matchPattern: /provider=polaris/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } }
+      { id: 'vidrift-orion', label: 'Orion', priority: 88, matchPattern: /provider=orion/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'vidrift-polaris', label: 'Polaris', priority: 84, matchPattern: /provider=polaris/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'vidrift-titan', label: 'Titan', priority: 80, matchPattern: /provider=titan/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
+      { id: 'vidrift-vela', label: 'Vela', priority: 78, matchPattern: /provider=vela/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
+      { id: 'vidrift-atlas', label: 'Atlas', priority: 76, matchPattern: /provider=atlas/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'vidrift-lyra', label: 'Lyra', priority: 72, matchPattern: /provider=lyra/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } },
+      { id: 'vidrift-bigbang', label: 'BigBang', priority: 70, matchPattern: /provider=bigbang/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
     ],
     externalSubtitles: [],
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }

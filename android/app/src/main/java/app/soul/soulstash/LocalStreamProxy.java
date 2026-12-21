@@ -225,6 +225,34 @@ public class LocalStreamProxy {
                 contentType = "video/mp4";
             }
 
+            // Convert SRT subtitles to WebVTT on the fly so WebView <track> & fetch parsers render them cleanly
+            boolean looksSrtSub = !"HEAD".equals(method) && status >= 200 && status < 400 && (
+                lowerTarget.contains(".srt")
+                || lowerMime.contains("subrip")
+                || lowerTarget.contains("subtitle_fetch.php")
+            );
+            if (looksSrtSub) {
+                InputStream inStream = conn.getInputStream();
+                ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                byte[] chunk = new byte[8192];
+                int n;
+                int total = 0;
+                while ((n = inStream.read(chunk)) != -1 && total < 2 * 1024 * 1024) {
+                    buf.write(chunk, 0, n);
+                    total += n;
+                }
+                inStream.close();
+                String text = new String(buf.toByteArray(), StandardCharsets.UTF_8).replace("\uFEFF", "").replace("\r\n", "\n").replace("\r", "\n");
+                if (!text.trim().startsWith("WEBVTT")) {
+                    text = "WEBVTT\n\n" + text.replaceAll("(\\d{2}:\\d{2}:\\d{2}),(\\d{3})", "$1.$2");
+                }
+                byte[] vttBytes = text.getBytes(StandardCharsets.UTF_8);
+                writeHeaders(rawOut, status, status == 206 ? "Partial Content" : "OK", "text/vtt; charset=utf-8", vttBytes.length, null, "bytes");
+                rawOut.write(vttBytes);
+                rawOut.flush();
+                return;
+            }
+
             boolean looksPlaylist = !"HEAD".equals(method) && status >= 200 && status < 400 && (
                 lowerMime.contains("mpegurl")
                 || lowerTarget.contains(".m3u8")
