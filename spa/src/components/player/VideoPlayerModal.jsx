@@ -5,6 +5,7 @@ import { SESSION_SCRAPED } from '../../utils/constants.js';
 import { isDirectMediaUrl } from '../../utils/formatters.js';
 import { DirectVideoControls } from './DirectVideoControls.jsx';
 import { UnifiedYouTubePlayer, extractYouTubeVideoId } from './UnifiedYouTubePlayer.jsx';
+import { YouTubePlayerChrome } from './YouTubePlayerChrome.jsx';
 import { PlayerGestureHud, playerStageStyle, playerTap as NativeTap, playerZoom as ZoomPlugin, usePlayerGestures } from './playerGestures.jsx';
 import { Capacitor } from '@capacitor/core';
 import { ScreenOrientation } from '@capacitor/screen-orientation';
@@ -125,6 +126,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const [startupStatusMsg, setStartupStatusMsg] = useState('');
   const [ytQualities, setYtQualities] = useState([]);
   const [ytCurrentQuality, setYtCurrentQuality] = useState('auto');
+  const [ytErrorCode, setYtErrorCode] = useState('');
+  const [ytTime, setYtTime] = useState(0);
+  const [ytDuration, setYtDuration] = useState(0);
+  const [ytMuted, setYtMuted] = useState(false);
   const [favSourceKey, setFavSourceKey] = useState(() => {
     try {
       const single = localStorage.getItem('ss_fav_source_v1');
@@ -158,6 +163,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     setStartupStatusMsg('');
     setYtQualities([]);
     setYtCurrentQuality('auto');
+    setYtErrorCode('');
+    setYtTime(0);
+    setYtDuration(0);
+    setYtMuted(false);
   }, [request?.tmdbId, request?.kartoonsSlug, request?.seasonNumber, request?.episodeNumber]);
   const [activeServerId, setActiveServerId] = useState(null);
   const [matrixOpen, setMatrixOpen] = useState(false);
@@ -3152,18 +3161,62 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             <p className="font-medium">{errorDisplay || 'Not released yet — no stream available.'}</p>
             <p className="text-xs text-white/45">Try another source or check back later.</p>
           </div>
-        ) : canUseVideoJs ? (
-          <div ref={directWrapRef} className="relative flex h-full w-full items-center justify-center bg-black">
-            <div
-              className="relative w-full overflow-hidden"
-              style={(isAndroidViewport && !isYouTubeActive) ? { aspectRatio: '16 / 9', maxHeight: '100%' } : { height: '100%' }}
-            >
-              {isYouTubeActive ? (
+        ) : canUseVideoJs && isYouTubeActive ? (
+          (() => {
+            const ytVideoId = extractYouTubeVideoId(activeUrl);
+            const nextAlt = displayedSources.find((s) => s?.url && s.url !== activeUrl && !failedUrls.has(s.url) && !/youtube|youtu\.be/i.test(s.url));
+            const switchAwayFromYt = () => {
+              if (!nextAlt) return;
+              setFailedUrls((prev) => new Set(prev).add(activeUrl));
+              setYtErrorCode('');
+              showSwitchToast(`Switching to ${nextAlt.label || 'next source'}…`, 2800);
+              handleSelectSource(nextAlt);
+            };
+            return (
+              <YouTubePlayerChrome
+                title={request?.seriesTitle || request?.title || 'YouTube'}
+                videoId={ytVideoId}
+                playing={isDirectVideoPlaying}
+                currentTime={ytTime}
+                duration={ytDuration}
+                muted={ytMuted}
+                qualities={ytQualities}
+                currentQuality={ytCurrentQuality}
+                errorCode={ytErrorCode}
+                hasAlternatives={Boolean(nextAlt)}
+                onBack={() => onCloseRef.current?.()}
+                onTogglePlay={() => {
+                  const p = directVideoRef.current;
+                  if (!p) return;
+                  if (p.paused) p.play?.();
+                  else p.pause?.();
+                }}
+                onSeek={(t) => {
+                  const p = directVideoRef.current;
+                  if (!p) return;
+                  p.currentTime = t;
+                  setYtTime(t);
+                }}
+                onToggleMute={() => {
+                  const p = directVideoRef.current;
+                  if (!p) return;
+                  const next = !ytMuted;
+                  p.muted = next;
+                  setYtMuted(next);
+                }}
+                onSelectQuality={(q) => directVideoRef.current?.setQuality?.(q)}
+                onNextSource={nextAlt ? switchAwayFromYt : undefined}
+                onNextEpisode={canShowNextEpisode ? handleNextEpisodeClick : undefined}
+                onToggleFullscreen={inlineOpen ? enterPlayerFullscreen : (inlineCapableRef.current ? exitPlayerFullscreen : toggleUnifiedFs)}
+                fullscreenActive={inlineCapableRef.current ? !inlineOpen : isUnifiedFs}
+              >
                 <UnifiedYouTubePlayer
                   ref={directVideoRef}
                   url={activeUrl}
+                  title={request?.seriesTitle || request?.title || 'YouTube'}
                   autoPlay
-                  style={stageStyle('iframe')}
+                  hasAlternatives={Boolean(nextAlt)}
+                  style={{ width: '100%', height: '100%' }}
                   onQualitiesChange={(list, cur) => {
                     setYtQualities(list || []);
                     setYtCurrentQuality(cur || 'auto');
@@ -3175,9 +3228,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                     setSwitchStatus('');
                     setStartupStatusMsg('');
                     setUnifiedError('');
+                    setYtErrorCode('');
                     setIsDirectVideoPlaying(true);
                   }}
-                  onTimeUpdate={(ct) => {
+                  onTimeUpdate={(ct, dur) => {
+                    if (Number.isFinite(ct)) setYtTime(ct);
+                    if (Number.isFinite(dur) && dur > 0) setYtDuration(dur);
                     if (ct > 0.2) {
                       workingUrlsRef.current.add(activeUrl);
                       setIsStreamLoading(false);
@@ -3190,24 +3246,31 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   onWaiting={() => setIsStreamLoading(true)}
                   onEnded={() => advanceToNextEpisodeOrRemove(request)}
                   onError={(code) => {
+                    const codeStr = String(code || 'error');
                     setIsStreamLoading(false);
                     setSwitchStatus('');
+                    setIsDirectVideoPlaying(false);
+                    setYtErrorCode(codeStr);
                     reportPlayerIssue('youtube_error', {
                       provider: 'youtube',
-                      reason: `yt-${code}`,
+                      reason: `yt-${codeStr}`,
                       mediaTitle: request?.seriesTitle || request?.title || '',
                       tmdbId: String(request?.tmdbId || ''),
                       url: activeUrl
                     });
-                    const nextAlt = displayedSources.find((s) => s.url && s.url !== activeUrl && !failedUrls.has(s.url) && !/youtube|youtu\.be/i.test(s.url));
-                    if (nextAlt) {
-                      setFailedUrls((prev) => new Set(prev).add(activeUrl));
-                      showSwitchToast(`YouTube blocked (${code}) — trying ${nextAlt.label || 'next source'}`, 3200);
-                      handleSelectSource(nextAlt);
-                    }
                   }}
+                  onSwitchSource={switchAwayFromYt}
+                  onClose={() => onCloseRef.current?.()}
                 />
-              ) : (
+              </YouTubePlayerChrome>
+            );
+          })()
+        ) : canUseVideoJs ? (
+          <div ref={directWrapRef} className="relative flex h-full w-full items-center justify-center bg-black">
+            <div
+              className="relative w-full overflow-hidden"
+              style={isAndroidViewport ? { aspectRatio: '16 / 9', maxHeight: '100%' } : { height: '100%' }}
+            >
               <video
                 ref={directVideoRef}
                 controls={false}
@@ -3310,7 +3373,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   />
                 ))}
               </video>
-              )}
               {unifiedOverrideUrl && unifiedError && !prodMode && (
                 <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center">
                   <p className="max-w-sm text-xs sm:text-sm text-amber-200">{unifiedError}</p>
@@ -3610,7 +3672,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         )}
       </div>
 
-      {!Capacitor.isNativePlatform() && !isTv && !menuOpen && !menuBtnVisible && (
+      {!isYouTubeActive && !Capacitor.isNativePlatform() && !isTv && !menuOpen && !menuBtnVisible && (
         <div
           aria-hidden="true"
           className="absolute left-0 top-0 z-20 h-20 w-40 bg-transparent"
@@ -3620,7 +3682,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         />
       )}
 
-      {isTv && !menuOpen && !menuBtnVisible && (
+      {!isYouTubeActive && isTv && !menuOpen && !menuBtnVisible && (
         <div
           aria-hidden="true"
           className="absolute inset-0 z-20 bg-transparent"
@@ -3633,7 +3695,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       )}
 
       {/* Watching: Beta testing pills — positioned next to Menu on LEFT in Unified mode so they NEVER overlap right-side dropdowns */}
-      {!prodMode && (devCaptureActive || isBetaApk) && !menuOpen && (
+      {!isYouTubeActive && !prodMode && (devCaptureActive || isBetaApk) && !menuOpen && (
         <div
           className={`absolute z-20 flex items-center gap-1.5 transition-opacity duration-300 ${
             unifiedOverrideUrl ? (menuBtnVisible ? 'opacity-100' : 'opacity-0 pointer-events-none') : 'opacity-100'
@@ -3718,7 +3780,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           onRetry={(pid) => retrySource(pid || providerAdapter.providerId)}
         />
       )}
-      {!menuOpen && !prodMode && (
+      {!isYouTubeActive && !menuOpen && !prodMode && (
         <div
           className={`absolute left-3 z-20 flex items-center gap-2 transition-opacity duration-300 ${
             menuBtnVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
@@ -3895,7 +3957,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         </div>
       )}
 
-      <PlayerGestureHud hud={gestures.hud} />
+      {!isYouTubeActive && <PlayerGestureHud hud={gestures.hud} />}
 
       {/* Slide-over Sources Drawer */}
       {menuOpen && sourcesExpanded && (

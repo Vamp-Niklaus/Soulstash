@@ -1,33 +1,30 @@
-// Clean, production-grade YouTube IFrame API adapter exposing an HTML5 <video>-compatible shim
-// so DirectVideoControls can drive YouTube trailers/embeds with Soulstash's own UI & TV D-pad!
+// Compliant YouTube IFrame API adapter exposing an HTML5 <video>-compatible shim.
 //
-// Fixes applied over naive samples:
-//   - Correct API URL: https://www.youtube.com/iframe_api (module-level singleton promise)
-//   - Imperative child <div> inside containerRef so React never fights YT.Player.destroy()
-//   - Ref-backed event listeners & interval (no interval churn)
-//   - onError handling for 101 / 105 / 150 / 153 with Watch-on-YouTube fallback
-//   - pointer-events-none on iframe so taps/clicks always hit Soulstash's overlay
+// Policy & reliability rules enforced here:
+// - On native Android APKs (when YouTubePlayerPlugin is available), opens a SEPARATE
+//   native Android WebView with:
+//     * default Android System WebView User-Agent (no desktop overrideUserAgent)
+//     * no shouldInterceptRequest interception / sniffer
+//     * loadDataWithBaseURL("https://<applicationId>/", ...) so Referer/origin matches the app ID
+//     * strictly non-overlapping ONE UI top & bottom bars (ZERO overlays over the player)
+// - On Web / Desktop, uses the official YouTube IFrame API with ZERO overlays inside
+//   this component; VideoPlayerModal renders the ONE UI bars strictly above and below it.
 
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 
-const REMOTE_WRAPPER_URL = 'https://soulstash.onrender.com/youtube-embed.html';
-let remoteWrapperConfirmed = false;
-function checkRemoteWrapperAvailable() {
-  if (!Capacitor.isNativePlatform()) return Promise.resolve(false);
-  // Only cache TRUE so a transient offline/deploy check never disables the wrapper for the whole session.
-  if (remoteWrapperConfirmed) return Promise.resolve(true);
-  const ctrl = new AbortController();
-  const t = window.setTimeout(() => ctrl.abort(), 3500);
-  return fetch(REMOTE_WRAPPER_URL, { signal: ctrl.signal, cache: 'no-store' })
-    .then((r) => (r.ok ? r.text() : ''))
-    .then((txt) => {
-      const ok = txt.includes('ss-yt-wrapper');
-      if (ok) remoteWrapperConfirmed = true;
-      return ok;
-    })
-    .catch(() => false)
-    .finally(() => window.clearTimeout(t));
+const YouTubePlayer = registerPlugin('YouTubePlayer');
+
+function canUseNativeYouTubePlugin() {
+  try {
+    return (
+      Capacitor.isNativePlatform() &&
+      Capacitor.getPlatform() === 'android' &&
+      (typeof Capacitor.isPluginAvailable !== 'function' || Capacitor.isPluginAvailable('YouTubePlayer'))
+    );
+  } catch {
+    return false;
+  }
 }
 
 let ytApiPromise = null;
@@ -87,13 +84,31 @@ const YT_QUALITY_LABELS = {
 };
 
 export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlayer(
-  { url, autoPlay = true, style, onPlaying, onPause, onTimeUpdate, onEnded, onWaiting, onError, onQualitiesChange },
+  {
+    url,
+    title = '',
+    autoPlay = true,
+    hasAlternatives = false,
+    style,
+    onPlaying,
+    onPause,
+    onTimeUpdate,
+    onEnded,
+    onWaiting,
+    onError,
+    onQualitiesChange,
+    onSwitchSource,
+    onClose
+  },
   ref
 ) {
   const hostRef = useRef(null);
   const ytRef = useRef(null);
-  const wrapperIframeRef = useRef(null);
   const listenersRef = useRef(new Map());
+  const useNative = canUseNativeYouTubePlugin();
+  const [nativeFallbackToWeb, setNativeFallbackToWeb] = useState(false);
+  const nativeActive = useNative && !nativeFallbackToWeb;
+
   const stateRef = useRef({
     paused: !autoPlay,
     isPlayingNow: false,
@@ -109,20 +124,26 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
     qualities: [],
     currentQuality: 'auto'
   });
-  const cbsRef = useRef({ onPlaying, onPause, onTimeUpdate, onEnded, onWaiting, onError, onQualitiesChange });
-  cbsRef.current = { onPlaying, onPause, onTimeUpdate, onEnded, onWaiting, onError, onQualitiesChange };
-  const [ytError, setYtError] = useState('');
-  const [useRemoteWrapper, setUseRemoteWrapper] = useState(false);
-  const [wrapperChecked, setWrapperChecked] = useState(() => !Capacitor.isNativePlatform());
+
+  const cbsRef = useRef({
+    onPlaying, onPause, onTimeUpdate, onEnded, onWaiting,
+    onError, onQualitiesChange, onSwitchSource, onClose
+  });
+  cbsRef.current = {
+    onPlaying, onPause, onTimeUpdate, onEnded, onWaiting,
+    onError, onQualitiesChange, onSwitchSource, onClose
+  };
+
   const videoId = extractYouTubeVideoId(url);
 
-  const sendToWrapper = (cmd, payload = {}) => {
-    try {
-      wrapperIframeRef.current?.contentWindow?.postMessage(
-        { target: 'ss-yt-wrapper', cmd, ...payload },
-        'https://soulstash.onrender.com'
-      );
-    } catch {}
+  const emit = (type) => {
+    const ev = { type, target: shimRef.current, currentTarget: shimRef.current };
+    const set = listenersRef.current.get(type);
+    if (set) {
+      for (const fn of Array.from(set)) {
+        try { fn(ev); } catch {}
+      }
+    }
   };
 
   const syncQualities = (player) => {
@@ -146,16 +167,6 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
     } catch {}
   };
 
-  const emit = (type) => {
-    const ev = { type, target: shimRef.current, currentTarget: shimRef.current };
-    const set = listenersRef.current.get(type);
-    if (set) {
-      for (const fn of Array.from(set)) {
-        try { fn(ev); } catch {}
-      }
-    }
-  };
-
   const shimRef = useRef(null);
   if (!shimRef.current) {
     shimRef.current = {
@@ -167,7 +178,7 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
       set currentTime(val) {
         const t = Math.max(0, Number(val) || 0);
         stateRef.current.currentTime = t;
-        if (wrapperIframeRef.current) sendToWrapper('seek', { time: t });
+        if (nativeActive) YouTubePlayer.seek({ time: t }).catch(() => {});
         else try { ytRef.current?.seekTo?.(t, true); } catch {}
         emit('timeupdate');
       },
@@ -176,7 +187,7 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
       set volume(val) {
         const v = Math.max(0, Math.min(1, Number(val)));
         stateRef.current.volume = v;
-        if (wrapperIframeRef.current) sendToWrapper('volume', { value: v });
+        if (nativeActive) YouTubePlayer.setVolume({ value: v }).catch(() => {});
         else try { ytRef.current?.setVolume?.(Math.round(v * 100)); } catch {}
         emit('volumechange');
       },
@@ -184,7 +195,7 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
       set muted(val) {
         const m = Boolean(val);
         stateRef.current.muted = m;
-        if (wrapperIframeRef.current) sendToWrapper('mute', { muted: m });
+        if (nativeActive) YouTubePlayer.setMute({ muted: m }).catch(() => {});
         else try { if (m) ytRef.current?.mute?.(); else ytRef.current?.unMute?.(); } catch {}
         emit('volumechange');
       },
@@ -192,7 +203,7 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
       set playbackRate(val) {
         const r = Number(val) || 1;
         stateRef.current.rate = r;
-        if (wrapperIframeRef.current) sendToWrapper('rate', { rate: r });
+        if (nativeActive) YouTubePlayer.setPlaybackRate({ rate: r }).catch(() => {});
         else try { ytRef.current?.setPlaybackRate?.(r); } catch {}
         emit('ratechange');
       },
@@ -210,8 +221,8 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
       setQuality(q) {
         const nextQ = String(q || 'auto');
         stateRef.current.currentQuality = nextQ;
-        if (wrapperIframeRef.current) {
-          sendToWrapper('quality', { quality: nextQ });
+        if (nativeActive) {
+          YouTubePlayer.setQuality({ quality: nextQ }).catch(() => {});
         } else {
           try {
             if (nextQ === 'auto') {
@@ -228,15 +239,25 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
         );
         emit('qualitychange');
       },
+      openExternal() {
+        if (!videoId) return;
+        if (nativeActive) {
+          YouTubePlayer.openExternal({ videoId }).catch(() => {
+            try { window.open(`https://www.youtube.com/watch?v=${videoId}`, '_blank', 'noreferrer'); } catch {}
+          });
+        } else {
+          try { window.open(`https://www.youtube.com/watch?v=${videoId}`, '_blank', 'noreferrer'); } catch {}
+        }
+      },
       play() {
-        if (wrapperIframeRef.current) sendToWrapper('play');
+        if (nativeActive) YouTubePlayer.play().catch(() => {});
         else try { ytRef.current?.playVideo?.(); } catch {}
         stateRef.current.paused = false;
         emit('play');
         return Promise.resolve();
       },
       pause() {
-        if (wrapperIframeRef.current) sendToWrapper('pause');
+        if (nativeActive) YouTubePlayer.pause().catch(() => {});
         else try { ytRef.current?.pauseVideo?.(); } catch {}
         stateRef.current.paused = true;
         emit('pause');
@@ -258,122 +279,128 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
 
   useImperativeHandle(ref, () => shimRef.current, []);
 
-  // Detect whether https://soulstash.onrender.com/youtube-embed.html is live on native APK.
-  // When live, YouTube sees a real public HTTPS origin & Referer (fixes 60s Error 5 / Error 153!).
+  // =========================================================================
+  // Native Android Path: separate native WebView + non-overlapping ONE UI
+  // =========================================================================
   useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return undefined;
-    let alive = true;
-    checkRemoteWrapperAvailable().then((ok) => {
-      if (!alive) return;
-      setUseRemoteWrapper(Boolean(ok));
-      setWrapperChecked(true);
-    });
-    return () => { alive = false; };
-  }, []);
+    if (!nativeActive || !videoId) return undefined;
+    let cancelled = false;
+    let listenerHandle = null;
 
-  // Receive relayed player events from the hosted youtube-embed.html wrapper
-  useEffect(() => {
-    if (!useRemoteWrapper || !videoId) return undefined;
-    setYtError('');
     stateRef.current.ready = false;
     stateRef.current.readyState = 0;
-    const onMsg = (ev) => {
-      if (ev.origin !== 'https://soulstash.onrender.com') return;
-      const d = ev.data;
-      if (!d || d.source !== 'ss-yt-wrapper') return;
-      if (d.type === 'ready') {
-        stateRef.current.ready = true;
-        stateRef.current.readyState = 4;
-        if (Number(d.duration) > 0) stateRef.current.duration = Number(d.duration);
-        sendToWrapper('volume', { value: stateRef.current.volume });
-        if (stateRef.current.muted) sendToWrapper('mute', { muted: true });
-        if (autoPlay) {
-          stateRef.current.paused = false;
-          stateRef.current.isPlayingNow = true;
-          sendToWrapper('play');
-          emit('playing');
-          cbsRef.current.onPlaying?.();
-        }
-        emit('loadedmetadata');
-        emit('canplay');
-      } else if (d.type === 'state') {
-        if (d.state === 'playing') {
-          stateRef.current.paused = false;
-          stateRef.current.isPlayingNow = true;
-          stateRef.current.readyState = 4;
-          if (Number(d.duration) > 0) stateRef.current.duration = Number(d.duration);
-          emit('playing');
-          emit('play');
-          cbsRef.current.onPlaying?.();
-        } else if (d.state === 'paused') {
-          stateRef.current.paused = true;
-          stateRef.current.isPlayingNow = false;
-          emit('pause');
-          cbsRef.current.onPause?.();
-        } else if (d.state === 'buffering') {
-          if (!stateRef.current.isPlayingNow) {
-            emit('waiting');
-            cbsRef.current.onWaiting?.();
-          }
-        } else if (d.state === 'ended') {
-          stateRef.current.paused = true;
-          stateRef.current.isPlayingNow = false;
-          if (stateRef.current.loop) {
-            sendToWrapper('seek', { time: 0 });
-            sendToWrapper('play');
-          } else {
-            emit('ended');
-            cbsRef.current.onEnded?.();
-          }
-        }
-      } else if (d.type === 'time') {
-        const ct = Number(d.currentTime) || 0;
-        const dur = Number(d.duration) || 0;
-        if (dur > 0) stateRef.current.duration = dur;
-        const advancing = ct > stateRef.current.currentTime + 0.04;
-        if (Number(d.state) === 1 || advancing) {
-          const wasNotPlaying = stateRef.current.paused || !stateRef.current.isPlayingNow;
-          stateRef.current.paused = false;
-          stateRef.current.isPlayingNow = true;
-          stateRef.current.readyState = 4;
-          if (wasNotPlaying) {
-            emit('playing');
-            emit('play');
-            cbsRef.current.onPlaying?.();
-          }
-        }
-        stateRef.current.currentTime = ct;
-        emit('timeupdate');
-        cbsRef.current.onTimeUpdate?.(ct, dur);
-      } else if (d.type === 'qualities' && Array.isArray(d.levels)) {
-        stateRef.current.qualities = d.levels.map((l) => l.id);
-        stateRef.current.currentQuality = d.current || 'auto';
-        cbsRef.current.onQualitiesChange?.(d.levels, d.current || 'auto');
-        emit('qualitychange');
-      } else if (d.type === 'error') {
-        const code = d.code || 'error';
-        stateRef.current.paused = true;
-        stateRef.current.isPlayingNow = false;
-        stateRef.current.readyState = 0;
-        emit('canplay');
-        emit('error');
-        setYtError(`YouTube playback blocked (${code}).`);
-        cbsRef.current.onError?.(code);
-      }
-    };
-    window.addEventListener('message', onMsg);
-    return () => window.removeEventListener('message', onMsg);
-  }, [useRemoteWrapper, videoId, autoPlay]);
 
+    (async () => {
+      try {
+        listenerHandle = await YouTubePlayer.addListener('ytEvent', (d) => {
+          if (cancelled || !d) return;
+          if (d.type === 'ready') {
+            stateRef.current.ready = true;
+            stateRef.current.readyState = 4;
+            if (Number(d.duration) > 0) stateRef.current.duration = Number(d.duration);
+            if (autoPlay) {
+              stateRef.current.paused = false;
+              stateRef.current.isPlayingNow = true;
+              emit('playing');
+              cbsRef.current.onPlaying?.();
+            }
+            emit('loadedmetadata');
+            emit('canplay');
+          } else if (d.type === 'state') {
+            if (Number(d.duration) > 0) stateRef.current.duration = Number(d.duration);
+            if (Number(d.currentTime) >= 0) stateRef.current.currentTime = Number(d.currentTime);
+            if (d.state === 'playing') {
+              stateRef.current.paused = false;
+              stateRef.current.isPlayingNow = true;
+              stateRef.current.readyState = 4;
+              emit('playing');
+              emit('play');
+              cbsRef.current.onPlaying?.();
+            } else if (d.state === 'paused') {
+              stateRef.current.paused = true;
+              stateRef.current.isPlayingNow = false;
+              emit('pause');
+              cbsRef.current.onPause?.();
+            } else if (d.state === 'buffering') {
+              if (!stateRef.current.isPlayingNow) {
+                emit('waiting');
+                cbsRef.current.onWaiting?.();
+              }
+            } else if (d.state === 'ended') {
+              stateRef.current.paused = true;
+              stateRef.current.isPlayingNow = false;
+              emit('ended');
+              cbsRef.current.onEnded?.();
+            }
+          } else if (d.type === 'time') {
+            const ct = Number(d.currentTime) || 0;
+            const dur = Number(d.duration) || 0;
+            if (dur > 0) stateRef.current.duration = dur;
+            if (Number(d.state) === 1 || ct > stateRef.current.currentTime + 0.05) {
+              const wasNotPlaying = stateRef.current.paused || !stateRef.current.isPlayingNow;
+              stateRef.current.paused = false;
+              stateRef.current.isPlayingNow = true;
+              stateRef.current.readyState = 4;
+              if (wasNotPlaying) {
+                emit('playing');
+                emit('play');
+                cbsRef.current.onPlaying?.();
+              }
+            }
+            stateRef.current.currentTime = ct;
+            emit('timeupdate');
+            cbsRef.current.onTimeUpdate?.(ct, dur);
+          } else if (d.type === 'qualities' && Array.isArray(d.levels)) {
+            stateRef.current.qualities = d.levels.map((l) => l.id);
+            stateRef.current.currentQuality = d.current || 'auto';
+            cbsRef.current.onQualitiesChange?.(d.levels, d.current || 'auto');
+            emit('qualitychange');
+          } else if (d.type === 'error') {
+            const code = d.code || 'error';
+            stateRef.current.paused = true;
+            stateRef.current.isPlayingNow = false;
+            stateRef.current.readyState = 0;
+            emit('error');
+            cbsRef.current.onError?.(code);
+          } else if (d.type === 'switchSource') {
+            cbsRef.current.onSwitchSource?.();
+          } else if (d.type === 'closed') {
+            cbsRef.current.onClose?.(d.reason || 'back');
+          }
+        });
+
+        await YouTubePlayer.open({
+          videoId,
+          title: title || 'YouTube',
+          autoPlay: Boolean(autoPlay),
+          startAt: 0,
+          hasAlternatives: Boolean(hasAlternatives)
+        });
+      } catch (err) {
+        if (!cancelled) {
+          console.warn('Native YouTubePlayerPlugin unavailable, falling back to web iframe:', err);
+          setNativeFallbackToWeb(true);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      try { listenerHandle?.remove?.(); } catch {}
+      YouTubePlayer.close().catch(() => {});
+    };
+  }, [nativeActive, videoId, title, autoPlay, hasAlternatives]);
+
+  // =========================================================================
+  // Web / Desktop Path: official IFrame API (ZERO overlays inside!)
+  // =========================================================================
   useEffect(() => {
-    if (!wrapperChecked || useRemoteWrapper) return undefined;
+    if (nativeActive) return undefined;
     if (!videoId || !hostRef.current) return undefined;
     let cancelled = false;
-    setYtError('');
     stateRef.current.ready = false;
     stateRef.current.readyState = 0;
 
-    // Create imperative child <div> so React never fights YT.Player.destroy()
     const mountEl = document.createElement('div');
     mountEl.style.width = '100%';
     mountEl.style.height = '100%';
@@ -386,12 +413,10 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
       try {
         iframeEl.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
         iframeEl.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture');
-        iframeEl.setAttribute('tabindex', '-1');
-        iframeEl.setAttribute('aria-hidden', 'true');
-        iframeEl.style.pointerEvents = 'none';
-        if (document.activeElement === iframeEl) {
-          iframeEl.blur?.();
-        }
+        iframeEl.style.width = '100%';
+        iframeEl.style.height = '100%';
+        iframeEl.style.border = '0';
+        iframeEl.style.display = 'block';
       } catch {}
     };
     const mo = new MutationObserver(() => {
@@ -421,8 +446,7 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
           playsinline: 1,
           iv_load_policy: 3,
           cc_load_policy: 0,
-          origin: appOrigin,
-          widget_referrer: 'https://soulstash.onrender.com/'
+          origin: appOrigin
         },
         events: {
           onReady: (ev) => {
@@ -479,7 +503,6 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
               emit('pause');
               cbsRef.current.onPause?.();
             } else if (s === YTState.BUFFERING) {
-              // Avoid flashing buffering spinner if time is already moving right now
               if (!stateRef.current.isPlayingNow) {
                 emit('waiting');
                 cbsRef.current.onWaiting?.();
@@ -501,9 +524,7 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
             stateRef.current.paused = true;
             stateRef.current.isPlayingNow = false;
             stateRef.current.readyState = 0;
-            emit('canplay');
             emit('error');
-            setYtError(`YouTube playback blocked (${code}).`);
             cbsRef.current.onError?.(code);
           }
         }
@@ -539,8 +560,8 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
           }
         } catch {}
       }, 250);
-    }).catch((err) => {
-      if (!cancelled) setYtError(err?.message || 'YouTube API failed');
+    }).catch(() => {
+      if (!cancelled) cbsRef.current.onError?.('api_load_failed');
     });
 
     return () => {
@@ -551,46 +572,16 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
       ytRef.current = null;
       if (hostRef.current) hostRef.current.innerHTML = '';
     };
-  }, [videoId, wrapperChecked, useRemoteWrapper]);
+  }, [nativeActive, videoId, autoPlay]);
 
   return (
     <div className="relative h-full w-full bg-black overflow-hidden">
-      {/* pointer-events-none prevents YouTube's tap overlay from stealing focus from Soulstash controls */}
-      {useRemoteWrapper && videoId ? (
-        <div
-          className="h-full w-full pointer-events-none origin-center transition-transform duration-150"
-          style={style}
-        >
-          <iframe
-            ref={wrapperIframeRef}
-            src={`${REMOTE_WRAPPER_URL}?v=${encodeURIComponent(videoId)}&autoplay=${autoPlay ? '1' : '0'}`}
-            allow="autoplay; encrypted-media; picture-in-picture"
-            referrerPolicy="strict-origin-when-cross-origin"
-            tabIndex={-1}
-            aria-hidden="true"
-            title="YouTube Player"
-            className="h-full w-full border-0 pointer-events-none"
-          />
-        </div>
-      ) : (
+      {!nativeActive ? (
         <div
           ref={hostRef}
-          className="h-full w-full pointer-events-none origin-center transition-transform duration-150"
+          className="h-full w-full origin-center transition-transform duration-150"
           style={style}
         />
-      )}
-      {ytError ? (
-        <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-end gap-2.5 bg-black/95 px-6 pb-20 sm:pb-28 text-center">
-          <p className="text-sm text-amber-200">{ytError}</p>
-          <a
-            href={`https://www.youtube.com/watch?v=${videoId}`}
-            target="_blank"
-            rel="noreferrer"
-            className="pointer-events-auto rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-black hover:bg-white/90"
-          >
-            Watch on YouTube
-          </a>
-        </div>
       ) : null}
     </div>
   );
