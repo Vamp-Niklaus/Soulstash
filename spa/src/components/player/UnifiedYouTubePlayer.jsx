@@ -231,14 +231,38 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
     hostRef.current.appendChild(mountEl);
 
     let pollTimer = 0;
+    const hardenIframe = (iframeEl) => {
+      if (!iframeEl) return;
+      try {
+        iframeEl.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+        iframeEl.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture');
+        iframeEl.setAttribute('tabindex', '-1');
+        iframeEl.setAttribute('aria-hidden', 'true');
+        iframeEl.style.pointerEvents = 'none';
+        if (document.activeElement === iframeEl) {
+          iframeEl.blur?.();
+        }
+      } catch {}
+    };
+    const mo = new MutationObserver(() => {
+      const f = hostRef.current?.querySelector('iframe');
+      if (f) hardenIframe(f);
+    });
+    mo.observe(hostRef.current, { childList: true, subtree: true });
+
     loadYouTubeApi().then((YT) => {
       if (cancelled) return;
+      const appOrigin = (typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin))
+        ? window.location.origin
+        : 'https://soulstash.onrender.com';
       ytRef.current = new YT.Player(mountEl, {
         videoId,
         width: '100%',
         height: '100%',
+        host: 'https://www.youtube.com',
         playerVars: {
           autoplay: autoPlay ? 1 : 0,
+          enablejsapi: 1,
           controls: 0,
           disablekb: 1,
           fs: 0,
@@ -247,21 +271,15 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
           playsinline: 1,
           iv_load_policy: 3,
           cc_load_policy: 0,
-          origin: typeof window !== 'undefined' ? window.location.origin : ''
+          origin: appOrigin,
+          widget_referrer: 'https://soulstash.onrender.com/'
         },
         events: {
           onReady: (ev) => {
             if (cancelled) return;
             stateRef.current.ready = true;
             stateRef.current.readyState = 4;
-            try {
-              const iframeEl = ev.target.getIframe?.();
-              if (iframeEl) {
-                iframeEl.style.pointerEvents = 'none';
-                iframeEl.setAttribute('tabindex', '-1');
-                iframeEl.setAttribute('aria-hidden', 'true');
-              }
-            } catch {}
+            hardenIframe(ev.target.getIframe?.() || hostRef.current?.querySelector('iframe'));
             try {
               ev.target.unloadModule?.('captions');
               ev.target.unloadModule?.('cc');
@@ -377,6 +395,7 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
 
     return () => {
       cancelled = true;
+      mo.disconnect();
       window.clearInterval(pollTimer);
       try { ytRef.current?.destroy?.(); } catch {}
       ytRef.current = null;
