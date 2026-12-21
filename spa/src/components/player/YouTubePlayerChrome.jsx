@@ -18,9 +18,9 @@ const ACTIVE_CHIP =
 
 /**
  * Strictly non-overlapping ONE UI chrome for YouTube playback on Web/Desktop.
- * - Fixed 48px top bar (Back, Title, Captions, Servers, Sources, YouTube ↗)
- * - Fixed 64px bottom bar (swaps cleanly between transport, submenu panel, and error row)
- * - ZERO elements rendered in front of the YouTube iframe and ZERO layout shrinking.
+ * Top-right buttons match DirectVideoControls.jsx Row 0 exactly:
+ *   Subtitles (27.png), Audio (29.png), Quality 4K (18.png), Servers, Sources, Settings (17.png)
+ * ZERO elements rendered in front of the YouTube iframe.
  */
 export function YouTubePlayerChrome({
   title,
@@ -29,6 +29,8 @@ export function YouTubePlayerChrome({
   currentTime,
   duration,
   muted,
+  qualities = [],
+  currentQuality = 'auto',
   errorCode = '',
   hasAlternatives = false,
   sources = [],
@@ -38,6 +40,7 @@ export function YouTubePlayerChrome({
   onSeek,
   onToggleMute,
   onToggleCaptions,
+  onSelectQuality,
   onSelectSourceUrl,
   onSelectServer,
   onNextSource,
@@ -46,7 +49,7 @@ export function YouTubePlayerChrome({
   fullscreenActive = false,
   children
 }) {
-  const [openPanel, setOpenPanel] = useState(''); // '', 'captions', 'servers', 'sources'
+  const [openPanel, setOpenPanel] = useState(''); // '', 'captions', 'audio', 'quality', 'servers', 'sources', 'settings'
   const [ccOn, setCcOn] = useState(false);
 
   const pct = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
@@ -56,7 +59,7 @@ export function YouTubePlayerChrome({
   return (
     <div className="flex h-full w-full flex-col bg-black select-none">
       {/* 1. TOP BAR — fixed 48px strictly ABOVE the player */}
-      <div className="flex h-12 shrink-0 items-center gap-1.5 border-b border-[#22262e] bg-black px-3">
+      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-[#22262e] bg-black px-3">
         {onBack ? (
           <button type="button" onClick={onBack} className={ICON_BTN} aria-label="Back">
             ←
@@ -65,21 +68,44 @@ export function YouTubePlayerChrome({
         <div className="min-w-0 flex-1 truncate text-sm font-semibold text-white">
           {playing ? 'Playing' : 'Paused'} | {title || 'YouTube'}
         </div>
+
+        {/* Subtitles / CC */}
         <button
           type="button"
           onClick={() => togglePanel('captions')}
           className={ICON_BTN}
-          title="Captions"
-          aria-label="Captions"
+          title="Subtitles"
+          aria-label="Subtitles"
           aria-expanded={openPanel === 'captions'}
         >
-          <img
-            src="/kartoons-icons/27.png"
-            alt="captions"
-            className="h-5 w-5 object-contain"
-            style={{ filter: 'brightness(0) invert(1)' }}
-          />
+          <img src="/kartoons-icons/27.png" alt="subtitles" className="h-5 w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
         </button>
+
+        {/* Audio (headphones) */}
+        <button
+          type="button"
+          onClick={() => togglePanel('audio')}
+          className={ICON_BTN}
+          title="Audio"
+          aria-label="Audio"
+          aria-expanded={openPanel === 'audio'}
+        >
+          <img src="/kartoons-icons/29.png" alt="audio" className="h-5 w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
+        </button>
+
+        {/* Quality (4K) */}
+        <button
+          type="button"
+          onClick={() => togglePanel('quality')}
+          className={ICON_BTN}
+          title="Quality"
+          aria-label="Quality"
+          aria-expanded={openPanel === 'quality'}
+        >
+          <img src="/kartoons-icons/18.png" alt="quality" className="h-5 w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
+        </button>
+
+        {/* Servers */}
         <button
           type="button"
           onClick={() => togglePanel('servers')}
@@ -88,13 +114,10 @@ export function YouTubePlayerChrome({
           aria-label="Servers"
           aria-expanded={openPanel === 'servers'}
         >
-          <img
-            src="/kartoons-icons/18.png"
-            alt="servers"
-            className="h-5 w-5 object-contain"
-            style={{ filter: 'brightness(0) invert(1)' }}
-          />
+          <i className="fas fa-server text-sm text-white" />
         </button>
+
+        {/* Sources */}
         <button
           type="button"
           onClick={() => togglePanel('sources')}
@@ -103,57 +126,25 @@ export function YouTubePlayerChrome({
           aria-label="Sources"
           aria-expanded={openPanel === 'sources'}
         >
-          <img
-            src="/kartoons-icons/29.png"
-            alt="sources"
-            className="h-5 w-5 object-contain"
-            style={{ filter: 'brightness(0) invert(1)' }}
-          />
+          <i className="fas fa-layer-group text-sm text-white" />
         </button>
-        {ytUrl ? (
-          <a href={ytUrl} target="_blank" rel="noreferrer" className={CHIP}>
-            YouTube ↗
-          </a>
-        ) : null}
+
+        {/* Settings */}
+        <button
+          type="button"
+          onClick={() => togglePanel('settings')}
+          className={ICON_BTN}
+          title="Settings"
+          aria-label="Settings"
+          aria-expanded={openPanel === 'settings'}
+        >
+          <img src="/kartoons-icons/17.png" alt="settings" className="h-5 w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
+        </button>
       </div>
 
-      {/* 2. MIDDLE ROW — fixed 72px (-10s) | pure YouTube iframe | fixed 72px (+10s) */}
-      <div className="flex min-h-[220px] flex-1 w-full bg-black">
-        <div className="flex w-16 sm:w-[72px] shrink-0 items-center justify-center bg-black">
-          <button
-            type="button"
-            onClick={() => onSeek?.(Math.max(0, currentTime - 10))}
-            className="flex h-12 w-12 items-center justify-center rounded-full hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]"
-            aria-label="Rewind 10 seconds"
-          >
-            <img
-              src="/kartoons-icons/19.png"
-              alt="-10s"
-              className="h-7 w-7 object-contain"
-              style={{ filter: 'brightness(0) invert(1)' }}
-            />
-          </button>
-        </div>
-
-        <div className="relative min-h-[220px] min-w-[220px] flex-1 bg-black overflow-hidden">
-          {children}
-        </div>
-
-        <div className="flex w-16 sm:w-[72px] shrink-0 items-center justify-center bg-black">
-          <button
-            type="button"
-            onClick={() => onSeek?.(duration > 0 ? Math.min(duration, currentTime + 10) : currentTime + 10)}
-            className="flex h-12 w-12 items-center justify-center rounded-full hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]"
-            aria-label="Forward 10 seconds"
-          >
-            <img
-              src="/kartoons-icons/20.png"
-              alt="+10s"
-              className="h-7 w-7 object-contain"
-              style={{ filter: 'brightness(0) invert(1)' }}
-            />
-          </button>
-        </div>
+      {/* 2. MIDDLE BAND — FULL WIDTH pure unobstructed YouTube iframe */}
+      <div className="relative min-h-[220px] min-w-[220px] flex-1 w-full bg-black overflow-hidden">
+        {children}
       </div>
 
       {/* 3. BOTTOM BAR — fixed 64px strictly BELOW the player */}
@@ -171,20 +162,40 @@ export function YouTubePlayerChrome({
             {openPanel === 'captions' ? (
               <>
                 <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-zinc-400">Captions</span>
-                <button
-                  type="button"
-                  onClick={() => { setCcOn(false); onToggleCaptions?.(false); }}
-                  className={!ccOn ? ACTIVE_CHIP : CHIP}
-                >
+                <button type="button" onClick={() => { setCcOn(false); onToggleCaptions?.(false); }} className={!ccOn ? ACTIVE_CHIP : CHIP}>
                   Off
                 </button>
-                <button
-                  type="button"
-                  onClick={() => { setCcOn(true); onToggleCaptions?.(true); }}
-                  className={ccOn ? ACTIVE_CHIP : CHIP}
-                >
+                <button type="button" onClick={() => { setCcOn(true); onToggleCaptions?.(true); }} className={ccOn ? ACTIVE_CHIP : CHIP}>
                   YouTube CC
                 </button>
+              </>
+            ) : openPanel === 'audio' ? (
+              <>
+                <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-zinc-400">Audio</span>
+                <span className={ACTIVE_CHIP}>Default (YouTube)</span>
+                {servers.length > 0 ? (
+                  <button type="button" onClick={() => setOpenPanel('servers')} className={CHIP}>
+                    More languages in Servers →
+                  </button>
+                ) : null}
+              </>
+            ) : openPanel === 'quality' ? (
+              <>
+                <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-zinc-400">Quality</span>
+                {qualities.length === 0 ? (
+                  <span className={ACTIVE_CHIP}>Auto</span>
+                ) : (
+                  qualities.map((q) => (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => { onSelectQuality?.(q.id); setOpenPanel(''); }}
+                      className={q.id === currentQuality ? ACTIVE_CHIP : CHIP}
+                    >
+                      {q.label}
+                    </button>
+                  ))
+                )}
               </>
             ) : openPanel === 'servers' ? (
               <>
@@ -196,10 +207,7 @@ export function YouTubePlayerChrome({
                     <button
                       key={sv.id}
                       type="button"
-                      onClick={() => {
-                        if (sv.active) setOpenPanel('');
-                        else onSelectServer?.(sv.id);
-                      }}
+                      onClick={() => { if (sv.active) setOpenPanel(''); else onSelectServer?.(sv.id); }}
                       className={sv.active ? ACTIVE_CHIP : CHIP}
                     >
                       {sv.label}
@@ -207,7 +215,7 @@ export function YouTubePlayerChrome({
                   ))
                 )}
               </>
-            ) : (
+            ) : openPanel === 'sources' ? (
               <>
                 <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-zinc-400">Sources</span>
                 {sources.length === 0 ? (
@@ -217,16 +225,22 @@ export function YouTubePlayerChrome({
                     <button
                       key={s.url}
                       type="button"
-                      onClick={() => {
-                        if (s.current) setOpenPanel('');
-                        else onSelectSourceUrl?.(s.url);
-                      }}
+                      onClick={() => { if (s.current) setOpenPanel(''); else onSelectSourceUrl?.(s.url); }}
                       className={s.current ? ACTIVE_CHIP : CHIP}
                     >
                       {s.label}
                     </button>
                   ))
                 )}
+              </>
+            ) : (
+              <>
+                <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-zinc-400">Settings</span>
+                {ytUrl ? (
+                  <a href={ytUrl} target="_blank" rel="noreferrer" className={CHIP}>
+                    YouTube ↗
+                  </a>
+                ) : null}
               </>
             )}
           </div>
@@ -270,12 +284,7 @@ export function YouTubePlayerChrome({
 
             {/* Transport row */}
             <div className="flex h-9 items-center gap-2">
-              <button
-                type="button"
-                onClick={onTogglePlay}
-                className={ICON_BTN}
-                aria-label={playing ? 'Pause' : 'Play'}
-              >
+              <button type="button" onClick={onTogglePlay} className={ICON_BTN} aria-label={playing ? 'Pause' : 'Play'}>
                 <img
                   src={playing ? '/kartoons-icons/2.png' : '/kartoons-icons/1.png'}
                   alt={playing ? 'pause' : 'play'}

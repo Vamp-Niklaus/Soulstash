@@ -8,7 +8,10 @@ import android.content.pm.PackageInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -92,11 +95,11 @@ public class YouTubePlayerPlugin extends Plugin {
     private static final String ICON_EXPAND = "public/kartoons-icons/13.png";
     private static final String ICON_COMPRESS = "public/kartoons-icons/15.png";
     private static final String ICON_SETTINGS = "public/kartoons-icons/17.png";
-    private static final String ICON_SERVERS = "public/kartoons-icons/18.png";
+    private static final String ICON_QUALITY = "public/kartoons-icons/18.png";
     private static final String ICON_SKIP_BACK = "public/kartoons-icons/19.png";
     private static final String ICON_SKIP_FWD = "public/kartoons-icons/20.png";
     private static final String ICON_CAPTIONS = "public/kartoons-icons/27.png";
-    private static final String ICON_SOURCES = "public/kartoons-icons/29.png";
+    private static final String ICON_AUDIO = "public/kartoons-icons/29.png";
 
     private static final int COLOR_BG = Color.parseColor("#000000");
     private static final int COLOR_BAR = Color.parseColor("#090A0C");
@@ -430,28 +433,38 @@ public class YouTubePlayerPlugin extends Plugin {
 
                             long now = SystemClock.uptimeMillis();
                             float w = Math.max(1f, getWidth());
-                            if (now - lastTapMs < 300 && Math.abs(ev.getRawX() - lastTapX) < w * 0.25f) {
+                            float rawX = ev.getRawX();
+                            boolean inLeft = rawX < w * 0.33f;
+                            boolean inRight = rawX > w * 0.67f;
+                            if (now - lastTapMs < 300 && Math.abs(rawX - lastTapX) < w * 0.25f) {
                                 // Double-tap left/right third seeks -10s / +10s
                                 lastTapMs = 0L;
-                                if (ev.getRawX() < w * 0.35f) {
+                                if (inLeft) {
                                     seekRelative(-10);
                                     setChromeVisible(true, true);
                                     return true;
-                                } else if (ev.getRawX() > w * 0.65f) {
+                                } else if (inRight) {
                                     seekRelative(10);
                                     setChromeVisible(true, true);
                                     return true;
                                 }
                             }
                             lastTapMs = now;
-                            lastTapX = ev.getRawX();
-                            // Single tap on video area toggles sleek ONE UI bars (zero overlay view needed!)
+                            lastTapX = rawX;
                             if (!openPanel.isEmpty()) {
                                 openPanel = "";
                                 renderSubPanel();
                                 scheduleAutoHide();
+                            } else if (!chromeVisible) {
+                                // First tap wakes controls immediately
+                                setChromeVisible(true, true);
+                            } else if (!inLeft && !inRight) {
+                                // Tap center third while controls are visible toggles Play/Pause immediately
+                                togglePlayPause();
+                                setChromeVisible(true, isPlaying);
                             } else {
-                                setChromeVisible(!chromeVisible, !chromeVisible);
+                                // Tap left/right third hides controls to full screen
+                                setChromeVisible(false, false);
                             }
                             return true;
                         }
@@ -540,50 +553,47 @@ public class YouTubePlayerPlugin extends Plugin {
         titleView.setText(formatTitle());
         topBar.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // ALWAYS-VISIBLE ONE UI top bar icons (matches DirectVideoControls Row 0):
-        // Captions (27.png), Servers (18.png), Sources (29.png), Settings (17.png)
-        View ccBtn = makeImageIconBtn(ctx, ICON_CAPTIONS, "CC", 40, 22, null, null);
-        ccBtn.setContentDescription("Captions");
+        // EXACT ONE UI top bar order matching DirectVideoControls Row 0:
+        // Subtitles (27.png), Audio (29.png), Quality 4K (18.png), Servers (vector), Sources (vector), Settings (17.png)
+        View ccBtn = makeImageIconBtn(ctx, ICON_CAPTIONS, "CC", 38, 21, null, null);
+        ccBtn.setContentDescription("Subtitles");
         ccBtn.setOnClickListener(v -> togglePanel("captions"));
-        topBar.addView(ccBtn, marginLp(dp(ctx, 2), 0, dp(ctx, 2), 0));
+        topBar.addView(ccBtn, marginLp(dp(ctx, 2), 0, dp(ctx, 1), 0));
 
-        View srvBtn = makeImageIconBtn(ctx, ICON_SERVERS, "≡", 40, 22, null, null);
+        View audioBtn = makeImageIconBtn(ctx, ICON_AUDIO, "♪", 38, 21, null, null);
+        audioBtn.setContentDescription("Audio");
+        audioBtn.setOnClickListener(v -> togglePanel("audio"));
+        topBar.addView(audioBtn, marginLp(dp(ctx, 1), 0, dp(ctx, 1), 0));
+
+        View qualityBtn = makeImageIconBtn(ctx, ICON_QUALITY, "4K", 38, 21, null, null);
+        qualityBtn.setContentDescription("Quality");
+        qualityBtn.setOnClickListener(v -> togglePanel("quality"));
+        topBar.addView(qualityBtn, marginLp(dp(ctx, 1), 0, dp(ctx, 1), 0));
+
+        View srvBtn = makeVectorIconBtn(ctx, "servers", 38, 19);
         srvBtn.setContentDescription("Servers");
         srvBtn.setOnClickListener(v -> togglePanel("servers"));
-        topBar.addView(srvBtn, marginLp(dp(ctx, 2), 0, dp(ctx, 2), 0));
+        topBar.addView(srvBtn, marginLp(dp(ctx, 1), 0, dp(ctx, 1), 0));
 
-        View srcBtn = makeImageIconBtn(ctx, ICON_SOURCES, "⇄", 40, 22, null, null);
+        View srcBtn = makeVectorIconBtn(ctx, "sources", 38, 19);
         srcBtn.setContentDescription("Sources");
         srcBtn.setOnClickListener(v -> togglePanel("sources"));
-        topBar.addView(srcBtn, marginLp(dp(ctx, 2), 0, dp(ctx, 2), 0));
+        topBar.addView(srcBtn, marginLp(dp(ctx, 1), 0, dp(ctx, 1), 0));
 
-        // Settings icon button (17.png, transparent, no pill background)
-        View settingsBtn = makeImageIconBtn(ctx, ICON_SETTINGS, "⚙", 40, 22, null, null);
+        View settingsBtn = makeImageIconBtn(ctx, ICON_SETTINGS, "⚙", 38, 21, null, null);
         settingsBtn.setContentDescription("Settings");
         settingsBtn.setOnClickListener(v -> togglePanel("settings"));
-        topBar.addView(settingsBtn, marginLp(dp(ctx, 2), 0, 0, 0));
+        topBar.addView(settingsBtn, marginLp(dp(ctx, 1), 0, 0, 0));
 
         rootLayout.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 48)));
 
         // ============================================================
-        // 2. MIDDLE ROW — fixed 72dp (-10s) | pure YouTube WebView | fixed 72dp (+10s)
-        //    NEVER overlays the video, NEVER changes width or height!
+        // 2. MIDDLE BAND — FULL WIDTH pure YouTube WebView (no left/right side columns!)
+        //    Double-tap left/right seeks ±10s; center tap toggles Play/Pause.
         // ============================================================
-        LinearLayout middleRow = new LinearLayout(ctx);
-        middleRow.setOrientation(LinearLayout.HORIZONTAL);
-        middleRow.setBackgroundColor(COLOR_BG);
-
-        leftCol = new LinearLayout(ctx);
-        leftCol.setOrientation(LinearLayout.VERTICAL);
-        leftCol.setGravity(Gravity.CENTER);
-        leftCol.setBackgroundColor(COLOR_BG);
-        View back10SideBtn = makeImageIconBtn(ctx, ICON_SKIP_BACK, "«", 48, 28, null, null);
-        back10SideBtn.setContentDescription("Skip back 10 seconds");
-        back10SideBtn.setOnClickListener(v -> { seekRelative(-10); scheduleAutoHide(); });
-        leftCol.addView(back10SideBtn);
-        middleRow.addView(leftCol, new LinearLayout.LayoutParams(
-                dp(ctx, 72), ViewGroup.LayoutParams.MATCH_PARENT));
+        leftCol = null;
+        rightCol = null;
 
         FrameLayout playerFrame = new FrameLayout(ctx);
         playerFrame.setBackgroundColor(COLOR_BG);
@@ -692,21 +702,7 @@ public class YouTubePlayerPlugin extends Plugin {
         playerFrame.addView(ytWebView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        middleRow.addView(playerFrame, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-
-        rightCol = new LinearLayout(ctx);
-        rightCol.setOrientation(LinearLayout.VERTICAL);
-        rightCol.setGravity(Gravity.CENTER);
-        rightCol.setBackgroundColor(COLOR_BG);
-        View fwd10SideBtn = makeImageIconBtn(ctx, ICON_SKIP_FWD, "»", 48, 28, null, null);
-        fwd10SideBtn.setContentDescription("Skip forward 10 seconds");
-        fwd10SideBtn.setOnClickListener(v -> { seekRelative(10); scheduleAutoHide(); });
-        rightCol.addView(fwd10SideBtn);
-        middleRow.addView(rightCol, new LinearLayout.LayoutParams(
-                dp(ctx, 72), ViewGroup.LayoutParams.MATCH_PARENT));
-
-        rootLayout.addView(middleRow, new LinearLayout.LayoutParams(
+        rootLayout.addView(playerFrame, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // ============================================================
@@ -923,12 +919,10 @@ public class YouTubePlayerPlugin extends Plugin {
 
     private void setChromeVisible(boolean show, boolean allowAutoHide) {
         chromeVisible = show;
-        // ALWAYS use View.INVISIBLE (NEVER View.GONE) so every fixed dimension stays locked
-        // and the YouTube WebView NEVER shrinks or jumps!
-        int vis = show ? View.VISIBLE : View.INVISIBLE;
+        // Collapse bars with View.GONE when hidden so the YouTube video expands to fit 100% of the screen!
+        // (While visible, all submenus swap inside the fixed 64dp bottomBar so tapping buttons never jumps.)
+        int vis = show ? View.VISIBLE : View.GONE;
         if (topBar != null) topBar.setVisibility(vis);
-        if (leftCol != null) leftCol.setVisibility(vis);
-        if (rightCol != null) rightCol.setVisibility(vis);
         if (bottomBar != null) bottomBar.setVisibility(vis);
         mainHandler.removeCallbacks(autoHideRunnable);
         if (show && allowAutoHide && isPlaying && openPanel.isEmpty()
@@ -993,6 +987,35 @@ public class YouTubePlayerPlugin extends Plugin {
                 renderSubPanel();
             });
             subPanel.addView(onChip, marginLp(0, 0, dp(ctx, 6), 0));
+        } else if ("audio".equals(openPanel)) {
+            TextView lbl = makePanelLabel(ctx, "AUDIO");
+            subPanel.addView(lbl, marginLp(0, 0, dp(ctx, 8), 0));
+            subPanel.addView(makeChip(ctx, "Default (YouTube)", true), marginLp(0, 0, dp(ctx, 8), 0));
+            if (!availableServers.isEmpty()) {
+                TextView switchHint = makeChip(ctx, "More languages in Servers →", false);
+                switchHint.setOnClickListener(v -> togglePanel("servers"));
+                subPanel.addView(switchHint, marginLp(0, 0, dp(ctx, 6), 0));
+            }
+        } else if ("quality".equals(openPanel)) {
+            TextView lbl = makePanelLabel(ctx, "QUALITY");
+            subPanel.addView(lbl, marginLp(0, 0, dp(ctx, 8), 0));
+            if (availableQualities.isEmpty()) {
+                subPanel.addView(makeChip(ctx, "Auto", true));
+            } else {
+                for (QualityItem qi : availableQualities) {
+                    boolean active = qi.id.equals(currentQuality);
+                    TextView chip = makeChip(ctx, qi.label, active);
+                    chip.setOnClickListener(v -> {
+                        currentQuality = qi.id;
+                        updateQualityLabel();
+                        execPlayerJs("window.__ssYt && window.__ssYt.quality('" + qi.id + "');");
+                        openPanel = "";
+                        renderSubPanel();
+                        scheduleAutoHide();
+                    });
+                    subPanel.addView(chip, marginLp(0, 0, dp(ctx, 6), 0));
+                }
+            }
         } else if ("servers".equals(openPanel)) {
             TextView lbl = makePanelLabel(ctx, "SERVERS");
             subPanel.addView(lbl, marginLp(0, 0, dp(ctx, 8), 0));
@@ -1491,6 +1514,71 @@ public class YouTubePlayerPlugin extends Plugin {
             Log.e(TAG, "icon failed to load: " + path, e);
             return null;
         }
+    }
+
+    private static View makeVectorIconBtn(Context ctx, final String kind, int boxDp, final int iconDp) {
+        FrameLayout wrap = new FrameLayout(ctx);
+        int box = dp(ctx, boxDp);
+        wrap.setMinimumWidth(box);
+        wrap.setMinimumHeight(box);
+        wrap.setLayoutParams(new LinearLayout.LayoutParams(box, box));
+        wrap.setBackground(makeFocusableRoundBg(ctx, Color.TRANSPARENT, Color.parseColor("#33FFFFFF")));
+        wrap.setClickable(true);
+        wrap.setFocusable(true);
+
+        View icon = new View(ctx) {
+            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Path path = new Path();
+
+            @Override
+            protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                float w = getWidth();
+                float h = getHeight();
+                if (w <= 0 || h <= 0) return;
+                paint.setColor(COLOR_TEXT);
+                if ("servers".equals(kind)) {
+                    // Stacked server rack icon (matches FontAwesome fa-server)
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(Math.max(2f, h * 0.1f));
+                    float padX = w * 0.08f;
+                    float gap = h * 0.12f;
+                    float boxH = (h - gap * 3f) / 2f;
+                    canvas.drawRoundRect(padX, gap, w - padX, gap + boxH, h * 0.1f, h * 0.1f, paint);
+                    canvas.drawRoundRect(padX, gap * 2f + boxH, w - padX, gap * 2f + boxH * 2f, h * 0.1f, h * 0.1f, paint);
+                    paint.setStyle(Paint.Style.FILL);
+                    float dotR = Math.max(1.8f, h * 0.055f);
+                    canvas.drawCircle(w * 0.72f, gap + boxH / 2f, dotR, paint);
+                    canvas.drawCircle(w * 0.72f, gap * 2f + boxH * 1.5f, dotR, paint);
+                } else {
+                    // Stacked layers icon (matches FontAwesome fa-layer-group)
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(Math.max(2f, h * 0.1f));
+                    paint.setStrokeJoin(Paint.Join.ROUND);
+                    paint.setStrokeCap(Paint.Cap.ROUND);
+                    path.reset();
+                    path.moveTo(w * 0.5f, h * 0.12f);
+                    path.lineTo(w * 0.90f, h * 0.34f);
+                    path.lineTo(w * 0.5f, h * 0.54f);
+                    path.lineTo(w * 0.10f, h * 0.34f);
+                    path.close();
+                    canvas.drawPath(path, paint);
+                    path.reset();
+                    path.moveTo(w * 0.12f, h * 0.56f);
+                    path.lineTo(w * 0.5f, h * 0.74f);
+                    path.lineTo(w * 0.88f, h * 0.56f);
+                    canvas.drawPath(path, paint);
+                    path.reset();
+                    path.moveTo(w * 0.12f, h * 0.74f);
+                    path.lineTo(w * 0.5f, h * 0.90f);
+                    path.lineTo(w * 0.88f, h * 0.74f);
+                    canvas.drawPath(path, paint);
+                }
+            }
+        };
+        int sz = dp(ctx, iconDp);
+        wrap.addView(icon, new FrameLayout.LayoutParams(sz, sz, Gravity.CENTER));
+        return wrap;
     }
 
     private static View makeImageIconBtn(

@@ -3203,6 +3203,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 currentTime={ytTime}
                 duration={ytDuration}
                 muted={ytMuted}
+                qualities={ytQualities}
+                currentQuality={ytCurrentQuality}
                 errorCode={ytErrorCode}
                 hasAlternatives={Boolean(nextAlt)}
                 sources={ytSourcesList}
@@ -3228,6 +3230,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   setYtMuted(next);
                 }}
                 onToggleCaptions={(on) => directVideoRef.current?.setCaptions?.(on)}
+                onSelectQuality={(q) => directVideoRef.current?.setQuality?.(q)}
                 onSelectSourceUrl={handleYtPickSourceUrl}
                 onSelectServer={handleSelectMatrixServer}
                 onNextSource={nextAlt ? switchAwayFromYt : undefined}
