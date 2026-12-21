@@ -51,8 +51,9 @@ func NewAdminHandler(
 }
 
 func (h *AdminHandler) RegisterRoutes(r chi.Router) {
-	// Unprotected client batch log post matching Node
+	// Unprotected client batch log & silent player telemetry posts
 	r.Post("/trafficLogs", h.PostTrafficLogs)
+	r.Post("/player-telemetry", h.PostPlayerTelemetry)
 
 	// Protected admin routes
 	r.Group(func(admin chi.Router) {
@@ -84,6 +85,12 @@ func (h *AdminHandler) RegisterRoutes(r chi.Router) {
 
 		admin.Get("/tmdb-collections/status", h.GetTMDBCollectionStatus)
 		admin.Post("/tmdb-collections/mark", h.MarkTMDBCollections)
+
+		// Developer Mode stream sniffer logs (admin + APK only)
+		admin.Post("/developer-logs", h.PostDeveloperLog)
+		admin.Get("/developer-logs", h.GetDeveloperLogs)
+		admin.Get("/developer-logs/{id}", h.GetDeveloperLogByID)
+		admin.Delete("/developer-logs/{id}", h.DeleteDeveloperLog)
 	})
 }
 

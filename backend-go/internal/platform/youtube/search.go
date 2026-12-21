@@ -18,11 +18,13 @@ const maxSearchPageBytes = 8 << 20
 // Video is the small subset of YouTube search metadata needed by the player
 // source matcher.
 type Video struct {
-	ID       string
-	Title    string
-	Channel  string
-	Seconds  int
-	Verified bool
+	ID         string
+	Title      string
+	Channel    string
+	Seconds    int
+	Verified   bool
+	HasHDBadge bool
+	Has4KBadge bool
 }
 
 var searchHTTPClient = &http.Client{Timeout: 8 * time.Second}
@@ -140,13 +142,33 @@ func parseVideoRenderer(renderer map[string]any) (Video, bool) {
 	if id == "" || title == "" || seconds <= 0 || renderer["isLive"] == true {
 		return Video{}, false
 	}
+	hasHD, has4K := rendererQualityBadges(renderer["badges"])
 	return Video{
-		ID:       id,
-		Title:    title,
-		Channel:  rendererText(renderer["ownerText"]),
-		Seconds:  seconds,
-		Verified: rendererHasVerifiedBadge(renderer["ownerBadges"]),
+		ID:         id,
+		Title:      title,
+		Channel:    rendererText(renderer["ownerText"]),
+		Seconds:    seconds,
+		Verified:   rendererHasVerifiedBadge(renderer["ownerBadges"]),
+		HasHDBadge: hasHD,
+		Has4KBadge: has4K,
 	}, true
+}
+
+func rendererQualityBadges(value any) (hasHD, has4K bool) {
+	badges, _ := value.([]any)
+	for _, raw := range badges {
+		badge, _ := raw.(map[string]any)
+		renderer, _ := badge["metadataBadgeRenderer"].(map[string]any)
+		label := strings.ToUpper(strings.TrimSpace(fmt.Sprint(renderer["label"])))
+		switch label {
+		case "4K", "8K", "UHD", "2160P":
+			has4K = true
+			hasHD = true
+		case "HD", "FULL HD", "FHD", "1080P", "720P":
+			hasHD = true
+		}
+	}
+	return hasHD, has4K
 }
 
 func rendererText(value any) string {
