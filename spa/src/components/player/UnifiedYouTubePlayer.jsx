@@ -12,18 +12,22 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 
 const REMOTE_WRAPPER_URL = 'https://soulstash.onrender.com/youtube-embed.html';
-let remoteWrapperCheckPromise = null;
+let remoteWrapperConfirmed = false;
 function checkRemoteWrapperAvailable() {
   if (!Capacitor.isNativePlatform()) return Promise.resolve(false);
-  if (remoteWrapperCheckPromise) return remoteWrapperCheckPromise;
+  // Only cache TRUE so a transient offline/deploy check never disables the wrapper for the whole session.
+  if (remoteWrapperConfirmed) return Promise.resolve(true);
   const ctrl = new AbortController();
-  const t = window.setTimeout(() => ctrl.abort(), 2500);
-  remoteWrapperCheckPromise = fetch(REMOTE_WRAPPER_URL, { signal: ctrl.signal, cache: 'no-store' })
+  const t = window.setTimeout(() => ctrl.abort(), 3500);
+  return fetch(REMOTE_WRAPPER_URL, { signal: ctrl.signal, cache: 'no-store' })
     .then((r) => (r.ok ? r.text() : ''))
-    .then((txt) => txt.includes('ss-yt-wrapper'))
+    .then((txt) => {
+      const ok = txt.includes('ss-yt-wrapper');
+      if (ok) remoteWrapperConfirmed = true;
+      return ok;
+    })
     .catch(() => false)
     .finally(() => window.clearTimeout(t));
-  return remoteWrapperCheckPromise;
 }
 
 let ytApiPromise = null;

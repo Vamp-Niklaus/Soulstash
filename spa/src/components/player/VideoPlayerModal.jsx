@@ -2165,29 +2165,95 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, [providerAdapter.servers, providerAdapter.providerId, providerAdapter.providerLabel, probedEntries]);
 
   const extraUnifiedLanguages = useMemo(() => {
-    const base = (probedLanguages || []).map((lang) => ({
-      code: lang.code,
-      name: lang.name,
-      quality: lang.quality || '',
-      sourceLabel: lang.bestEntry?.serverLabel || '',
-      onSelect: () => {
-        const target = lang.bestEntry;
-        if (!target) return;
-        preserveCurrentTime();
-        setPreferredAudioLang(String(lang.code || 'hi').toLowerCase());
-        const qm = String(lang.quality || '').match(/(\d{3,4})/);
-        if (qm) preferredQualityRef.current = Number(qm[1]);
-        setActiveServerId(`probe-${target.providerId}-${target.serverId}`);
-        setUnifiedError('');
-        setUnifiedOverrideUrl(lang.playUrl || target.proxiedUrl || target.manifestUrl);
-        pushDevUiEvent('cross_source_lang_switch', {
-          lang: lang.code,
-          quality: lang.quality || '',
-          server: target.serverLabel,
-          provider: target.providerId
-        });
+    const curPlay = unifiedOverrideUrl || activeUrl || '';
+    const qScore = (q) => {
+      const s = String(q || '').toUpperCase();
+      if (s.includes('4K') || s.includes('2160')) return 2160;
+      const m = s.match(/(\d{3,4})/);
+      return m ? Number(m[1]) : 0;
+    };
+    const switchToEntry = (target, playUrl, langCode, langLabel, qualStr) => {
+      if (!target) return;
+      const targetUrl = playUrl || target.proxiedUrl || target.manifestUrl;
+      if (!targetUrl) return;
+      const nextSrvId = `probe-${target.providerId}-${target.serverId}`;
+      const displayLabel = [target.serverLabel, qualStr].filter(Boolean).join(' · ') || 'server';
+      const wantQ = qScore(qualStr);
+
+      // Always allow user manual click to retry even if previously failed
+      failedUnifiedUrlsRef.current.delete(targetUrl);
+      preserveCurrentTime();
+      if (langCode && langCode !== 'default') {
+        setPreferredAudioLang(String(langCode).toLowerCase());
       }
-    }));
+      if (wantQ > 0) preferredQualityRef.current = wantQ;
+      setActiveServerId(nextSrvId);
+      setUnifiedError('');
+
+      // If it's the SAME manifest URL as the currently playing HLS stream, switch quality & audio track in-place!
+      if (targetUrl === curPlay || (target.manifestUrl && curPlay.includes(target.manifestUrl.split('?')[0]))) {
+        const hls = hlsInstanceRef.current;
+        let switched = false;
+        if (hls) {
+          if (langCode && langCode !== 'default' && Array.isArray(hls.audioTracks) && hls.audioTracks.length > 0) {
+            const want = String(langCode).toLowerCase();
+            const aIdx = hls.audioTracks.findIndex((t) => {
+              const tl = String(t.lang || '').toLowerCase();
+              const tn = String(t.name || '').toLowerCase();
+              return tl === want || tl.startsWith(want) || tn.includes(String(langLabel || want).toLowerCase());
+            });
+            if (aIdx >= 0 && hls.audioTrack !== aIdx) {
+              hls.audioTrack = aIdx;
+              switched = true;
+            }
+          }
+          if (wantQ > 0 && Array.isArray(hls.levels) && hls.levels.length > 0) {
+            let bestIdx = -1;
+            let bestH = 0;
+            hls.levels.forEach((lv, i) => {
+              const h = Number(lv.height || 0);
+              if (h <= wantQ && h >= bestH) { bestH = h; bestIdx = i; }
+            });
+            if (bestIdx < 0) bestIdx = hls.levels.length - 1;
+            if (bestIdx >= 0 && hls.currentLevel !== bestIdx) {
+              hls.currentLevel = bestIdx;
+              switched = true;
+            }
+          }
+        }
+        showSwitchToast(switched ? `Switched to ${displayLabel}` : `Already on ${displayLabel}`, 2500);
+        return;
+      }
+
+      setSwitchStatus(`Switching to ${displayLabel}…`);
+      showSwitchToast(`Trying ${displayLabel}…`, 2500);
+      setUnifiedOverrideUrl(targetUrl);
+      pushDevUiEvent('cross_source_lang_switch', {
+        lang: langCode || '',
+        quality: qualStr || '',
+        server: target.serverLabel,
+        provider: target.providerId
+      });
+    };
+
+    const base = (probedLanguages || []).map((lang) => {
+      const target = lang.bestEntry;
+      const targetUrl = lang.playUrl || target?.proxiedUrl || target?.manifestUrl || '';
+      const srvId = target ? `probe-${target.providerId}-${target.serverId}` : '';
+      const isActive = Boolean(
+        (srvId && activeServerId === srvId)
+        || (targetUrl && curPlay && targetUrl === curPlay)
+      );
+      return {
+        code: lang.code,
+        name: lang.name,
+        quality: lang.quality || '',
+        sourceLabel: target?.serverLabel || '',
+        serverId: srvId,
+        active: isActive,
+        onSelect: () => switchToEntry(target, targetUrl, lang.code, lang.name, lang.quality)
+      };
+    });
     // Include ALL other probed servers that didn't report a language tag (e.g. Fetch1, Quantum, Prd)
     // as "Default" with their highest available quality so users can see & switch every server in Audio tab!
     const serversWithLang = new Set(base.map((x) => String(x.sourceLabel || '').toLowerCase()).filter(Boolean));
@@ -2197,22 +2263,20 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       const playUrl = pe.proxiedUrl || pe.manifestUrl;
       if (!playUrl) continue;
       const maxQ = pe.qualities?.[0] || pe.protocol?.toUpperCase() || '';
+      const srvId = `probe-${pe.providerId}-${pe.serverId}`;
       serversWithLang.add(sLabel.toLowerCase());
       base.push({
         code: 'default',
         name: 'Default',
         quality: maxQ,
         sourceLabel: sLabel,
-        onSelect: () => {
-          preserveCurrentTime();
-          setActiveServerId(`probe-${pe.providerId}-${pe.serverId}`);
-          setUnifiedError('');
-          setUnifiedOverrideUrl(playUrl);
-        }
+        serverId: srvId,
+        active: Boolean(activeServerId === srvId || (curPlay && playUrl === curPlay)),
+        onSelect: () => switchToEntry(pe, playUrl, 'default', 'Default', maxQ)
       });
     }
     return base;
-  }, [probedLanguages, probedEntries, pushDevUiEvent, preserveCurrentTime]);
+  }, [probedLanguages, probedEntries, activeServerId, unifiedOverrideUrl, activeUrl, pushDevUiEvent, preserveCurrentTime, showSwitchToast]);
 
   const extraUnifiedQualities = useMemo(() => {
     const out = [];

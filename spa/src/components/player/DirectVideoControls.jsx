@@ -807,6 +807,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           const m = s.match(/(\d{3,4})/);
           return m ? Number(m[1]) : 0;
         };
+        const hasActiveRemote = (extraLanguages || []).some((l) => Boolean(l.active));
         const activeQual = currentLevel ? levelLabel(currentLevel) : '';
         const localItems = audioTracks.map((t, i) => {
           const nl = normalizeLanguage(t.lang, t.name);
@@ -815,7 +816,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
             label: nl.name,
             quality: activeQual,
             value: activeQual ? `${activeQual} · Current` : 'Current',
-            active: hls?.audioTrack === i,
+            active: !hasActiveRemote && hls?.audioTrack === i,
             isLocal: true,
             onSelect: () => { if (hls) hls.audioTrack = i; }
           };
@@ -824,12 +825,13 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           const isUnknown = !lang.code || lang.code === 'default' || lang.code === 'und';
           const nl = isUnknown ? { code: 'zz', name: lang.name || 'Default' } : normalizeLanguage(lang.code, lang.name);
           return {
+            id: `aud-${lang.serverId || lang.sourceLabel || nl.code}-${nl.code}`,
             code: nl.code,
             label: nl.name,
             serverKey: String(lang.sourceLabel || '').toLowerCase(),
             quality: lang.quality || '',
             value: [lang.sourceLabel, lang.quality].filter(Boolean).join(' · '),
-            active: false,
+            active: Boolean(lang.active),
             isLocal: false,
             onSelect: () => { lang.onSelect?.(); }
           };
