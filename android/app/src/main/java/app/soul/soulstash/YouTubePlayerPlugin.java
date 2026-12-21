@@ -116,9 +116,10 @@ public class YouTubePlayerPlugin extends Plugin {
 
     private LinearLayout rootLayout;
     private LinearLayout topBar;
-    private View topDivider;
-    private View bottomDivider;
+    private LinearLayout leftCol;
+    private LinearLayout rightCol;
     private LinearLayout bottomBar;
+    private LinearLayout transportWrap;
     private HorizontalScrollView subScroll;
     private LinearLayout subPanel;
     private LinearLayout statusBar;
@@ -473,79 +474,67 @@ public class YouTubePlayerPlugin extends Plugin {
         rootLayout.setFitsSystemWindows(false);
 
         // ============================================================
-        // 1. TOP BAR — exact ONE UI header & white icons (strictly ABOVE video)
+        // 1. TOP BAR — fixed 48dp height (INVISIBLE when hidden so video NEVER jumps)
         // ============================================================
         topBar = new LinearLayout(ctx);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(COLOR_BAR);
-        topBar.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4));
+        topBar.setBackgroundColor(COLOR_BG);
+        topBar.setPadding(dp(ctx, 10), 0, dp(ctx, 10), 0);
 
-        TextView backBtn = makeTextIconBtn(ctx, "←", 18, 34);
+        TextView backBtn = makeTextIconBtn(ctx, "←", 20, 40);
         backBtn.setContentDescription("Back");
         backBtn.setOnClickListener(v -> destroyPlayerInternal("back", true));
         topBar.addView(backBtn, marginLp(0, 0, dp(ctx, 6), 0));
 
         titleView = new TextView(ctx);
         titleView.setTextColor(COLOR_TEXT);
-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         titleView.setTypeface(Typeface.DEFAULT_BOLD);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         titleView.setText(formatTitle());
         topBar.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // Quality icon button (18.png) + compact live label (e.g. 720p)
-        LinearLayout qWrap = new LinearLayout(ctx);
-        qWrap.setOrientation(LinearLayout.HORIZONTAL);
-        qWrap.setGravity(Gravity.CENTER_VERTICAL);
-        qWrap.setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 8), dp(ctx, 4));
-        qWrap.setBackground(makeFocusableBg(ctx, COLOR_SURFACE, Color.parseColor("#33FFFFFF")));
-        qWrap.setClickable(true);
-        qWrap.setFocusable(true);
-        qWrap.setContentDescription("Quality");
-        ImageView qIv = new ImageView(ctx);
-        qIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        qIv.setColorFilter(COLOR_TEXT, PorterDuff.Mode.SRC_IN);
-        Bitmap qBmp = loadAssetBitmap(ctx, ICON_QUALITY);
-        if (qBmp != null) {
-            qIv.setImageBitmap(qBmp);
-            qWrap.addView(qIv, marginLpSize(dp(ctx, 16), dp(ctx, 16), 0, 0, dp(ctx, 4), 0));
-        }
-        qualityLabelView = new TextView(ctx);
-        qualityLabelView.setText("Auto");
-        qualityLabelView.setTextColor(COLOR_TEXT);
-        qualityLabelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        qualityLabelView.setTypeface(Typeface.DEFAULT_BOLD);
-        qWrap.addView(qualityLabelView);
-        qWrap.setOnClickListener(v -> togglePanel("quality"));
-        topBar.addView(qWrap, marginLp(dp(ctx, 4), 0, dp(ctx, 4), 0));
-
-        // Sources button (29.png) opens full real Soulstash source list in bottom bar
+        // Sources icon button (29.png, transparent, no pill background)
         if (hasAlternatives) {
-            View srcBtn = makeImageIconBtn(ctx, ICON_SOURCES, "⇄", 34, 20, null, null);
+            View srcBtn = makeImageIconBtn(ctx, ICON_SOURCES, "⇄", 40, 22, null, null);
             srcBtn.setContentDescription("Sources");
             srcBtn.setOnClickListener(v -> {
                 if (!availableSources.isEmpty()) togglePanel("sources");
                 else emitSwitchSource();
             });
-            topBar.addView(srcBtn, marginLp(dp(ctx, 2), 0, dp(ctx, 2), 0));
+            topBar.addView(srcBtn, marginLp(dp(ctx, 4), 0, dp(ctx, 4), 0));
         }
 
-        // Settings icon button (17.png) — contains Speed, Open in YouTube, Log, Bare Test
-        View settingsBtn = makeImageIconBtn(ctx, ICON_SETTINGS, "⚙", 34, 20, null, null);
+        // Settings icon button (17.png, transparent, no pill background)
+        View settingsBtn = makeImageIconBtn(ctx, ICON_SETTINGS, "⚙", 40, 22, null, null);
         settingsBtn.setContentDescription("Settings");
         settingsBtn.setOnClickListener(v -> togglePanel("settings"));
         topBar.addView(settingsBtn, marginLp(dp(ctx, 2), 0, 0, 0));
 
         rootLayout.addView(topBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        topDivider = makeDivider(ctx);
-        rootLayout.addView(topDivider);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 48)));
 
         // ============================================================
-        // 2. MIDDLE BAND — PURE YouTube WebView (ZERO overlays!)
+        // 2. MIDDLE ROW — fixed 72dp (-10s) | pure YouTube WebView | fixed 72dp (+10s)
+        //    NEVER overlays the video, NEVER changes width or height!
         // ============================================================
+        LinearLayout middleRow = new LinearLayout(ctx);
+        middleRow.setOrientation(LinearLayout.HORIZONTAL);
+        middleRow.setBackgroundColor(COLOR_BG);
+
+        leftCol = new LinearLayout(ctx);
+        leftCol.setOrientation(LinearLayout.VERTICAL);
+        leftCol.setGravity(Gravity.CENTER);
+        leftCol.setBackgroundColor(COLOR_BG);
+        View back10SideBtn = makeImageIconBtn(ctx, ICON_SKIP_BACK, "«", 48, 28, null, null);
+        back10SideBtn.setContentDescription("Skip back 10 seconds");
+        back10SideBtn.setOnClickListener(v -> { seekRelative(-10); scheduleAutoHide(); });
+        leftCol.addView(back10SideBtn);
+        middleRow.addView(leftCol, new LinearLayout.LayoutParams(
+                dp(ctx, 72), ViewGroup.LayoutParams.MATCH_PARENT));
+
         FrameLayout playerFrame = new FrameLayout(ctx);
         playerFrame.setBackgroundColor(COLOR_BG);
         playerFrame.setMinimumWidth(dp(ctx, 220));
@@ -653,21 +642,34 @@ public class YouTubePlayerPlugin extends Plugin {
         playerFrame.addView(ytWebView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        rootLayout.addView(playerFrame, new LinearLayout.LayoutParams(
+        middleRow.addView(playerFrame, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        rightCol = new LinearLayout(ctx);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setGravity(Gravity.CENTER);
+        rightCol.setBackgroundColor(COLOR_BG);
+        View fwd10SideBtn = makeImageIconBtn(ctx, ICON_SKIP_FWD, "»", 48, 28, null, null);
+        fwd10SideBtn.setContentDescription("Skip forward 10 seconds");
+        fwd10SideBtn.setOnClickListener(v -> { seekRelative(10); scheduleAutoHide(); });
+        rightCol.addView(fwd10SideBtn);
+        middleRow.addView(rightCol, new LinearLayout.LayoutParams(
+                dp(ctx, 72), ViewGroup.LayoutParams.MATCH_PARENT));
+
+        rootLayout.addView(middleRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // ============================================================
-        // 3. BOTTOM BAR — exact ONE UI seek bar & white icons (strictly BELOW video)
+        // 3. BOTTOM BAR — fixed 64dp height (INVISIBLE when hidden so video NEVER jumps)
+        //    Swaps between transport, submenu (Sources/Settings/Log), and error row at same 64dp!
         // ============================================================
-        bottomDivider = makeDivider(ctx);
-        rootLayout.addView(bottomDivider);
-
         bottomBar = new LinearLayout(ctx);
         bottomBar.setOrientation(LinearLayout.VERTICAL);
-        bottomBar.setBackgroundColor(COLOR_BAR);
-        bottomBar.setPadding(dp(ctx, 10), dp(ctx, 2), dp(ctx, 10), dp(ctx, 6));
+        bottomBar.setGravity(Gravity.CENTER_VERTICAL);
+        bottomBar.setBackgroundColor(COLOR_BG);
+        bottomBar.setPadding(dp(ctx, 10), dp(ctx, 2), dp(ctx, 10), dp(ctx, 4));
 
-        // Inline submenu panel (Quality / Settings / Log) — strictly inside bottom bar, horizontally scrollable
+        // Submenu panel (Sources / Settings / Log) — swaps inside fixed 64dp bottomBar
         subScroll = new HorizontalScrollView(ctx);
         subScroll.setHorizontalScrollBarEnabled(false);
         subScroll.setFillViewport(true);
@@ -678,14 +680,15 @@ public class YouTubePlayerPlugin extends Plugin {
         subPanel.setBackgroundColor(COLOR_PANEL);
         subPanel.setPadding(dp(ctx, 8), dp(ctx, 6), dp(ctx, 8), dp(ctx, 6));
         subScroll.addView(subPanel, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        bottomBar.addView(subScroll, marginLpMatch(0, dp(ctx, 2), 0, dp(ctx, 4)));
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        bottomBar.addView(subScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Inline error row (only visible inside bottom bar on error)
+        // Error row — swaps inside fixed 64dp bottomBar on error
         statusBar = new LinearLayout(ctx);
         statusBar.setOrientation(LinearLayout.HORIZONTAL);
         statusBar.setGravity(Gravity.CENTER_VERTICAL);
-        statusBar.setPadding(dp(ctx, 4), dp(ctx, 2), dp(ctx, 4), dp(ctx, 4));
+        statusBar.setPadding(dp(ctx, 4), 0, dp(ctx, 4), 0);
         statusBar.setVisibility(View.GONE);
 
         statusTextView = new TextView(ctx);
@@ -705,7 +708,12 @@ public class YouTubePlayerPlugin extends Plugin {
             statusBar.addView(errNext);
         }
         bottomBar.addView(statusBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Normal transport wrap: SeekBar (#3B82F6) + Play/Pause, time, Mute, Volume, Next
+        transportWrap = new LinearLayout(ctx);
+        transportWrap.setOrientation(LinearLayout.VERTICAL);
+        transportWrap.setGravity(Gravity.CENTER_VERTICAL);
 
         // Crisp ONE UI SeekBar (#3B82F6)
         seekBar = new SeekBar(ctx);
@@ -739,18 +747,13 @@ public class YouTubePlayerPlugin extends Plugin {
                 scheduleAutoHide();
             }
         });
-        bottomBar.addView(seekBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 22)));
+        transportWrap.addView(seekBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 20)));
 
-        // ONE UI Transport row (exact Kartoons white icons, zero clunky text pills!)
+        // ONE UI Transport row (transparent Kartoons white icons, no pill backgrounds)
         LinearLayout transport = new LinearLayout(ctx);
         transport.setOrientation(LinearLayout.HORIZONTAL);
         transport.setGravity(Gravity.CENTER_VERTICAL);
-
-        View back10Btn = makeImageIconBtn(ctx, ICON_SKIP_BACK, "«", 34, 20, null, null);
-        back10Btn.setContentDescription("Skip back 10 seconds");
-        back10Btn.setOnClickListener(v -> { seekRelative(-10); scheduleAutoHide(); });
-        transport.addView(back10Btn, marginLp(0, 0, dp(ctx, 4), 0));
 
         final ImageView[] ppIv = new ImageView[1];
         final TextView[] ppFb = new TextView[1];
@@ -759,12 +762,7 @@ public class YouTubePlayerPlugin extends Plugin {
         playPauseFallback = ppFb[0];
         playPauseBtn.setContentDescription("Play or Pause");
         playPauseBtn.setOnClickListener(v -> { togglePlayPause(); scheduleAutoHide(); });
-        transport.addView(playPauseBtn, marginLp(0, 0, dp(ctx, 4), 0));
-
-        View fwd10Btn = makeImageIconBtn(ctx, ICON_SKIP_FWD, "»", 34, 20, null, null);
-        fwd10Btn.setContentDescription("Skip forward 10 seconds");
-        fwd10Btn.setOnClickListener(v -> { seekRelative(10); scheduleAutoHide(); });
-        transport.addView(fwd10Btn, marginLp(0, 0, dp(ctx, 8), 0));
+        transport.addView(playPauseBtn, marginLp(0, 0, dp(ctx, 8), 0));
 
         timeView = new TextView(ctx);
         timeView.setTextColor(COLOR_TEXT);
@@ -775,7 +773,7 @@ public class YouTubePlayerPlugin extends Plugin {
 
         final ImageView[] mIv = new ImageView[1];
         final TextView[] mFb = new TextView[1];
-        muteBtn = makeImageIconBtn(ctx, ICON_VOL_UP, "♪", 34, 20, mIv, mFb);
+        muteBtn = makeImageIconBtn(ctx, ICON_VOL_UP, "♪", 36, 20, mIv, mFb);
         muteIcon = mIv[0];
         muteFallback = mFb[0];
         muteBtn.setContentDescription("Mute or Unmute");
@@ -810,7 +808,7 @@ public class YouTubePlayerPlugin extends Plugin {
             @Override public void onStartTrackingTouch(SeekBar sb) { mainHandler.removeCallbacks(autoHideRunnable); }
             @Override public void onStopTrackingTouch(SeekBar sb) { scheduleAutoHide(); }
         });
-        transport.addView(volumeBar, marginLpSize(dp(ctx, 68), dp(ctx, 22), 0, 0, dp(ctx, 6), 0));
+        transport.addView(volumeBar, marginLpSize(dp(ctx, 68), dp(ctx, 20), 0, 0, dp(ctx, 6), 0));
 
         // Next episode button (6.png + "Next") matching DirectVideoControls
         if (hasNextEpisode) {
@@ -840,16 +838,19 @@ public class YouTubePlayerPlugin extends Plugin {
             transport.addView(nextWrap, marginLp(0, 0, dp(ctx, 6), 0));
         }
 
-        // Collapse/Hide chrome icon (15.png) for instant unobstructed cinema view
-        View hideBarsBtn = makeImageIconBtn(ctx, ICON_COMPRESS, "⤢", 34, 18, null, null);
+        // Hide chrome icon (15.png)
+        View hideBarsBtn = makeImageIconBtn(ctx, ICON_COMPRESS, "⤢", 36, 18, null, null);
         hideBarsBtn.setContentDescription("Hide controls");
         hideBarsBtn.setOnClickListener(v -> setChromeVisible(false, false));
         transport.addView(hideBarsBtn);
 
-        bottomBar.addView(transport, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        transportWrap.addView(transport, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 36)));
+        bottomBar.addView(transportWrap, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         rootLayout.addView(bottomBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 64)));
 
         ViewGroup content = activity.findViewById(android.R.id.content);
         if (content != null) {
@@ -872,10 +873,12 @@ public class YouTubePlayerPlugin extends Plugin {
 
     private void setChromeVisible(boolean show, boolean allowAutoHide) {
         chromeVisible = show;
-        int vis = show ? View.VISIBLE : View.GONE;
+        // ALWAYS use View.INVISIBLE (NEVER View.GONE) so every fixed dimension stays locked
+        // and the YouTube WebView NEVER shrinks or jumps!
+        int vis = show ? View.VISIBLE : View.INVISIBLE;
         if (topBar != null) topBar.setVisibility(vis);
-        if (topDivider != null) topDivider.setVisibility(vis);
-        if (bottomDivider != null) bottomDivider.setVisibility(vis);
+        if (leftCol != null) leftCol.setVisibility(vis);
+        if (rightCol != null) rightCol.setVisibility(vis);
         if (bottomBar != null) bottomBar.setVisibility(vis);
         mainHandler.removeCallbacks(autoHideRunnable);
         if (show && allowAutoHide && isPlaying && openPanel.isEmpty()
@@ -902,35 +905,28 @@ public class YouTubePlayerPlugin extends Plugin {
         if (subPanel == null) return;
         Context ctx = subPanel.getContext();
         subPanel.removeAllViews();
+        boolean hasError = statusBar != null && statusBar.getVisibility() == View.VISIBLE;
         if (openPanel.isEmpty()) {
             if (subScroll != null) subScroll.setVisibility(View.GONE);
-            subPanel.setVisibility(View.GONE);
+            if (transportWrap != null) transportWrap.setVisibility(hasError ? View.GONE : View.VISIBLE);
             return;
         }
+        if (transportWrap != null) transportWrap.setVisibility(View.GONE);
+        if (statusBar != null) statusBar.setVisibility(View.GONE);
         if (subScroll != null) subScroll.setVisibility(View.VISIBLE);
         subPanel.setVisibility(View.VISIBLE);
 
-        if ("quality".equals(openPanel)) {
-            TextView lbl = makePanelLabel(ctx, "QUALITY");
-            subPanel.addView(lbl, marginLp(0, 0, dp(ctx, 8), 0));
-            if (availableQualities.isEmpty()) {
-                subPanel.addView(makeChip(ctx, "Auto", true));
-            } else {
-                for (QualityItem qi : availableQualities) {
-                    boolean active = qi.id.equals(currentQuality);
-                    TextView chip = makeChip(ctx, qi.label, active);
-                    chip.setOnClickListener(v -> {
-                        currentQuality = qi.id;
-                        updateQualityLabel();
-                        execPlayerJs("window.__ssYt && window.__ssYt.quality('" + qi.id + "');");
-                        openPanel = "";
-                        renderSubPanel();
-                        scheduleAutoHide();
-                    });
-                    subPanel.addView(chip, marginLp(0, 0, dp(ctx, 6), 0));
-                }
-            }
-        } else if ("sources".equals(openPanel)) {
+        // Close button inside fixed 64dp bottom bar submenu
+        TextView closePanelBtn = makeTextIconBtn(ctx, "✕", 14, 32);
+        closePanelBtn.setContentDescription("Close menu");
+        closePanelBtn.setOnClickListener(v -> {
+            openPanel = "";
+            renderSubPanel();
+            scheduleAutoHide();
+        });
+        subPanel.addView(closePanelBtn, marginLp(0, 0, dp(ctx, 8), 0));
+
+        if ("sources".equals(openPanel)) {
             TextView lbl = makePanelLabel(ctx, "SOURCES");
             subPanel.addView(lbl, marginLp(0, 0, dp(ctx, 8), 0));
             for (SourceItem si : availableSources) {
@@ -988,6 +984,9 @@ public class YouTubePlayerPlugin extends Plugin {
     }
 
     private void showErrorInBottomBar(String msg) {
+        openPanel = "";
+        if (subScroll != null) subScroll.setVisibility(View.GONE);
+        if (transportWrap != null) transportWrap.setVisibility(View.GONE);
         if (statusTextView != null) statusTextView.setText(msg);
         if (statusBar != null) statusBar.setVisibility(View.VISIBLE);
         setChromeVisible(true, false);
@@ -1102,9 +1101,10 @@ public class YouTubePlayerPlugin extends Plugin {
             rootLayout = null;
         }
         topBar = null;
-        topDivider = null;
-        bottomDivider = null;
+        leftCol = null;
+        rightCol = null;
         bottomBar = null;
+        transportWrap = null;
         subScroll = null;
         subPanel = null;
         statusBar = null;
@@ -1228,6 +1228,7 @@ public class YouTubePlayerPlugin extends Plugin {
                         ev.put("duration", durationSec);
                         recordDiag("ready", "dur=" + Math.round(durationSec) + "s ref=" + obj.optString("referrer", ""), true);
                         if (statusBar != null) statusBar.setVisibility(View.GONE);
+                        if (transportWrap != null && openPanel.isEmpty()) transportWrap.setVisibility(View.VISIBLE);
                         updateTimeAndSeekUi();
                         scheduleAutoHide();
                     } else if ("state".equals(type)) {
@@ -1239,6 +1240,7 @@ public class YouTubePlayerPlugin extends Plugin {
                         if ("playing".equals(st)) {
                             isPlaying = true;
                             if (statusBar != null) statusBar.setVisibility(View.GONE);
+                            if (transportWrap != null && openPanel.isEmpty()) transportWrap.setVisibility(View.VISIBLE);
                             scheduleAutoHide();
                         } else if ("paused".equals(st) || "ended".equals(st)) {
                             isPlaying = false;
@@ -1380,6 +1382,7 @@ public class YouTubePlayerPlugin extends Plugin {
         try (InputStream is = ctx.getAssets().open(path)) {
             return BitmapFactory.decodeStream(is);
         } catch (Exception e) {
+            Log.e(TAG, "icon failed to load: " + path, e);
             return null;
         }
     }
