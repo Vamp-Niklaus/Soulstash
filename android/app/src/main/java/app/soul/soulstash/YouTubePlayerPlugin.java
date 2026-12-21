@@ -1078,14 +1078,6 @@ public class YouTubePlayerPlugin extends Plugin {
             TextView ytChip = makeChip(ctx, "YouTube ↗", false);
             ytChip.setOnClickListener(v -> openYouTubeExternal(currentVideoId));
             subPanel.addView(ytChip, marginLp(dp(ctx, 6), 0, dp(ctx, 4), 0));
-
-            TextView logChip = makeChip(ctx, "Log", false);
-            logChip.setOnClickListener(v -> togglePanel("log"));
-            subPanel.addView(logChip, marginLp(0, 0, dp(ctx, 4), 0));
-
-            TextView bareChip = makeChip(ctx, bareMode ? "ONE UI" : "Bare", bareMode);
-            bareChip.setOnClickListener(v -> toggleBareMode());
-            subPanel.addView(bareChip);
         } else if ("log".equals(openPanel)) {
             TextView logText = new TextView(ctx);
             logText.setTextColor(COLOR_MUTED);

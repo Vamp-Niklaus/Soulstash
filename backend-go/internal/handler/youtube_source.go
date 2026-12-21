@@ -58,13 +58,19 @@ func (h *ContentHandler) findFullYouTubeVideo(ctx context.Context, tmdbID, media
 				continue
 			}
 			score := scoreYouTubeVideo(*video, identity, queryIndex, len(queries))
-			if score > bestScore || (score == bestScore && best != nil && video.Seconds > best.Seconds) {
+			if best == nil {
+				best, bestScore = video, score
+				continue
+			}
+			betterQuality := youtubeQualityRank(*video) > youtubeQualityRank(*best)
+			sameQuality := youtubeQualityRank(*video) == youtubeQualityRank(*best)
+			if score > bestScore || (score == bestScore && (betterQuality || (sameQuality && video.Seconds > best.Seconds))) {
 				best, bestScore = video, score
 			}
 		}
-		// Keep Node's first-query confidence short-circuit after scoring all
-		// candidates from that most specific query.
-		if queryIndex == 0 && best != nil && bestScore >= 80 {
+		// Only short-circuit early when the top query already found a high-confidence REAL HD/4K match.
+		// Otherwise keep checking additional queries so a 720p/1080p upload beats a 360p clickbait upload.
+		if queryIndex == 0 && best != nil && bestScore >= 140 && (best.HasHDBadge || best.Has4KBadge) {
 			break
 		}
 	}
@@ -234,8 +240,24 @@ func scoreYouTubeVideo(video youtube.Video, identity youtubeIdentity, queryIndex
 	} else if hasYouTubePhrase(title, "hindi") {
 		score += 20
 	}
-	if strings.Contains(title, "1080p") || strings.Contains(title, "1080 p") || hasYouTubePhrase(title, "hd") {
-		score += 30
+	// Strong preference for real YouTube quality badges (not just "HD" in clickbait titles).
+	if video.Has4KBadge {
+		score += 90
+	} else if video.HasHDBadge {
+		score += 55
+	}
+	// Secondary quality hints from the title.
+	if strings.Contains(title, "4k") || strings.Contains(title, "2160p") || strings.Contains(title, "uhd") {
+		score += 45
+	} else if strings.Contains(title, "1080p") || strings.Contains(title, "1080 p") || strings.Contains(title, "full hd") {
+		score += 35
+	} else if strings.Contains(title, "720p") || strings.Contains(title, "720 p") {
+		score += 20
+	} else if hasYouTubePhrase(title, "hd") {
+		score += 12
+	}
+	if strings.Contains(title, "360p") || strings.Contains(title, "240p") || strings.Contains(title, "144p") {
+		score -= 25
 	}
 	if hasYouTubePhrase(title, "full movie") || hasYouTubePhrase(title, "full episode") || hasYouTubePhrase(title, "complete movie") {
 		score += 10
@@ -262,6 +284,29 @@ func scoreYouTubeVideo(video youtube.Video, identity youtubeIdentity, queryIndex
 		score += 12
 	}
 	return score
+}
+
+func youtubeQualityRank(video youtube.Video) int {
+	if video.Has4KBadge {
+		return 4
+	}
+	title := normalizeYouTubeText(video.Title)
+	if strings.Contains(title, "4k") || strings.Contains(title, "2160p") {
+		return 4
+	}
+	if video.HasHDBadge {
+		if strings.Contains(title, "1080p") || strings.Contains(title, "1080 p") || strings.Contains(title, "full hd") {
+			return 3
+		}
+		return 2
+	}
+	if strings.Contains(title, "1080p") || strings.Contains(title, "1080 p") {
+		return 2
+	}
+	if strings.Contains(title, "720p") || strings.Contains(title, "720 p") {
+		return 1
+	}
+	return 0
 }
 
 func youtubeTitleMatch(videoTitle, targetTitle string) bool {
