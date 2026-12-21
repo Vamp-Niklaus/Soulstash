@@ -55,12 +55,23 @@ function kartoonsResponse(status, body, contentType) {
 
 async function loadKartoons(relative, options = {}) {
   const { skipKl, ...fetchOptions } = options;
-  if (!skipKl && !String(relative).startsWith('stremio/')) {
-    try {
-      const json = await klFetchJson(`/api/kartoons/${relative}`, { signal: fetchOptions.signal, timeoutMs: 3000 });
-      return { status: 200, body: JSON.stringify(json), contentType: 'application/json' };
-    } catch {
-      // kl-fastapi asleep or missing this item: use the worker, then the Go proxy.
+  const isLiveTokenPath = Boolean(skipKl) || String(relative).startsWith('stremio/');
+  if (!isLiveTokenPath) {
+    // Scraped catalog data in kl-fastapi works with ZERO Kartoons tokens.
+    // Use generous timeout + 1 retry without tripping the circuit breaker so Anime/Cartoon
+    // always load even when Kartoons login tokens on the CF worker / Go proxy have expired.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const json = await klFetchJson(`/api/kartoons/${relative}`, {
+          signal: fetchOptions.signal,
+          timeoutMs: 12000,
+          tripBreaker: false
+        });
+        return { status: 200, body: JSON.stringify(json), contentType: 'application/json' };
+      } catch (err) {
+        if (fetchOptions.signal?.aborted) throw err;
+        if (attempt === 0) await new Promise((r) => window.setTimeout(r, 400));
+      }
     }
   }
   if (directProxyBlocked()) {
@@ -100,7 +111,7 @@ async function loadKartoons(relative, options = {}) {
     const body = await response.text().catch(() => '');
     if (response.status === 401 || response.status === 403 || response.status >= 500) {
       blockDirectProxy();
-      rememberKartoonsFailure(relative, response.status, body);
+      if (isLiveTokenPath) rememberKartoonsFailure(relative, response.status, body);
     }
     return {
       status: response.status,
@@ -108,16 +119,20 @@ async function loadKartoons(relative, options = {}) {
       contentType: response.headers.get('content-type') || 'application/json'
     };
   } catch (error) {
-    rememberKartoonsFailure(relative, 502, '');
+    if (isLiveTokenPath) rememberKartoonsFailure(relative, 502, '');
     throw error;
   }
 }
 
 export async function kartoonsFetchResponse(path, options = {}) {
   const relative = String(path || '').replace(/^\/+/, '');
+  const isLiveTokenPath = Boolean(options.skipKl) || relative.startsWith('stremio/');
   const flightKey = relative + (options.skipKl ? '#live' : '');
-  const cached = cachedKartoonsFailure(relative);
-  if (cached) return cached;
+  // Only cache proxy/token failures for live token-dependent calls; never block scraped kl-fastapi reads!
+  if (isLiveTokenPath) {
+    const cached = cachedKartoonsFailure(relative);
+    if (cached) return cached;
+  }
 
   let flight = kartoonsInflight.get(flightKey);
   if (!flight) {

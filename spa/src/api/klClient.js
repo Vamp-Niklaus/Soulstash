@@ -16,7 +16,7 @@ export function warmKlBackend() {
   fetch(`${KL_API_URL}/health`, { method: 'HEAD', mode: 'no-cors' }).catch(() => {});
 }
 
-export async function klFetchJson(path, { signal, timeoutMs = 3000, method = 'GET', body, tripBreaker = true } = {}) {
+export async function klFetchJson(path, { signal, timeoutMs = 10000, method = 'GET', body, tripBreaker = true } = {}) {
   if (Date.now() < klDownUntil) {
     throw new KlUnavailableError('kl-fastapi is cooling down');
   }
