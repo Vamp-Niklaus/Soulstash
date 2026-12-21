@@ -874,9 +874,9 @@ public class YouTubePlayerPlugin extends Plugin {
     }
 
     private void recordDiag(String kind, String msg, boolean emitToJs) {
-        String safeMsg = msg == null ? "" : msg.trim();
-        if (safeMsg.length() > 360) safeMsg = safeMsg.substring(0, 360) + "...";
-        String line = "[" + kind + "] " + safeMsg;
+        String raw = msg == null ? "" : msg.trim();
+        final String safeMsg = raw.length() > 360 ? raw.substring(0, 360) + "..." : raw;
+        final String line = "[" + kind + "] " + safeMsg;
         Log.d(TAG, line);
         mainHandler.post(() -> {
             while (diagLines.size() >= MAX_DIAG_LINES) diagLines.removeFirst();
