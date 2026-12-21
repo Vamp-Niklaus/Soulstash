@@ -92,9 +92,10 @@ public class YouTubePlayerPlugin extends Plugin {
     private static final String ICON_EXPAND = "public/kartoons-icons/13.png";
     private static final String ICON_COMPRESS = "public/kartoons-icons/15.png";
     private static final String ICON_SETTINGS = "public/kartoons-icons/17.png";
-    private static final String ICON_QUALITY = "public/kartoons-icons/18.png";
+    private static final String ICON_SERVERS = "public/kartoons-icons/18.png";
     private static final String ICON_SKIP_BACK = "public/kartoons-icons/19.png";
     private static final String ICON_SKIP_FWD = "public/kartoons-icons/20.png";
+    private static final String ICON_CAPTIONS = "public/kartoons-icons/27.png";
     private static final String ICON_SOURCES = "public/kartoons-icons/29.png";
 
     private static final int COLOR_BG = Color.parseColor("#000000");
@@ -112,6 +113,8 @@ public class YouTubePlayerPlugin extends Plugin {
     private final Deque<String> diagLines = new ArrayDeque<>();
     private final List<QualityItem> availableQualities = new ArrayList<>();
     private final List<SourceItem> availableSources = new ArrayList<>();
+    private final List<ServerItem> availableServers = new ArrayList<>();
+    private boolean captionsEnabled = false;
     private final Runnable autoHideRunnable = () -> setChromeVisible(false, false);
 
     private LinearLayout rootLayout;
@@ -181,6 +184,17 @@ public class YouTubePlayerPlugin extends Plugin {
         }
     }
 
+    private static class ServerItem {
+        final String id;
+        final String label;
+        final boolean isActive;
+        ServerItem(String id, String label, boolean isActive) {
+            this.id = id;
+            this.label = label;
+            this.isActive = isActive;
+        }
+    }
+
     @PluginMethod
     public void open(PluginCall call) {
         final String videoId = sanitizeVideoId(call.getString("videoId", ""));
@@ -190,6 +204,7 @@ public class YouTubePlayerPlugin extends Plugin {
         final boolean alts = Boolean.TRUE.equals(call.getBoolean("hasAlternatives", false));
         final boolean nextEp = Boolean.TRUE.equals(call.getBoolean("hasNextEpisode", false));
         final JSArray rawSources = call.getArray("sources");
+        final JSArray rawServers = call.getArray("servers");
 
         if (videoId.isEmpty()) {
             call.reject("Missing videoId");
@@ -211,6 +226,7 @@ public class YouTubePlayerPlugin extends Plugin {
             bareMode = false;
             isPlaying = autoPlay;
             isMuted = false;
+            captionsEnabled = false;
             currentVolume = 1.0;
             currentTimeSec = startAt;
             durationSec = 0;
@@ -219,24 +235,7 @@ public class YouTubePlayerPlugin extends Plugin {
             openPanel = "";
             chromeVisible = true;
             availableQualities.clear();
-            availableSources.clear();
-            try {
-                if (rawSources != null) {
-                    for (int i = 0; i < rawSources.length(); i++) {
-                        JSONObject s = rawSources.optJSONObject(i);
-                        if (s == null) continue;
-                        String u = s.optString("url", "");
-                        String l = s.optString("label", "Source");
-                        boolean cur = s.optBoolean("current", false);
-                        if (!u.isEmpty()) availableSources.add(new SourceItem(u, l, cur));
-                    }
-                }
-            } catch (Exception ignored) {}
-            if (!availableSources.isEmpty()) {
-                for (SourceItem si : availableSources) {
-                    if (!si.isCurrent) { hasAlternatives = true; break; }
-                }
-            }
+            parseSourcesAndServers(rawSources, rawServers);
             diagLines.clear();
 
             if (activity instanceof MainActivity) {
@@ -247,6 +246,51 @@ public class YouTubePlayerPlugin extends Plugin {
             scheduleAutoHide();
             call.resolve(new JSObject().put("ok", true));
         });
+    }
+
+    @PluginMethod
+    public void updateMeta(PluginCall call) {
+        final JSArray rawSources = call.getArray("sources");
+        final JSArray rawServers = call.getArray("servers");
+        mainHandler.post(() -> {
+            parseSourcesAndServers(rawSources, rawServers);
+            if ("sources".equals(openPanel) || "servers".equals(openPanel)) {
+                renderSubPanel();
+            }
+            call.resolve(new JSObject().put("ok", true));
+        });
+    }
+
+    private void parseSourcesAndServers(JSArray rawSources, JSArray rawServers) {
+        if (rawSources != null) {
+            availableSources.clear();
+            try {
+                for (int i = 0; i < rawSources.length(); i++) {
+                    JSONObject s = rawSources.optJSONObject(i);
+                    if (s == null) continue;
+                    String u = s.optString("url", "");
+                    String l = s.optString("label", "Source");
+                    boolean cur = s.optBoolean("current", false);
+                    if (!u.isEmpty()) availableSources.add(new SourceItem(u, l, cur));
+                }
+            } catch (Exception ignored) {}
+            for (SourceItem si : availableSources) {
+                if (!si.isCurrent) { hasAlternatives = true; break; }
+            }
+        }
+        if (rawServers != null) {
+            availableServers.clear();
+            try {
+                for (int i = 0; i < rawServers.length(); i++) {
+                    JSONObject sv = rawServers.optJSONObject(i);
+                    if (sv == null) continue;
+                    String id = sv.optString("id", "");
+                    String l = sv.optString("label", "Server");
+                    boolean act = sv.optBoolean("active", false);
+                    if (!id.isEmpty()) availableServers.add(new ServerItem(id, l, act));
+                }
+            } catch (Exception ignored) {}
+        }
     }
 
     @PluginMethod
@@ -496,16 +540,22 @@ public class YouTubePlayerPlugin extends Plugin {
         titleView.setText(formatTitle());
         topBar.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // Sources icon button (29.png, transparent, no pill background)
-        if (hasAlternatives) {
-            View srcBtn = makeImageIconBtn(ctx, ICON_SOURCES, "⇄", 40, 22, null, null);
-            srcBtn.setContentDescription("Sources");
-            srcBtn.setOnClickListener(v -> {
-                if (!availableSources.isEmpty()) togglePanel("sources");
-                else emitSwitchSource();
-            });
-            topBar.addView(srcBtn, marginLp(dp(ctx, 4), 0, dp(ctx, 4), 0));
-        }
+        // ALWAYS-VISIBLE ONE UI top bar icons (matches DirectVideoControls Row 0):
+        // Captions (27.png), Servers (18.png), Sources (29.png), Settings (17.png)
+        View ccBtn = makeImageIconBtn(ctx, ICON_CAPTIONS, "CC", 40, 22, null, null);
+        ccBtn.setContentDescription("Captions");
+        ccBtn.setOnClickListener(v -> togglePanel("captions"));
+        topBar.addView(ccBtn, marginLp(dp(ctx, 2), 0, dp(ctx, 2), 0));
+
+        View srvBtn = makeImageIconBtn(ctx, ICON_SERVERS, "≡", 40, 22, null, null);
+        srvBtn.setContentDescription("Servers");
+        srvBtn.setOnClickListener(v -> togglePanel("servers"));
+        topBar.addView(srvBtn, marginLp(dp(ctx, 2), 0, dp(ctx, 2), 0));
+
+        View srcBtn = makeImageIconBtn(ctx, ICON_SOURCES, "⇄", 40, 22, null, null);
+        srcBtn.setContentDescription("Sources");
+        srcBtn.setOnClickListener(v -> togglePanel("sources"));
+        topBar.addView(srcBtn, marginLp(dp(ctx, 2), 0, dp(ctx, 2), 0));
 
         // Settings icon button (17.png, transparent, no pill background)
         View settingsBtn = makeImageIconBtn(ctx, ICON_SETTINGS, "⚙", 40, 22, null, null);
@@ -926,21 +976,67 @@ public class YouTubePlayerPlugin extends Plugin {
         });
         subPanel.addView(closePanelBtn, marginLp(0, 0, dp(ctx, 8), 0));
 
-        if ("sources".equals(openPanel)) {
+        if ("captions".equals(openPanel)) {
+            TextView lbl = makePanelLabel(ctx, "CAPTIONS");
+            subPanel.addView(lbl, marginLp(0, 0, dp(ctx, 8), 0));
+            TextView offChip = makeChip(ctx, "Off", !captionsEnabled);
+            offChip.setOnClickListener(v -> {
+                captionsEnabled = false;
+                execPlayerJs("window.__ssYt && window.__ssYt.captions(false);");
+                renderSubPanel();
+            });
+            subPanel.addView(offChip, marginLp(0, 0, dp(ctx, 6), 0));
+            TextView onChip = makeChip(ctx, "YouTube CC", captionsEnabled);
+            onChip.setOnClickListener(v -> {
+                captionsEnabled = true;
+                execPlayerJs("window.__ssYt && window.__ssYt.captions(true);");
+                renderSubPanel();
+            });
+            subPanel.addView(onChip, marginLp(0, 0, dp(ctx, 6), 0));
+        } else if ("servers".equals(openPanel)) {
+            TextView lbl = makePanelLabel(ctx, "SERVERS");
+            subPanel.addView(lbl, marginLp(0, 0, dp(ctx, 8), 0));
+            if (availableServers.isEmpty()) {
+                TextView empty = new TextView(ctx);
+                empty.setText("YouTube (Current) — scanning other servers…");
+                empty.setTextColor(COLOR_MUTED);
+                empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                subPanel.addView(empty, marginLp(0, 0, dp(ctx, 8), 0));
+            } else {
+                for (ServerItem sv : availableServers) {
+                    TextView chip = makeChip(ctx, sv.label, sv.isActive);
+                    chip.setOnClickListener(v -> {
+                        if (sv.isActive) {
+                            openPanel = "";
+                            renderSubPanel();
+                            scheduleAutoHide();
+                        } else {
+                            emitSelectServer(sv.id);
+                        }
+                    });
+                    subPanel.addView(chip, marginLp(0, 0, dp(ctx, 6), 0));
+                }
+            }
+        } else if ("sources".equals(openPanel)) {
             TextView lbl = makePanelLabel(ctx, "SOURCES");
             subPanel.addView(lbl, marginLp(0, 0, dp(ctx, 8), 0));
-            for (SourceItem si : availableSources) {
-                TextView chip = makeChip(ctx, si.label, si.isCurrent);
-                chip.setOnClickListener(v -> {
-                    if (si.isCurrent) {
-                        openPanel = "";
-                        renderSubPanel();
-                        scheduleAutoHide();
-                    } else {
-                        emitSelectSourceUrl(si.url);
-                    }
-                });
-                subPanel.addView(chip, marginLp(0, 0, dp(ctx, 6), 0));
+            if (availableSources.isEmpty()) {
+                TextView cur = makeChip(ctx, "YouTube (Current)", true);
+                subPanel.addView(cur, marginLp(0, 0, dp(ctx, 6), 0));
+            } else {
+                for (SourceItem si : availableSources) {
+                    TextView chip = makeChip(ctx, si.label, si.isCurrent);
+                    chip.setOnClickListener(v -> {
+                        if (si.isCurrent) {
+                            openPanel = "";
+                            renderSubPanel();
+                            scheduleAutoHide();
+                        } else {
+                            emitSelectSourceUrl(si.url);
+                        }
+                    });
+                    subPanel.addView(chip, marginLp(0, 0, dp(ctx, 6), 0));
+                }
             }
         } else if ("settings".equals(openPanel)) {
             TextView lbl = makePanelLabel(ctx, "SPEED");
@@ -1054,6 +1150,15 @@ public class YouTubePlayerPlugin extends Plugin {
         data.put("currentTime", currentTimeSec);
         notifyListeners("ytEvent", data);
         destroyPlayerInternal("selectSource", false);
+    }
+
+    private void emitSelectServer(String serverId) {
+        JSObject data = new JSObject();
+        data.put("type", "selectServer");
+        data.put("serverId", serverId);
+        data.put("currentTime", currentTimeSec);
+        notifyListeners("ytEvent", data);
+        destroyPlayerInternal("selectServer", false);
     }
 
     private void emitNextEpisode() {
@@ -1327,6 +1432,7 @@ public class YouTubePlayerPlugin extends Plugin {
                 + "  volume:function(v){try{player&&player.setVolume(Math.max(0,Math.min(100,Math.round((Number(v)||0)*100))));}catch(e){}},\n"
                 + "  mute:function(m){try{if(m)player&&player.mute();else player&&player.unMute();}catch(e){}},\n"
                 + "  rate:function(r){try{var next=Number(r)||1;window.__ssTargetRate=next;player&&player.setPlaybackRate(next);}catch(e){}},\n"
+                + "  captions:function(on){try{if(!player)return;if(on){player.loadModule&&player.loadModule('captions');player.loadModule&&player.loadModule('cc');}else{player.unloadModule&&player.unloadModule('captions');player.unloadModule&&player.unloadModule('cc');}}catch(e){}},\n"
                 + "  quality:function(q){try{if(!player)return;if(q==='auto')player.setPlaybackQuality('default');else{if(player.setPlaybackQualityRange)player.setPlaybackQualityRange(q,q);player.setPlaybackQuality(q);}setTimeout(syncQ,250);}catch(e){}}\n"
                 + "};\n"
                 + "function onYouTubeIframeAPIReady(){\n"

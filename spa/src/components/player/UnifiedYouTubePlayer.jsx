@@ -90,6 +90,7 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
     autoPlay = true,
     hasAlternatives = false,
     sources = [],
+    servers = [],
     hasNextEpisode = false,
     style,
     onPlaying,
@@ -101,6 +102,7 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
     onQualitiesChange,
     onSwitchSource,
     onSelectSourceUrl,
+    onSelectServer,
     onNextEpisode,
     onClose,
     onDiag
@@ -130,16 +132,16 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
     currentQuality: 'auto'
   });
 
-  const initMetaRef = useRef({ title, hasAlternatives, hasNextEpisode, sources });
-  initMetaRef.current = { title, hasAlternatives, hasNextEpisode, sources };
+  const initMetaRef = useRef({ title, hasAlternatives, hasNextEpisode, sources, servers });
+  initMetaRef.current = { title, hasAlternatives, hasNextEpisode, sources, servers };
 
   const cbsRef = useRef({
     onPlaying, onPause, onTimeUpdate, onEnded, onWaiting,
-    onError, onQualitiesChange, onSwitchSource, onSelectSourceUrl, onNextEpisode, onClose, onDiag
+    onError, onQualitiesChange, onSwitchSource, onSelectSourceUrl, onSelectServer, onNextEpisode, onClose, onDiag
   });
   cbsRef.current = {
     onPlaying, onPause, onTimeUpdate, onEnded, onWaiting,
-    onError, onQualitiesChange, onSwitchSource, onSelectSourceUrl, onNextEpisode, onClose, onDiag
+    onError, onQualitiesChange, onSwitchSource, onSelectSourceUrl, onSelectServer, onNextEpisode, onClose, onDiag
   };
 
   const videoId = extractYouTubeVideoId(url);
@@ -246,6 +248,18 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
           nextQ
         );
         emit('qualitychange');
+      },
+      setCaptions(on) {
+        if (nativeActive) return;
+        try {
+          if (on) {
+            ytRef.current?.loadModule?.('captions');
+            ytRef.current?.loadModule?.('cc');
+          } else {
+            ytRef.current?.unloadModule?.('captions');
+            ytRef.current?.unloadModule?.('cc');
+          }
+        } catch {}
       },
       openExternal() {
         if (!videoId) return;
@@ -374,6 +388,8 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
             cbsRef.current.onSwitchSource?.();
           } else if (d.type === 'selectSource') {
             cbsRef.current.onSelectSourceUrl?.(d.url || '');
+          } else if (d.type === 'selectServer') {
+            cbsRef.current.onSelectServer?.(d.serverId || '');
           } else if (d.type === 'nextEpisode') {
             cbsRef.current.onNextEpisode?.();
           } else if (d.type === 'closed') {
@@ -390,7 +406,8 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
           startAt: 0,
           hasAlternatives: Boolean(initMetaRef.current.hasAlternatives),
           hasNextEpisode: Boolean(initMetaRef.current.hasNextEpisode),
-          sources: Array.isArray(initMetaRef.current.sources) ? initMetaRef.current.sources : []
+          sources: Array.isArray(initMetaRef.current.sources) ? initMetaRef.current.sources : [],
+          servers: Array.isArray(initMetaRef.current.servers) ? initMetaRef.current.servers : []
         });
       } catch (err) {
         if (!cancelled) {
@@ -406,6 +423,17 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
       YouTubePlayer.close().catch(() => {});
     };
   }, [nativeActive, videoId, autoPlay]);
+
+  // Push live-discovered sources & servers to the open native YouTube player without reloading video.
+  const metaSyncKey = `${(sources || []).map((s) => `${s.url}:${s.current ? 1 : 0}`).join('|')}__${(servers || []).map((sv) => `${sv.id}:${sv.label}:${sv.active ? 1 : 0}`).join('|')}`;
+  useEffect(() => {
+    if (!nativeActive || !videoId) return;
+    if (typeof YouTubePlayer.updateMeta !== 'function') return;
+    YouTubePlayer.updateMeta({
+      sources: Array.isArray(sources) ? sources : [],
+      servers: Array.isArray(servers) ? servers : []
+    }).catch(() => {});
+  }, [nativeActive, videoId, metaSyncKey]);
 
   // =========================================================================
   // Web / Desktop Path: official IFrame API (ZERO overlays inside!)

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 
 const pad = (n) => String(n).padStart(2, '0');
 function formatTime(seconds) {
@@ -9,14 +9,18 @@ function formatTime(seconds) {
   return h ? `${h}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
 }
 
-const PILL =
-  'rounded-full bg-[#1a1d24] px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-white/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]';
-const ACCENT_PILL =
-  'rounded-full bg-[#3b82f6] px-3.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#60a5fa] focus:outline-none focus-visible:ring-2 focus-visible:ring-white';
+const ICON_BTN =
+  'flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white transition-colors hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]';
+const CHIP =
+  'shrink-0 rounded-full bg-[#1f232b] px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-white/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]';
+const ACTIVE_CHIP =
+  'shrink-0 rounded-full bg-[#3b82f6] px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#60a5fa] focus:outline-none focus-visible:ring-2 focus-visible:ring-white';
 
 /**
- * Strictly non-overlapping ONE UI top & bottom chrome for YouTube playback on Web.
- * ZERO elements are rendered in front of the YouTube iframe.
+ * Strictly non-overlapping ONE UI chrome for YouTube playback on Web/Desktop.
+ * - Fixed 48px top bar (Back, Title, Captions, Servers, Sources, YouTube ↗)
+ * - Fixed 64px bottom bar (swaps cleanly between transport, submenu panel, and error row)
+ * - ZERO elements rendered in front of the YouTube iframe and ZERO layout shrinking.
  */
 export function YouTubePlayerChrome({
   title,
@@ -27,136 +31,292 @@ export function YouTubePlayerChrome({
   muted,
   errorCode = '',
   hasAlternatives = false,
+  sources = [],
+  servers = [],
   onBack,
   onTogglePlay,
   onSeek,
   onToggleMute,
+  onToggleCaptions,
+  onSelectSourceUrl,
+  onSelectServer,
   onNextSource,
   onNextEpisode,
   onToggleFullscreen,
   fullscreenActive = false,
   children
 }) {
+  const [openPanel, setOpenPanel] = useState(''); // '', 'captions', 'servers', 'sources'
+  const [ccOn, setCcOn] = useState(false);
+
   const pct = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
   const ytUrl = videoId ? `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}` : '';
+  const togglePanel = (name) => setOpenPanel((cur) => (cur === name ? '' : name));
 
   return (
     <div className="flex h-full w-full flex-col bg-black select-none">
-      {/* 1. TOP BAR — strictly ABOVE the player */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-[#272a32] bg-[#090a0c] px-3 py-2">
+      {/* 1. TOP BAR — fixed 48px strictly ABOVE the player */}
+      <div className="flex h-12 shrink-0 items-center gap-1.5 border-b border-[#22262e] bg-black px-3">
         {onBack ? (
-          <button type="button" onClick={onBack} className={PILL} aria-label="Back">
+          <button type="button" onClick={onBack} className={ICON_BTN} aria-label="Back">
             ←
           </button>
         ) : null}
         <div className="min-w-0 flex-1 truncate text-sm font-semibold text-white">
           {playing ? 'Playing' : 'Paused'} | {title || 'YouTube'}
         </div>
+        <button
+          type="button"
+          onClick={() => togglePanel('captions')}
+          className={ICON_BTN}
+          title="Captions"
+          aria-label="Captions"
+          aria-expanded={openPanel === 'captions'}
+        >
+          <img
+            src="/kartoons-icons/27.png"
+            alt="captions"
+            className="h-5 w-5 object-contain"
+            style={{ filter: 'brightness(0) invert(1)' }}
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => togglePanel('servers')}
+          className={ICON_BTN}
+          title="Servers"
+          aria-label="Servers"
+          aria-expanded={openPanel === 'servers'}
+        >
+          <img
+            src="/kartoons-icons/18.png"
+            alt="servers"
+            className="h-5 w-5 object-contain"
+            style={{ filter: 'brightness(0) invert(1)' }}
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => togglePanel('sources')}
+          className={ICON_BTN}
+          title="Sources"
+          aria-label="Sources"
+          aria-expanded={openPanel === 'sources'}
+        >
+          <img
+            src="/kartoons-icons/29.png"
+            alt="sources"
+            className="h-5 w-5 object-contain"
+            style={{ filter: 'brightness(0) invert(1)' }}
+          />
+        </button>
         {ytUrl ? (
-          <a href={ytUrl} target="_blank" rel="noreferrer" className={PILL}>
+          <a href={ytUrl} target="_blank" rel="noreferrer" className={CHIP}>
             YouTube ↗
           </a>
         ) : null}
       </div>
 
-      {/* 2. MIDDLE BAND — PURE unobstructed YouTube iframe */}
-      <div className="relative min-h-[220px] min-w-[220px] flex-1 w-full bg-black overflow-hidden">
-        {children}
+      {/* 2. MIDDLE ROW — fixed 72px (-10s) | pure YouTube iframe | fixed 72px (+10s) */}
+      <div className="flex min-h-[220px] flex-1 w-full bg-black">
+        <div className="flex w-16 sm:w-[72px] shrink-0 items-center justify-center bg-black">
+          <button
+            type="button"
+            onClick={() => onSeek?.(Math.max(0, currentTime - 10))}
+            className="flex h-12 w-12 items-center justify-center rounded-full hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]"
+            aria-label="Rewind 10 seconds"
+          >
+            <img
+              src="/kartoons-icons/19.png"
+              alt="-10s"
+              className="h-7 w-7 object-contain"
+              style={{ filter: 'brightness(0) invert(1)' }}
+            />
+          </button>
+        </div>
+
+        <div className="relative min-h-[220px] min-w-[220px] flex-1 bg-black overflow-hidden">
+          {children}
+        </div>
+
+        <div className="flex w-16 sm:w-[72px] shrink-0 items-center justify-center bg-black">
+          <button
+            type="button"
+            onClick={() => onSeek?.(duration > 0 ? Math.min(duration, currentTime + 10) : currentTime + 10)}
+            className="flex h-12 w-12 items-center justify-center rounded-full hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]"
+            aria-label="Forward 10 seconds"
+          >
+            <img
+              src="/kartoons-icons/20.png"
+              alt="+10s"
+              className="h-7 w-7 object-contain"
+              style={{ filter: 'brightness(0) invert(1)' }}
+            />
+          </button>
+        </div>
       </div>
 
-      {/* 3. BOTTOM BAR — strictly BELOW the player */}
-      <div className="flex shrink-0 flex-col gap-1.5 border-t border-[#272a32] bg-[#090a0c] px-3 pt-2 pb-[calc(env(safe-area-inset-bottom,0px)+10px)]">
-        {errorCode ? (
-          <div className="flex flex-wrap items-center gap-2 pb-1">
+      {/* 3. BOTTOM BAR — fixed 64px strictly BELOW the player */}
+      <div className="flex h-16 shrink-0 flex-col justify-center border-t border-[#22262e] bg-black px-3">
+        {openPanel ? (
+          <div className="flex items-center gap-2 overflow-x-auto bg-[#14171d] px-2 py-2 rounded">
+            <button
+              type="button"
+              onClick={() => setOpenPanel('')}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs text-white hover:bg-white/15"
+              aria-label="Close menu"
+            >
+              ✕
+            </button>
+            {openPanel === 'captions' ? (
+              <>
+                <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-zinc-400">Captions</span>
+                <button
+                  type="button"
+                  onClick={() => { setCcOn(false); onToggleCaptions?.(false); }}
+                  className={!ccOn ? ACTIVE_CHIP : CHIP}
+                >
+                  Off
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setCcOn(true); onToggleCaptions?.(true); }}
+                  className={ccOn ? ACTIVE_CHIP : CHIP}
+                >
+                  YouTube CC
+                </button>
+              </>
+            ) : openPanel === 'servers' ? (
+              <>
+                <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-zinc-400">Servers</span>
+                {servers.length === 0 ? (
+                  <span className="text-xs text-zinc-400">YouTube (Current) — scanning other servers…</span>
+                ) : (
+                  servers.map((sv) => (
+                    <button
+                      key={sv.id}
+                      type="button"
+                      onClick={() => {
+                        if (sv.active) setOpenPanel('');
+                        else onSelectServer?.(sv.id);
+                      }}
+                      className={sv.active ? ACTIVE_CHIP : CHIP}
+                    >
+                      {sv.label}
+                    </button>
+                  ))
+                )}
+              </>
+            ) : (
+              <>
+                <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-zinc-400">Sources</span>
+                {sources.length === 0 ? (
+                  <span className={ACTIVE_CHIP}>YouTube (Current)</span>
+                ) : (
+                  sources.map((s) => (
+                    <button
+                      key={s.url}
+                      type="button"
+                      onClick={() => {
+                        if (s.current) setOpenPanel('');
+                        else onSelectSourceUrl?.(s.url);
+                      }}
+                      className={s.current ? ACTIVE_CHIP : CHIP}
+                    >
+                      {s.label}
+                    </button>
+                  ))
+                )}
+              </>
+            )}
+          </div>
+        ) : errorCode ? (
+          <div className="flex items-center gap-2">
             <span className="min-w-0 flex-1 truncate text-xs font-medium text-amber-300">
               YouTube playback stopped ({errorCode}).
             </span>
             {ytUrl ? (
-              <a href={ytUrl} target="_blank" rel="noreferrer" className={ACCENT_PILL}>
+              <a href={ytUrl} target="_blank" rel="noreferrer" className={ACTIVE_CHIP}>
                 Open in YouTube
               </a>
             ) : null}
             {hasAlternatives && onNextSource ? (
-              <button type="button" onClick={onNextSource} className={PILL}>
-                Try next source
+              <button type="button" onClick={onNextSource} className={CHIP}>
+                Next source
               </button>
             ) : null}
           </div>
-        ) : null}
-
-        {/* ONE UI Seek Bar (#3b82f6) */}
-        <div className="relative flex h-5 items-center">
-          <div className="pointer-events-none relative h-1 w-full rounded bg-white/30">
-            <div className="absolute inset-y-0 left-0 rounded bg-[#3b82f6]" style={{ width: `${pct}%` }}>
-              <div className="absolute right-0 top-1/2 h-3 w-3 -translate-y-1/2 translate-x-1/2 rounded-full bg-[#3b82f6]" />
+        ) : (
+          <>
+            {/* ONE UI Seek Bar (#3b82f6) */}
+            <div className="relative flex h-5 items-center">
+              <div className="pointer-events-none relative h-1 w-full rounded bg-white/30">
+                <div className="absolute inset-y-0 left-0 rounded bg-[#3b82f6]" style={{ width: `${pct}%` }}>
+                  <div className="absolute right-0 top-1/2 h-3 w-3 -translate-y-1/2 translate-x-1/2 rounded-full bg-[#3b82f6]" />
+                </div>
+              </div>
+              <input
+                type="range"
+                aria-label="Seek"
+                min={0}
+                max={duration || 1}
+                step={0.1}
+                value={Math.min(currentTime, duration || 1)}
+                disabled={!duration}
+                onChange={(e) => onSeek?.(Number(e.target.value) || 0)}
+                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+              />
             </div>
-          </div>
-          <input
-            type="range"
-            aria-label="Seek"
-            min={0}
-            max={duration || 1}
-            step={0.1}
-            value={Math.min(currentTime, duration || 1)}
-            disabled={!duration}
-            onChange={(e) => onSeek?.(Number(e.target.value) || 0)}
-            className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-          />
-        </div>
 
-        {/* Transport row */}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onSeek?.(Math.max(0, currentTime - 10))}
-            className={PILL}
-            aria-label="Rewind 10 seconds"
-          >
-            -10s
-          </button>
-          <button
-            type="button"
-            onClick={onTogglePlay}
-            className={ACCENT_PILL}
-            aria-label={playing ? 'Pause' : 'Play'}
-          >
-            {playing ? 'Pause' : 'Play'}
-          </button>
-          <button
-            type="button"
-            onClick={() => onSeek?.(duration > 0 ? Math.min(duration, currentTime + 10) : currentTime + 10)}
-            className={PILL}
-            aria-label="Forward 10 seconds"
-          >
-            +10s
-          </button>
-          <div className="min-w-0 flex-1 truncate font-mono text-xs text-white pl-1">
-            {formatTime(currentTime)} / {formatTime(duration)}
-          </div>
-          <button type="button" onClick={onToggleMute} className={PILL} aria-label={muted ? 'Unmute' : 'Mute'}>
-            {muted ? 'Muted' : 'Sound'}
-          </button>
-          {hasAlternatives && onNextSource ? (
-            <button type="button" onClick={onNextSource} className={PILL}>
-              Next source
-            </button>
-          ) : null}
-          {onNextEpisode ? (
-            <button type="button" onClick={onNextEpisode} className={ACCENT_PILL}>
-              Next
-            </button>
-          ) : null}
-          {onToggleFullscreen ? (
-            <button
-              type="button"
-              onClick={onToggleFullscreen}
-              className={PILL}
-              aria-label={fullscreenActive ? 'Exit Fullscreen' : 'Enter Fullscreen'}
-            >
-              {fullscreenActive ? 'Exit' : 'Full'}
-            </button>
-          ) : null}
-        </div>
+            {/* Transport row */}
+            <div className="flex h-9 items-center gap-2">
+              <button
+                type="button"
+                onClick={onTogglePlay}
+                className={ICON_BTN}
+                aria-label={playing ? 'Pause' : 'Play'}
+              >
+                <img
+                  src={playing ? '/kartoons-icons/2.png' : '/kartoons-icons/1.png'}
+                  alt={playing ? 'pause' : 'play'}
+                  className="h-5 w-5 object-contain"
+                  style={{ filter: 'brightness(0) invert(1)' }}
+                />
+              </button>
+              <div className="min-w-0 flex-1 truncate font-mono text-xs text-white">
+                {formatTime(currentTime)} / {formatTime(duration)}
+              </div>
+              <button type="button" onClick={onToggleMute} className={ICON_BTN} aria-label={muted ? 'Unmute' : 'Mute'}>
+                <img
+                  src={muted ? '/kartoons-icons/11.png' : '/kartoons-icons/10.png'}
+                  alt={muted ? 'muted' : 'sound'}
+                  className="h-5 w-5 object-contain"
+                  style={{ filter: 'brightness(0) invert(1)' }}
+                />
+              </button>
+              {onNextEpisode ? (
+                <button type="button" onClick={onNextEpisode} className={CHIP}>
+                  Next
+                </button>
+              ) : null}
+              {onToggleFullscreen ? (
+                <button
+                  type="button"
+                  onClick={onToggleFullscreen}
+                  className={ICON_BTN}
+                  aria-label={fullscreenActive ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+                >
+                  <img
+                    src={fullscreenActive ? '/kartoons-icons/15.png' : '/kartoons-icons/13.png'}
+                    alt="fullscreen"
+                    className="h-4.5 w-4.5 object-contain"
+                    style={{ filter: 'brightness(0) invert(1)' }}
+                  />
+                </button>
+              ) : null}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

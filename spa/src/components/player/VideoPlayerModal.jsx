@@ -3172,6 +3172,29 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               showSwitchToast(`Switching to ${nextAlt.label || 'next source'}…`, 2800);
               handleSelectSource(nextAlt);
             };
+            const ytSourcesList = displayedSources
+              .filter((s) => s?.url && !failedUrls.has(s.url))
+              .slice(0, 20)
+              .map((s) => ({
+                url: s.url,
+                label: s.label || s.name || s.id || 'Source',
+                current: s.url === activeUrl
+              }));
+            const ytServersList = mergedUnifiedServers
+              .filter((sv) => sv?.id && sv?.label && Boolean(sv.proxiedUrl || sv.manifestUrl))
+              .slice(0, 24)
+              .map((sv) => ({
+                id: sv.id,
+                label: sv.meta ? `${sv.label} · ${sv.meta}` : sv.label,
+                active: sv.id === activeServerId
+              }));
+            const handleYtPickSourceUrl = (pickedUrl) => {
+              const found = displayedSources.find((s) => s?.url === pickedUrl);
+              if (!found) return;
+              setYtErrorCode('');
+              showSwitchToast(`Switching to ${found.label || 'source'}…`, 2800);
+              handleSelectSource(found);
+            };
             return (
               <YouTubePlayerChrome
                 title={request?.seriesTitle || request?.title || 'YouTube'}
@@ -3180,10 +3203,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 currentTime={ytTime}
                 duration={ytDuration}
                 muted={ytMuted}
-                qualities={ytQualities}
-                currentQuality={ytCurrentQuality}
                 errorCode={ytErrorCode}
                 hasAlternatives={Boolean(nextAlt)}
+                sources={ytSourcesList}
+                servers={ytServersList}
                 onBack={() => onCloseRef.current?.()}
                 onTogglePlay={() => {
                   const p = directVideoRef.current;
@@ -3204,7 +3227,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   p.muted = next;
                   setYtMuted(next);
                 }}
-                onSelectQuality={(q) => directVideoRef.current?.setQuality?.(q)}
+                onToggleCaptions={(on) => directVideoRef.current?.setCaptions?.(on)}
+                onSelectSourceUrl={handleYtPickSourceUrl}
+                onSelectServer={handleSelectMatrixServer}
                 onNextSource={nextAlt ? switchAwayFromYt : undefined}
                 onNextEpisode={canShowNextEpisode ? handleNextEpisodeClick : undefined}
                 onToggleFullscreen={inlineOpen ? enterPlayerFullscreen : (inlineCapableRef.current ? exitPlayerFullscreen : toggleUnifiedFs)}
@@ -3217,22 +3242,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   autoPlay
                   hasAlternatives={Boolean(nextAlt)}
                   hasNextEpisode={Boolean(canShowNextEpisode)}
-                  sources={displayedSources
-                    .filter((s) => s?.url && !failedUrls.has(s.url))
-                    .slice(0, 20)
-                    .map((s) => ({
-                      url: s.url,
-                      label: s.label || s.name || s.id || 'Source',
-                      current: s.url === activeUrl
-                    }))}
+                  sources={ytSourcesList}
+                  servers={ytServersList}
                   style={{ width: '100%', height: '100%' }}
-                  onSelectSourceUrl={(pickedUrl) => {
-                    const found = displayedSources.find((s) => s?.url === pickedUrl);
-                    if (!found) return;
-                    setYtErrorCode('');
-                    showSwitchToast(`Switching to ${found.label || 'source'}…`, 2800);
-                    handleSelectSource(found);
-                  }}
+                  onSelectSourceUrl={handleYtPickSourceUrl}
+                  onSelectServer={handleSelectMatrixServer}
                   onNextEpisode={canShowNextEpisode ? handleNextEpisodeClick : undefined}
                   onQualitiesChange={(list, cur) => {
                     setYtQualities(list || []);
