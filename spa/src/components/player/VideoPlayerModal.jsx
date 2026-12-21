@@ -3216,7 +3216,24 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   title={request?.seriesTitle || request?.title || 'YouTube'}
                   autoPlay
                   hasAlternatives={Boolean(nextAlt)}
+                  hasNextEpisode={Boolean(canShowNextEpisode)}
+                  sources={displayedSources
+                    .filter((s) => s?.url && !failedUrls.has(s.url))
+                    .slice(0, 20)
+                    .map((s) => ({
+                      url: s.url,
+                      label: s.label || s.name || s.id || 'Source',
+                      current: s.url === activeUrl
+                    }))}
                   style={{ width: '100%', height: '100%' }}
+                  onSelectSourceUrl={(pickedUrl) => {
+                    const found = displayedSources.find((s) => s?.url === pickedUrl);
+                    if (!found) return;
+                    setYtErrorCode('');
+                    showSwitchToast(`Switching to ${found.label || 'source'}…`, 2800);
+                    handleSelectSource(found);
+                  }}
+                  onNextEpisode={canShowNextEpisode ? handleNextEpisodeClick : undefined}
                   onQualitiesChange={(list, cur) => {
                     setYtQualities(list || []);
                     setYtCurrentQuality(cur || 'auto');

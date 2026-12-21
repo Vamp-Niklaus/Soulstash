@@ -89,6 +89,8 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
     title = '',
     autoPlay = true,
     hasAlternatives = false,
+    sources = [],
+    hasNextEpisode = false,
     style,
     onPlaying,
     onPause,
@@ -98,6 +100,8 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
     onError,
     onQualitiesChange,
     onSwitchSource,
+    onSelectSourceUrl,
+    onNextEpisode,
     onClose,
     onDiag
   },
@@ -126,13 +130,16 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
     currentQuality: 'auto'
   });
 
+  const initMetaRef = useRef({ title, hasAlternatives, hasNextEpisode, sources });
+  initMetaRef.current = { title, hasAlternatives, hasNextEpisode, sources };
+
   const cbsRef = useRef({
     onPlaying, onPause, onTimeUpdate, onEnded, onWaiting,
-    onError, onQualitiesChange, onSwitchSource, onClose, onDiag
+    onError, onQualitiesChange, onSwitchSource, onSelectSourceUrl, onNextEpisode, onClose, onDiag
   });
   cbsRef.current = {
     onPlaying, onPause, onTimeUpdate, onEnded, onWaiting,
-    onError, onQualitiesChange, onSwitchSource, onClose, onDiag
+    onError, onQualitiesChange, onSwitchSource, onSelectSourceUrl, onNextEpisode, onClose, onDiag
   };
 
   const videoId = extractYouTubeVideoId(url);
@@ -365,6 +372,10 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
             cbsRef.current.onError?.(code);
           } else if (d.type === 'switchSource') {
             cbsRef.current.onSwitchSource?.();
+          } else if (d.type === 'selectSource') {
+            cbsRef.current.onSelectSourceUrl?.(d.url || '');
+          } else if (d.type === 'nextEpisode') {
+            cbsRef.current.onNextEpisode?.();
           } else if (d.type === 'closed') {
             cbsRef.current.onClose?.(d.reason || 'back');
           } else if (d.type === 'diag') {
@@ -374,10 +385,12 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
 
         await YouTubePlayer.open({
           videoId,
-          title: title || 'YouTube',
+          title: initMetaRef.current.title || 'YouTube',
           autoPlay: Boolean(autoPlay),
           startAt: 0,
-          hasAlternatives: Boolean(hasAlternatives)
+          hasAlternatives: Boolean(initMetaRef.current.hasAlternatives),
+          hasNextEpisode: Boolean(initMetaRef.current.hasNextEpisode),
+          sources: Array.isArray(initMetaRef.current.sources) ? initMetaRef.current.sources : []
         });
       } catch (err) {
         if (!cancelled) {
@@ -392,7 +405,7 @@ export const UnifiedYouTubePlayer = React.forwardRef(function UnifiedYouTubePlay
       try { listenerHandle?.remove?.(); } catch {}
       YouTubePlayer.close().catch(() => {});
     };
-  }, [nativeActive, videoId, title, autoPlay, hasAlternatives]);
+  }, [nativeActive, videoId, autoPlay]);
 
   // =========================================================================
   // Web / Desktop Path: official IFrame API (ZERO overlays inside!)

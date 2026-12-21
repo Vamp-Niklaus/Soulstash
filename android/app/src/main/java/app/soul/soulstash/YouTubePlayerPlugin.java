@@ -88,6 +88,9 @@ public class YouTubePlayerPlugin extends Plugin {
     private static final String ICON_PAUSE = "public/kartoons-icons/2.png";
     private static final String ICON_VOL_UP = "public/kartoons-icons/10.png";
     private static final String ICON_VOL_MUTE = "public/kartoons-icons/11.png";
+    private static final String ICON_NEXT_EP = "public/kartoons-icons/6.png";
+    private static final String ICON_EXPAND = "public/kartoons-icons/13.png";
+    private static final String ICON_COMPRESS = "public/kartoons-icons/15.png";
     private static final String ICON_SETTINGS = "public/kartoons-icons/17.png";
     private static final String ICON_QUALITY = "public/kartoons-icons/18.png";
     private static final String ICON_SKIP_BACK = "public/kartoons-icons/19.png";
@@ -108,6 +111,7 @@ public class YouTubePlayerPlugin extends Plugin {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Deque<String> diagLines = new ArrayDeque<>();
     private final List<QualityItem> availableQualities = new ArrayList<>();
+    private final List<SourceItem> availableSources = new ArrayList<>();
     private final Runnable autoHideRunnable = () -> setChromeVisible(false, false);
 
     private LinearLayout rootLayout;
@@ -130,17 +134,21 @@ public class YouTubePlayerPlugin extends Plugin {
     private ImageView muteIcon;
     private TextView muteFallback;
     private SeekBar seekBar;
+    private SeekBar volumeBar;
+    private TextView qualityLabelView;
 
     private String currentVideoId = "";
     private String currentTitle = "";
     private boolean hasAlternatives = false;
+    private boolean hasNextEpisode = false;
     private boolean bareMode = false;
     private boolean isPlaying = false;
     private boolean isMuted = false;
+    private double currentVolume = 1.0;
     private boolean userSeeking = false;
     private boolean closing = false;
     private boolean chromeVisible = true;
-    private String openPanel = ""; // "", "quality", "settings", "log"
+    private String openPanel = ""; // "", "quality", "sources", "settings", "log"
     private double currentTimeSec = 0;
     private double durationSec = 0;
     private double currentRate = 1.0;
@@ -161,6 +169,17 @@ public class YouTubePlayerPlugin extends Plugin {
         }
     }
 
+    private static class SourceItem {
+        final String url;
+        final String label;
+        final boolean isCurrent;
+        SourceItem(String url, String label, boolean isCurrent) {
+            this.url = url;
+            this.label = label;
+            this.isCurrent = isCurrent;
+        }
+    }
+
     @PluginMethod
     public void open(PluginCall call) {
         final String videoId = sanitizeVideoId(call.getString("videoId", ""));
@@ -168,6 +187,8 @@ public class YouTubePlayerPlugin extends Plugin {
         final boolean autoPlay = Boolean.TRUE.equals(call.getBoolean("autoPlay", true));
         final int startAt = Math.max(0, call.getInt("startAt", 0));
         final boolean alts = Boolean.TRUE.equals(call.getBoolean("hasAlternatives", false));
+        final boolean nextEp = Boolean.TRUE.equals(call.getBoolean("hasNextEpisode", false));
+        final JSArray rawSources = call.getArray("sources");
 
         if (videoId.isEmpty()) {
             call.reject("Missing videoId");
@@ -185,9 +206,11 @@ public class YouTubePlayerPlugin extends Plugin {
             currentVideoId = videoId;
             currentTitle = (title == null || title.trim().isEmpty()) ? "YouTube" : title.trim();
             hasAlternatives = alts;
+            hasNextEpisode = nextEp;
             bareMode = false;
             isPlaying = autoPlay;
             isMuted = false;
+            currentVolume = 1.0;
             currentTimeSec = startAt;
             durationSec = 0;
             currentRate = 1.0;
@@ -195,6 +218,24 @@ public class YouTubePlayerPlugin extends Plugin {
             openPanel = "";
             chromeVisible = true;
             availableQualities.clear();
+            availableSources.clear();
+            try {
+                if (rawSources != null) {
+                    for (int i = 0; i < rawSources.length(); i++) {
+                        JSONObject s = rawSources.optJSONObject(i);
+                        if (s == null) continue;
+                        String u = s.optString("url", "");
+                        String l = s.optString("label", "Source");
+                        boolean cur = s.optBoolean("current", false);
+                        if (!u.isEmpty()) availableSources.add(new SourceItem(u, l, cur));
+                    }
+                }
+            } catch (Exception ignored) {}
+            if (!availableSources.isEmpty()) {
+                for (SourceItem si : availableSources) {
+                    if (!si.isCurrent) { hasAlternatives = true; break; }
+                }
+            }
             diagLines.clear();
 
             if (activity instanceof MainActivity) {
@@ -334,6 +375,14 @@ public class YouTubePlayerPlugin extends Plugin {
                         float dy = Math.abs(ev.getRawY() - downY);
                         boolean isTap = dt < 280 && dx < dp(ctx, 18) && dy < dp(ctx, 18);
                         if (isTap && isTouchInsideVideoBand(ev.getRawY())) {
+                            // Always cancel ytWebView's pending ACTION_DOWN so consuming ACTION_UP never leaves
+                            // YouTube stuck in "Hold for 2x" touch mode!
+                            MotionEvent cancel = MotionEvent.obtain(
+                                    ev.getDownTime(), ev.getEventTime(), MotionEvent.ACTION_CANCEL,
+                                    ev.getX(), ev.getY(), 0);
+                            super.dispatchTouchEvent(cancel);
+                            cancel.recycle();
+
                             long now = SystemClock.uptimeMillis();
                             float w = Math.max(1f, getWidth());
                             if (now - lastTapMs < 300 && Math.abs(ev.getRawX() - lastTapX) < w * 0.25f) {
@@ -446,17 +495,40 @@ public class YouTubePlayerPlugin extends Plugin {
         titleView.setText(formatTitle());
         topBar.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // Quality icon button (18.png)
-        View qBtn = makeImageIconBtn(ctx, ICON_QUALITY, "HD", 34, 20, null, null);
-        qBtn.setContentDescription("Quality");
-        qBtn.setOnClickListener(v -> togglePanel("quality"));
-        topBar.addView(qBtn, marginLp(dp(ctx, 4), 0, dp(ctx, 2), 0));
+        // Quality icon button (18.png) + compact live label (e.g. 720p)
+        LinearLayout qWrap = new LinearLayout(ctx);
+        qWrap.setOrientation(LinearLayout.HORIZONTAL);
+        qWrap.setGravity(Gravity.CENTER_VERTICAL);
+        qWrap.setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 8), dp(ctx, 4));
+        qWrap.setBackground(makeFocusableBg(ctx, COLOR_SURFACE, Color.parseColor("#33FFFFFF")));
+        qWrap.setClickable(true);
+        qWrap.setFocusable(true);
+        qWrap.setContentDescription("Quality");
+        ImageView qIv = new ImageView(ctx);
+        qIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        qIv.setColorFilter(COLOR_TEXT, PorterDuff.Mode.SRC_IN);
+        Bitmap qBmp = loadAssetBitmap(ctx, ICON_QUALITY);
+        if (qBmp != null) {
+            qIv.setImageBitmap(qBmp);
+            qWrap.addView(qIv, marginLpSize(dp(ctx, 16), dp(ctx, 16), 0, 0, dp(ctx, 4), 0));
+        }
+        qualityLabelView = new TextView(ctx);
+        qualityLabelView.setText("Auto");
+        qualityLabelView.setTextColor(COLOR_TEXT);
+        qualityLabelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        qualityLabelView.setTypeface(Typeface.DEFAULT_BOLD);
+        qWrap.addView(qualityLabelView);
+        qWrap.setOnClickListener(v -> togglePanel("quality"));
+        topBar.addView(qWrap, marginLp(dp(ctx, 4), 0, dp(ctx, 4), 0));
 
-        // Switch source / Servers icon button (29.png) when alternatives exist
+        // Sources button (29.png) opens full real Soulstash source list in bottom bar
         if (hasAlternatives) {
             View srcBtn = makeImageIconBtn(ctx, ICON_SOURCES, "⇄", 34, 20, null, null);
-            srcBtn.setContentDescription("Switch source");
-            srcBtn.setOnClickListener(v -> emitSwitchSource());
+            srcBtn.setContentDescription("Sources");
+            srcBtn.setOnClickListener(v -> {
+                if (!availableSources.isEmpty()) togglePanel("sources");
+                else emitSwitchSource();
+            });
             topBar.addView(srcBtn, marginLp(dp(ctx, 2), 0, dp(ctx, 2), 0));
         }
 
@@ -711,9 +783,68 @@ public class YouTubePlayerPlugin extends Plugin {
             isMuted = !isMuted;
             updateMuteIcon();
             execPlayerJs("window.__ssYt && window.__ssYt.mute(" + (isMuted ? "true" : "false") + ");");
+            if (volumeBar != null) volumeBar.setProgress(isMuted ? 0 : (int) Math.round(currentVolume * 100));
             scheduleAutoHide();
         });
-        transport.addView(muteBtn, marginLp(dp(ctx, 4), 0, 0, 0));
+        transport.addView(muteBtn, marginLp(dp(ctx, 4), 0, dp(ctx, 2), 0));
+
+        // Compact ONE UI volume slider
+        volumeBar = new SeekBar(ctx);
+        volumeBar.setMax(100);
+        volumeBar.setProgress(100);
+        volumeBar.setProgressTintList(ColorStateList.valueOf(COLOR_TEXT));
+        volumeBar.setThumbTintList(ColorStateList.valueOf(COLOR_TEXT));
+        volumeBar.setProgressBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#4DFFFFFF")));
+        volumeBar.setFocusable(true);
+        volumeBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                currentVolume = Math.max(0.0, Math.min(1.0, progress / 100.0));
+                isMuted = progress <= 0;
+                updateMuteIcon();
+                execPlayerJs("window.__ssYt && window.__ssYt.volume(" + currentVolume + ");");
+                execPlayerJs("window.__ssYt && window.__ssYt.mute(" + (isMuted ? "true" : "false") + ");");
+                scheduleAutoHide();
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) { mainHandler.removeCallbacks(autoHideRunnable); }
+            @Override public void onStopTrackingTouch(SeekBar sb) { scheduleAutoHide(); }
+        });
+        transport.addView(volumeBar, marginLpSize(dp(ctx, 68), dp(ctx, 22), 0, 0, dp(ctx, 6), 0));
+
+        // Next episode button (6.png + "Next") matching DirectVideoControls
+        if (hasNextEpisode) {
+            LinearLayout nextWrap = new LinearLayout(ctx);
+            nextWrap.setOrientation(LinearLayout.HORIZONTAL);
+            nextWrap.setGravity(Gravity.CENTER_VERTICAL);
+            nextWrap.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4));
+            nextWrap.setBackground(makeFocusableBg(ctx, COLOR_SURFACE, Color.parseColor("#33FFFFFF")));
+            nextWrap.setClickable(true);
+            nextWrap.setFocusable(true);
+            nextWrap.setContentDescription("Next episode");
+            ImageView nIv = new ImageView(ctx);
+            nIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            nIv.setColorFilter(COLOR_TEXT, PorterDuff.Mode.SRC_IN);
+            Bitmap nBmp = loadAssetBitmap(ctx, ICON_NEXT_EP);
+            if (nBmp != null) {
+                nIv.setImageBitmap(nBmp);
+                nextWrap.addView(nIv, marginLpSize(dp(ctx, 14), dp(ctx, 14), 0, 0, dp(ctx, 4), 0));
+            }
+            TextView nTxt = new TextView(ctx);
+            nTxt.setText("Next");
+            nTxt.setTextColor(COLOR_TEXT);
+            nTxt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            nTxt.setTypeface(Typeface.DEFAULT_BOLD);
+            nextWrap.addView(nTxt);
+            nextWrap.setOnClickListener(v -> emitNextEpisode());
+            transport.addView(nextWrap, marginLp(0, 0, dp(ctx, 6), 0));
+        }
+
+        // Collapse/Hide chrome icon (15.png) for instant unobstructed cinema view
+        View hideBarsBtn = makeImageIconBtn(ctx, ICON_COMPRESS, "⤢", 34, 18, null, null);
+        hideBarsBtn.setContentDescription("Hide controls");
+        hideBarsBtn.setOnClickListener(v -> setChromeVisible(false, false));
+        transport.addView(hideBarsBtn);
 
         bottomBar.addView(transport, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -790,6 +921,7 @@ public class YouTubePlayerPlugin extends Plugin {
                     TextView chip = makeChip(ctx, qi.label, active);
                     chip.setOnClickListener(v -> {
                         currentQuality = qi.id;
+                        updateQualityLabel();
                         execPlayerJs("window.__ssYt && window.__ssYt.quality('" + qi.id + "');");
                         openPanel = "";
                         renderSubPanel();
@@ -797,6 +929,22 @@ public class YouTubePlayerPlugin extends Plugin {
                     });
                     subPanel.addView(chip, marginLp(0, 0, dp(ctx, 6), 0));
                 }
+            }
+        } else if ("sources".equals(openPanel)) {
+            TextView lbl = makePanelLabel(ctx, "SOURCES");
+            subPanel.addView(lbl, marginLp(0, 0, dp(ctx, 8), 0));
+            for (SourceItem si : availableSources) {
+                TextView chip = makeChip(ctx, si.label, si.isCurrent);
+                chip.setOnClickListener(v -> {
+                    if (si.isCurrent) {
+                        openPanel = "";
+                        renderSubPanel();
+                        scheduleAutoHide();
+                    } else {
+                        emitSelectSourceUrl(si.url);
+                    }
+                });
+                subPanel.addView(chip, marginLp(0, 0, dp(ctx, 6), 0));
             }
         } else if ("settings".equals(openPanel)) {
             TextView lbl = makePanelLabel(ctx, "SPEED");
@@ -900,6 +1048,35 @@ public class YouTubePlayerPlugin extends Plugin {
         destroyPlayerInternal("switch", false);
     }
 
+    private void emitSelectSourceUrl(String url) {
+        JSObject data = new JSObject();
+        data.put("type", "selectSource");
+        data.put("url", url);
+        data.put("currentTime", currentTimeSec);
+        notifyListeners("ytEvent", data);
+        destroyPlayerInternal("selectSource", false);
+    }
+
+    private void emitNextEpisode() {
+        JSObject data = new JSObject();
+        data.put("type", "nextEpisode");
+        data.put("currentTime", currentTimeSec);
+        notifyListeners("ytEvent", data);
+        destroyPlayerInternal("nextEpisode", false);
+    }
+
+    private void updateQualityLabel() {
+        if (qualityLabelView == null) return;
+        String lbl = "Auto";
+        for (QualityItem qi : availableQualities) {
+            if (qi.id.equals(currentQuality)) {
+                lbl = qi.label;
+                break;
+            }
+        }
+        qualityLabelView.setText(lbl);
+    }
+
     private void destroyPlayerInternal(String closeReason, boolean emitClosed) {
         if (closing && closeReason == null) return;
         closing = true;
@@ -941,6 +1118,8 @@ public class YouTubePlayerPlugin extends Plugin {
         muteIcon = null;
         muteFallback = null;
         seekBar = null;
+        volumeBar = null;
+        qualityLabelView = null;
 
         if (emitClosed) {
             JSObject data = new JSObject();
@@ -1100,6 +1279,7 @@ public class YouTubePlayerPlugin extends Plugin {
                             }
                         }
                         currentQuality = cur;
+                        updateQualityLabel();
                         ev.put("current", cur);
                         ev.put("levels", jsLevels);
                         if ("quality".equals(openPanel)) renderSubPanel();
@@ -1132,17 +1312,19 @@ public class YouTubePlayerPlugin extends Plugin {
                 + "<div id=\"p\"></div>\n"
                 + "<script>\n"
                 + "var player=null,ready=false,lastCt=-1,lastDur=-1,lastPs=-99,lastQ='';\n"
+                + "window.__ssTargetRate=1;\n"
                 + "var QL={auto:'Auto',highres:'4K+',hd2160:'2160p',hd1440:'1440p',hd1080:'1080p',hd720:'720p',large:'480p',medium:'360p',small:'240p',tiny:'144p'};\n"
                 + "function emit(obj){try{if(window.SSYT&&window.SSYT.postMessage)window.SSYT.postMessage(JSON.stringify(obj));}catch(e){}}\n"
                 + "function getSrc(){try{var f=player&&player.getIframe&&player.getIframe();return f?f.src:'';}catch(e){return '';}}\n"
+                + "function enforceRate(){try{if(player&&player.getPlaybackRate&&Math.abs(Number(player.getPlaybackRate())-window.__ssTargetRate)>0.01){player.setPlaybackRate(window.__ssTargetRate);}}catch(e){}}\n"
                 + "function syncQ(){try{if(!player||!player.getAvailableQualityLevels)return;var lv=player.getAvailableQualityLevels()||[];if(!lv.length)return;var cur=String(player.getPlaybackQuality()||'auto');var m=['auto'].concat(lv.filter(function(q){return q&&q!=='auto';}));var k=m.join(',')+'|'+cur;if(k===lastQ)return;lastQ=k;emit({type:'qualities',current:cur,levels:m.map(function(q){return {id:q,label:QL[q]||q};})});}catch(e){}}\n"
                 + "window.__ssYt={\n"
-                + "  play:function(){try{player&&player.playVideo();}catch(e){}},\n"
+                + "  play:function(){try{player&&player.playVideo();enforceRate();}catch(e){}},\n"
                 + "  pause:function(){try{player&&player.pauseVideo();}catch(e){}},\n"
                 + "  seek:function(t){try{player&&player.seekTo(Math.max(0,Number(t)||0),true);}catch(e){}},\n"
                 + "  volume:function(v){try{player&&player.setVolume(Math.max(0,Math.min(100,Math.round((Number(v)||0)*100))));}catch(e){}},\n"
                 + "  mute:function(m){try{if(m)player&&player.mute();else player&&player.unMute();}catch(e){}},\n"
-                + "  rate:function(r){try{player&&player.setPlaybackRate(Number(r)||1);}catch(e){}},\n"
+                + "  rate:function(r){try{var next=Number(r)||1;window.__ssTargetRate=next;player&&player.setPlaybackRate(next);}catch(e){}},\n"
                 + "  quality:function(q){try{if(!player)return;if(q==='auto')player.setPlaybackQuality('default');else{if(player.setPlaybackQualityRange)player.setPlaybackQualityRange(q,q);player.setPlaybackQuality(q);}setTimeout(syncQ,250);}catch(e){}}\n"
                 + "};\n"
                 + "function onYouTubeIframeAPIReady(){\n"
@@ -1150,13 +1332,14 @@ public class YouTubePlayerPlugin extends Plugin {
                 + "    width:'100%',height:'100%',videoId:'" + safeVid + "',\n"
                 + "    playerVars:{autoplay:" + (autoPlay ? 1 : 0) + ",controls:0,playsinline:1,rel:0,modestbranding:1,iv_load_policy:3,start:" + startAt + ",origin:'" + safeOrigin + "'},\n"
                 + "    events:{\n"
-                + "      onReady:function(e){ready=true;var d=Number(e.target.getDuration()||0);lastDur=d;emit({type:'ready',duration:d,referrer:document.referrer||'',iframeSrc:getSrc()});syncQ();if(" + (autoPlay ? "true" : "false") + ")try{e.target.playVideo();}catch(x){}},\n"
+                + "      onReady:function(e){ready=true;var d=Number(e.target.getDuration()||0);lastDur=d;enforceRate();emit({type:'ready',duration:d,referrer:document.referrer||'',iframeSrc:getSrc()});syncQ();if(" + (autoPlay ? "true" : "false") + ")try{e.target.playVideo();}catch(x){}},\n"
+                + "      onPlaybackRateChange:function(){enforceRate();},\n"
                 + "      onPlaybackQualityChange:function(){syncQ();},\n"
-                + "      onStateChange:function(e){var s=e.data;if(s===1){syncQ();emit({type:'state',state:'playing',duration:Number(player.getDuration()||0),currentTime:Number(player.getCurrentTime()||0)});}else if(s===2){emit({type:'state',state:'paused',currentTime:Number(player.getCurrentTime()||0)});}else if(s===3){emit({type:'state',state:'buffering'});}else if(s===0){emit({type:'state',state:'ended'});}},\n"
+                + "      onStateChange:function(e){var s=e.data;if(s===1){enforceRate();syncQ();emit({type:'state',state:'playing',duration:Number(player.getDuration()||0),currentTime:Number(player.getCurrentTime()||0)});}else if(s===2){emit({type:'state',state:'paused',currentTime:Number(player.getCurrentTime()||0)});}else if(s===3){emit({type:'state',state:'buffering'});}else if(s===0){emit({type:'state',state:'ended'});}},\n"
                 + "      onError:function(e){var ct=0;try{ct=Number(player.getCurrentTime()||0);}catch(x){}emit({type:'error',code:e&&e.data,currentTime:ct,referrer:document.referrer||'',iframeSrc:getSrc()});}\n"
                 + "    }\n"
                 + "  });\n"
-                + "  setInterval(function(){if(!ready||!player)return;try{var ct=Number(player.getCurrentTime()||0);var d=Number(player.getDuration()||0);var ps=Number(player.getPlayerState());if(ps!==lastPs||Math.abs(ct-lastCt)>=0.4||(d>0&&Math.abs(d-lastDur)>0.5)){lastPs=ps;lastCt=ct;lastDur=d;emit({type:'time',currentTime:ct,duration:d,state:ps});}}catch(e){}},500);\n"
+                + "  setInterval(function(){if(!ready||!player)return;try{var ct=Number(player.getCurrentTime()||0);var d=Number(player.getDuration()||0);var ps=Number(player.getPlayerState());if(ps===1)enforceRate();if(ps!==lastPs||Math.abs(ct-lastCt)>=0.4||(d>0&&Math.abs(d-lastDur)>0.5)){lastPs=ps;lastCt=ct;lastDur=d;emit({type:'time',currentTime:ct,duration:d,state:ps});}}catch(e){}},500);\n"
                 + "}\n"
                 + "</script>\n"
                 + "<script src=\"https://www.youtube.com/iframe_api\" onerror=\"emit({type:'error',code:'api_load_failed',currentTime:0,referrer:document.referrer||'',iframeSrc:''})\"></script>\n"
@@ -1327,6 +1510,12 @@ public class YouTubePlayerPlugin extends Plugin {
     private static LinearLayout.LayoutParams marginLp(int l, int t, int r, int b) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(l, t, r, b);
+        return lp;
+    }
+
+    private static LinearLayout.LayoutParams marginLpSize(int w, int h, int l, int t, int r, int b) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, h);
         lp.setMargins(l, t, r, b);
         return lp;
     }
