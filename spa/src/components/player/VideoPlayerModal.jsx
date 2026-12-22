@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { SESSION_SCRAPED } from '../../utils/constants.js';
 import { isDirectMediaUrl } from '../../utils/formatters.js';
 import { DirectVideoControls } from './DirectVideoControls.jsx';
+import { useCastState } from './castService.js';
 import { UnifiedYouTubePlayer, extractYouTubeVideoId } from './UnifiedYouTubePlayer.jsx';
 import { YouTubePlayerChrome } from './YouTubePlayerChrome.jsx';
 import { PlayerGestureHud, playerStageStyle, playerTap as NativeTap, playerZoom as ZoomPlugin, usePlayerGestures } from './playerGestures.jsx';
@@ -127,6 +128,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const manualSelectionPendingRef = useRef(false);
   const [brokenServerIds, setBrokenServerIds] = useState(() => new Set());
   const [manualFailNotice, setManualFailNotice] = useState(null);
+  const castState = useCastState();
+  const isCastActive = Boolean(castState.connected);
+  useEffect(() => {
+    if (!isCastActive) return;
+    try { directVideoRef.current?.pause?.(); } catch {}
+  }, [isCastActive]);
   const [startupStatusMsg, setStartupStatusMsg] = useState('');
   const [ytQualities, setYtQualities] = useState([]);
   const [ytCurrentQuality, setYtCurrentQuality] = useState('auto');
@@ -2807,7 +2814,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       video.load();
       safePlay(video);
       const plainWatchdog = window.setTimeout(() => {
-        if (video.paused) return;
+        if (video.paused || isCastActive) return;
         if (hasPlayedOnceRef.current && !manualSelectionPendingRef.current) return;
         if (video.readyState < 2 && video.currentTime === 0) handleDirectStuckRef.current?.('mp4-timeout');
       }, 14000);
@@ -2877,7 +2884,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // Deadlock watchdog: runs ONLY before first playback (or after a manual switch pending start).
   // Never fires while paused or after playback has already started once!
   useEffect(() => {
-    if (!unifiedOverrideUrl || isDirectVideoPlaying || isYouTubeActive) return undefined;
+    if (!unifiedOverrideUrl || isDirectVideoPlaying || isYouTubeActive || isCastActive) return undefined;
     if (hasPlayedOnceRef.current && !manualSelectionPendingRef.current) return undefined;
     const t = window.setTimeout(() => {
       const v = directVideoRef.current;
@@ -3479,14 +3486,15 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           <div ref={directWrapRef} className="relative flex h-full w-full items-center justify-center bg-black">
             <div
               className="relative w-full overflow-hidden"
-              style={isAndroidViewport ? { aspectRatio: '16 / 9', maxHeight: '100%' } : { height: '100%' }}
+              style={isCastActive ? { height: '100%' } : (isAndroidViewport ? { aspectRatio: '16 / 9', maxHeight: '100%' } : { height: '100%' })}
             >
               <video
                 ref={directVideoRef}
                 controls={false}
                 tabIndex={0}
-                autoPlay
+                autoPlay={!isCastActive}
                 playsInline
+                style={isCastActive ? { opacity: 0, pointerEvents: 'none' } : undefined}
                 onFocus={() => {
                   focusZoneRef.current = 'playback';
                   playerFocusTargetRef.current = 'iframe';

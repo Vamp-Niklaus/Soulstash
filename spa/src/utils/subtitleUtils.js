@@ -130,13 +130,14 @@ export function inferSubtitleLabel(sub) {
 
   const fmt = inferSubtitleFormat(rawUrl, sub?.format);
   const hay = `${rawLabel} ${rawUrl}`.toLowerCase();
+  const base = langName || (isGenericLabel(rawLabel) ? 'Unknown' : rawLabel);
   const tags = [];
   if (sub?.hearingImpaired || /\b(sdh|cc|hi|hearing[\s_-]*impaired)\b/i.test(hay)) tags.push('CC');
   if (/\bforced\b/i.test(hay)) tags.push('Forced');
   if (fmt && fmt !== 'VTT') tags.push(fmt);
 
-  const base = langName || (isGenericLabel(rawLabel) ? 'Unknown' : rawLabel);
-  return tags.length ? `${base} · ${tags.join(' ')}` : base;
+  const uniqueTags = tags.filter((t) => !new RegExp(`\\b${t}\\b`, 'i').test(base));
+  return uniqueTags.length ? `${base} · ${uniqueTags.join(' ')}` : base;
 }
 
 function parseCueTime(str) {

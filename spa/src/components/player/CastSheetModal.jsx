@@ -180,6 +180,7 @@ export function CastSheetModal({
         subtitles
       });
       toast(`Casting to ${dev.name}`);
+      onClose?.();
     } catch (err) {
       toast(err?.message || 'Cast failed', 'error');
     } finally {

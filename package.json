@@ -1,6 +1,6 @@
 {
   "name": "soulstash-movie-app",
-  "version": "5.0.0-alpha.26",
+  "version": "5.0.0-alpha.27",
   "description": "Movie streaming app with collections",
   "main": "server.js",
   "scripts": {

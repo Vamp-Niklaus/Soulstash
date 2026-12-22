@@ -7,7 +7,19 @@ import { resolveProviderConfig } from './providerMatrix.js';
 import { fetchOnlineSubtitles, inferSubtitleLabel, isFakeSubtitleCue, isFakeSubtitleUrl, parseSubtitleCues } from '../../utils/subtitleUtils.js';
 import { Capacitor } from '@capacitor/core';
 import { CastIcon, CastSheetModal } from './CastSheetModal.jsx';
-import { castCurrentMedia, useCastState } from './castService.js';
+import {
+  castCurrentMedia,
+  castDisconnect,
+  castPause,
+  castPlay,
+  castSeek,
+  castSetMuted,
+  castSetSubtitle,
+  castSetVolume,
+  normalizeCastSubtitles,
+  useCastState
+} from './castService.js';
+import { toast } from '../../utils/toast.js';
 
 const isNative = Capacitor.isNativePlatform();
 const compact = isNative;
@@ -126,6 +138,7 @@ function readFavSource() {
 
 export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, activeProviderId = '', manualFailNotice = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '' }) {
   const castState = useCastState();
+  const isCasting = Boolean(castState.connected);
   const [castOpen, setCastOpen] = useState(false);
   const lastCastKeyRef = useRef('');
   const [brightnessPct, setBrightnessPct] = useState(100);
@@ -239,7 +252,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
   const [menu, setMenu] = useState(null);
   const [wakeTick, setWakeTick] = useState(0);
   const [visible, setVisible] = useState(true);
-  const shown = controlChrome ? (chromeOpen || Boolean(menu)) : visible;
+  const shown = isCasting ? true : (controlChrome ? (chromeOpen || Boolean(menu)) : visible);
   const [aspectIndex, setAspectIndex] = useState(0);
   const [autoNext, setAutoNext] = useState(readAutoNext);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -478,8 +491,57 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
 
   const el = () => videoRef.current;
 
-  const togglePlay = () => { const v = el(); if (v) togglePlayEl(v); };
-  const skip = (delta) => { const v = el(); if (v) seekVideo(v, delta); };
+  const uiSnap = isCasting
+    ? {
+        paused: castState.state !== 'playing',
+        time: Number(castState.position) || 0,
+        duration: Number(castState.duration) || 0,
+        buffered: 0,
+        seeking: castState.state === 'buffering' || castState.state === 'connecting',
+        waiting: castState.state === 'buffering' || castState.state === 'connecting',
+        volume: Number.isFinite(Number(castState.volume)) ? Number(castState.volume) : 1,
+        muted: Boolean(castState.muted),
+        rate: snap.rate,
+        loop: snap.loop
+      }
+    : snap;
+
+  const handleStopCast = async () => {
+    try {
+      const res = await castDisconnect();
+      const resumeAt = Number(res?.lastPosition ?? castState.position ?? 0);
+      const vEl = el();
+      if (vEl) {
+        if (Number.isFinite(resumeAt) && resumeAt >= 1) {
+          try { vEl.currentTime = resumeAt; } catch {}
+        }
+        vEl.play?.().catch?.(() => {});
+      }
+      toast('Disconnected from TV');
+    } catch (err) {
+      toast(err?.message || 'Could not disconnect', 'error');
+    }
+  };
+
+  const togglePlay = () => {
+    if (isCasting) {
+      if (castState.state === 'playing') castPause();
+      else castPlay();
+      return;
+    }
+    const v = el();
+    if (v) togglePlayEl(v);
+  };
+  const skip = (delta) => {
+    if (isCasting) {
+      const dur = Number(castState.duration) || 0;
+      const next = Math.max(0, (Number(castState.position) || 0) + delta);
+      castSeek(dur > 0 ? Math.min(dur, next) : next);
+      return;
+    }
+    const v = el();
+    if (v) seekVideo(v, delta);
+  };
 
   const commitSeek = () => {
     window.clearTimeout(scrubTimer.current);
@@ -487,6 +549,10 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     if (target === null) return;
     scrubRef.current = null;
     setScrub(null);
+    if (isCasting) {
+      castSeek(target);
+      return;
+    }
     const v = el();
     if (v) seekTo(v, target, hlsRef?.current);
   };
@@ -507,6 +573,14 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       previewSeek(n);
       return;
     }
+    if (isCasting) {
+      castSeek(n);
+      scrubRef.current = null;
+      setScrub(n);
+      window.clearTimeout(scrubTimer.current);
+      scrubTimer.current = window.setTimeout(() => setScrub(null), 600);
+      return;
+    }
     const v = el();
     if (v) seekTo(v, n, hlsRef?.current);
     scrubRef.current = null;
@@ -520,15 +594,24 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     commitSeek();
   };
   const toggleMute = () => {
+    if (isCasting) {
+      castSetMuted(!castState.muted);
+      return;
+    }
     const v = el();
     if (!v) return;
     v.muted = !v.muted;
     saveVolumePref(v);
   };
   const setVolume = (value) => {
+    const next = Math.max(0, Math.min(1, Number(value)));
+    if (isCasting) {
+      castSetMuted(next === 0);
+      castSetVolume(next);
+      return;
+    }
     const v = el();
     if (!v) return;
-    const next = Number(value);
     v.volume = next;
     v.muted = next === 0;
     saveVolumePref(v);
@@ -691,7 +774,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       if (!u || seenUrls.has(u) || isFakeSubtitleUrl(s?.url || u)) continue;
       seenUrls.add(u);
       const lbl = s.isOnline ? s.label : inferSubtitleLabel(s);
-      out.push({ key: u, label: lbl, url: u, track: null, isOnline: Boolean(s.isOnline) });
+      out.push({ key: u, label: lbl, url: u, rawUrl: s?.url || u, track: null, isOnline: Boolean(s.isOnline) });
     }
     subtitleTracks.forEach((t, i) => {
       const lbl = inferSubtitleLabel({ label: t.label, language: t.language });
@@ -800,6 +883,10 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
               setSelectedSubUrl('');
               setSelectedSubCues([]);
               subtitleTracks.forEach((t) => { t.mode = 'disabled'; });
+              if (isCasting) {
+                castSetSubtitle(-1).catch(() => {});
+                toast('TV Subtitles: Off');
+              }
             }
           },
           ...activeSubItems.map((it) => ({
@@ -809,6 +896,17 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
             keepOpen: true,
             onSelect: () => {
               setSelectedSubUrl(it.key);
+              if (isCasting) {
+                const castList = normalizeCastSubtitles(castSubtitlesList);
+                const idx = castList.findIndex((c) => c.url === it.url || (it.rawUrl && c.url === it.rawUrl));
+                if (idx >= 0) {
+                  castSetSubtitle(idx).catch(() => {});
+                  toast(`TV Subtitles: ${it.label}`);
+                } else {
+                  toast('Load subtitles on TV by re-selecting server', 'info');
+                }
+                return;
+              }
               if (it.track) {
                 subtitleTracks.forEach((x) => { x.mode = x === it.track ? 'hidden' : 'disabled'; });
               } else {
@@ -1052,9 +1150,9 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
   };
   const openMenu = menus[menu];
 
-  const volIcon = (snap.muted || snap.volume === 0)
+  const volIcon = (uiSnap.muted || uiSnap.volume === 0)
     ? KARTOONS_ICONS.volumeMute
-    : snap.volume < 0.5
+    : uiSnap.volume < 0.5
     ? KARTOONS_ICONS.volumeDown
     : KARTOONS_ICONS.volumeUp;
 
@@ -1064,9 +1162,11 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       data-direct-player="true"
       className="absolute inset-0 z-10 flex flex-col justify-between select-none"
       style={{
-        background: shown
-          ? 'linear-gradient(to bottom, rgba(0,0,0,0.7) 0%, rgba(0,0,0,0) 20%, rgba(0,0,0,0) 80%, rgba(0,0,0,0.7) 100%)'
-          : 'transparent',
+        background: isCasting
+          ? 'linear-gradient(to bottom, rgba(6,8,12,0.88) 0%, rgba(8,10,16,0.72) 45%, rgba(6,8,12,0.92) 100%)'
+          : shown
+            ? 'linear-gradient(to bottom, rgba(0,0,0,0.7) 0%, rgba(0,0,0,0) 20%, rgba(0,0,0,0) 80%, rgba(0,0,0,0.7) 100%)'
+            : 'transparent',
         transition: 'background 0.3s ease',
         touchAction: gestureBind ? 'none' : undefined
       }}
@@ -1091,16 +1191,27 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
         if (e.target === e.currentTarget && pointerTypeRef.current !== 'touch' && !menu) onToggleFullscreen?.();
       }}
     >
-      {/* Row 0: Kartoons top header — "Paused | Title" & Subtitles / Quality / Settings */}
+      {/* Dimmed poster backdrop in TV Cast Remote mode (no local video rendered!) */}
+      {isCasting && castPosterCandidate && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 -z-10 bg-cover bg-center opacity-25"
+          style={{ backgroundImage: `url("${castPosterCandidate}")`, filter: 'blur(14px) scale(1.08)' }}
+        />
+      )}
+
+      {/* Row 0: Kartoons top header — "Paused | Title" & Subtitles / Audio / Quality / Servers / Sources / Cast / Stop Cast / Settings */}
       <div
         data-direct-row="0"
         className={`flex items-center justify-between gap-2 p-2 sm:p-2.5 transition-opacity duration-300 ${shown ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
       >
         <div
-          className="min-w-0 max-w-[65%] sm:max-w-[70%] truncate pr-2 text-sm sm:text-base font-semibold text-white"
+          className="min-w-0 max-w-[55%] sm:max-w-[65%] truncate pr-2 text-sm sm:text-base font-semibold text-white"
           style={{ textShadow: '0 0 4px rgba(0, 0, 0, 0.8)' }}
         >
-          {snap.paused ? 'Paused' : 'Playing'} | {title}
+          {isCasting
+            ? `${uiSnap.paused ? 'Paused on' : 'Casting to'} ${castState.deviceName} | ${title}`
+            : `${uiSnap.paused ? 'Paused' : 'Playing'} | ${title}`}
         </div>
         <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           <button
@@ -1161,6 +1272,22 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
               onClick={() => setMenu(menu === 'sources' ? null : 'sources')}
             >
               <i className="fas fa-layer-group text-sm sm:text-base text-white" />
+            </button>
+          )}
+          {isCasting && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleStopCast();
+              }}
+              aria-label="Stop casting"
+              title="Stop casting & continue on phone"
+              className="flex h-7 sm:h-8 shrink-0 items-center gap-1 rounded-full border border-rose-500/45 bg-rose-500/20 px-2.5 text-[10px] sm:text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-500/35 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+            >
+              <i className="fas fa-stop text-[9px]" />
+              <span>Stop</span>
             </button>
           )}
           <button
@@ -1328,24 +1455,24 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           />
         </button>
 
-        {!(snap.waiting && (snap.paused || snap.time < 0.15)) ? (
+        {!(uiSnap.waiting && (uiSnap.paused || uiSnap.time < 0.15)) ? (
           <button
             ref={centerPlayBtnRef}
             type="button"
             onClick={togglePlay}
-            aria-label={snap.paused ? 'Play' : 'Pause'}
-            className={`flex h-14 w-14 sm:h-20 sm:w-20 items-center justify-center rounded-full transition-transform hover:scale-120 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${shown ? 'pointer-events-auto' : 'pointer-events-none'}`}
+            aria-label={uiSnap.paused ? 'Play' : 'Pause'}
+            className={`flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-full transition-transform hover:scale-120 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] ${shown ? 'pointer-events-auto' : 'pointer-events-none'}`}
             style={{ filter: 'drop-shadow(0 0 8px rgba(0, 0, 0, 0.75))' }}
           >
             <img
-              src={snap.paused ? KARTOONS_ICONS.play : KARTOONS_ICONS.pause}
-              alt={snap.paused ? 'play' : 'pause'}
-              className="h-10 w-10 sm:h-12 sm:w-12 object-contain"
+              src={uiSnap.paused ? KARTOONS_ICONS.play : KARTOONS_ICONS.pause}
+              alt={uiSnap.paused ? 'play' : 'pause'}
+              className="h-11 w-11 sm:h-12 sm:w-12 object-contain"
               style={{ filter: 'brightness(0) invert(1)' }}
             />
           </button>
         ) : (
-          <div className="h-14 w-14 sm:h-20 sm:w-20" />
+          <div className="h-16 w-16 sm:h-20 sm:w-20" />
         )}
 
         <button
@@ -1418,12 +1545,35 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           </div>
         </div>
       )}
+      {/* Left-edge Brightness quick slider while casting on mobile */}
+      {isCasting && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="pointer-events-auto absolute left-2.5 top-1/2 z-20 flex -translate-y-1/2 flex-col items-center gap-2 rounded-full border border-white/12 bg-black/55 px-1.5 py-2.5 backdrop-blur-sm"
+        >
+          <i className="fas fa-sun text-[10px] text-amber-300" aria-hidden="true" />
+          <input
+            type="range"
+            aria-label="Brightness"
+            min={30}
+            max={100}
+            step={5}
+            value={brightnessPct}
+            onChange={(e) => setBrightnessPct(Number(e.target.value))}
+            className="h-20 w-1.5 cursor-pointer accent-amber-300"
+            style={{ writingMode: 'vertical-lr', direction: 'rtl' }}
+          />
+          <span className="text-[9px] font-mono text-white/75">{brightnessPct}%</span>
+        </div>
+      )}
+
       {/* Buffering overlay with running.gif + live switch status (never shown while time is advancing unless switching) */}
-      {((snap.waiting && (snap.paused || snap.time < 0.15)) || Boolean(statusText)) && (
+      {((uiSnap.waiting && (isCasting || uiSnap.paused || uiSnap.time < 0.15)) || Boolean(statusText)) && (
         <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5 p-3 text-center">
           <img src={KARTOONS_ICONS.buffering} alt="Buffering..." className="h-[60px] sm:h-[80px] w-auto object-contain" />
           <div className="text-[10px] sm:text-[11px] font-medium text-white max-w-[260px]" style={{ textShadow: '0 0 4px rgba(0,0,0,0.8)' }}>
-            {statusText || 'Buffering...'}
+            {statusText || (isCasting ? (castState.state === 'connecting' ? 'Connecting to TV…' : 'Buffering on TV…') : 'Buffering...')}
           </div>
         </div>
       )}
@@ -1446,7 +1596,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           className="group relative mb-2 flex h-5 items-center cursor-pointer"
           onMouseMove={(e) => {
             const rect = seekWrapRef.current?.getBoundingClientRect();
-            const dur = snap.duration || 0;
+            const dur = uiSnap.duration || 0;
             if (!rect || !dur) return;
             const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
             setHoverSeek({ leftPx: x, time: (x / rect.width) * dur });
@@ -1462,16 +1612,16 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
             </div>
           )}
           {(() => {
-            const dur = snap.duration || 0;
-            const shown = scrub !== null ? scrub : snap.time;
+            const dur = uiSnap.duration || 0;
+            const shownTime = scrub !== null ? scrub : uiSnap.time;
             const pct = (x) => (dur > 0 ? Math.max(0, Math.min(100, (x / dur) * 100)) : 0);
             return (
               <>
                 <div className="pointer-events-none relative h-1 w-full rounded-[6px] bg-white/30">
-                  <div className="absolute inset-y-0 left-0 bg-white/50 rounded-[1.5px]" style={{ width: `${pct(snap.buffered)}%` }} />
-                  <div className="absolute inset-y-0 left-0 bg-[#3b82f6] rounded-[1.5px]" style={{ width: `${pct(shown)}%` }}>
+                  <div className="absolute inset-y-0 left-0 bg-white/50 rounded-[1.5px]" style={{ width: `${pct(uiSnap.buffered)}%` }} />
+                  <div className="absolute inset-y-0 left-0 bg-[#3b82f6] rounded-[1.5px]" style={{ width: `${pct(shownTime)}%` }}>
                     <div
-                      className={`pointer-events-none absolute right-0 top-1/2 h-2.5 w-2.5 sm:h-3 sm:w-3 -translate-y-1/2 translate-x-1/2 rounded-full bg-[#3b82f6] shadow-[0_0_5px_rgba(0,0,0,0.5)] opacity-100 transition-opacity ${snap.seeking ? 'animate-pulse' : ''}`}
+                      className={`pointer-events-none absolute right-0 top-1/2 h-2.5 w-2.5 sm:h-3 sm:w-3 -translate-y-1/2 translate-x-1/2 rounded-full bg-[#3b82f6] shadow-[0_0_5px_rgba(0,0,0,0.5)] opacity-100 transition-opacity ${uiSnap.seeking ? 'animate-pulse' : ''}`}
                     />
                   </div>
                 </div>
@@ -1482,7 +1632,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
                   min={0}
                   max={dur || 1}
                   step={0.1}
-                  value={Math.min(shown, dur || 1)}
+                  value={Math.min(shownTime, dur || 1)}
                   onChange={(e) => handleSeekChange(e.target.value)}
                   onPointerDown={() => { draggingSeekRef.current = true; }}
                   onPointerUp={endSeekDrag}
@@ -1505,13 +1655,13 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
               </button>
             )}
             <div className="mx-1 min-w-0 truncate font-mono text-[10px] sm:mx-2.5 sm:text-[13px] text-white">
-              {formatTime(snap.time)} / {formatTime(snap.duration)}
+              {formatTime(scrub !== null ? scrub : uiSnap.time)} / {formatTime(uiSnap.duration)}
             </div>
             <div className="flex items-center">
-              <button type="button" className={TRANSPORT_BTN} onClick={toggleMute} aria-label={snap.muted ? 'Unmute' : 'Mute'} title={snap.muted ? 'Unmute' : 'Mute'}>
+              <button type="button" className={TRANSPORT_BTN} onClick={toggleMute} aria-label={uiSnap.muted ? 'Unmute' : 'Mute'} title={uiSnap.muted ? 'Unmute' : 'Mute'}>
                 <img src={volIcon} alt="volume" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
               </button>
-              <div className="hidden sm:flex items-center w-20 hover:w-24 ml-1.5 transition-all duration-300">
+              <div className={`${isCasting ? 'flex w-20 sm:w-24' : 'hidden sm:flex w-20 hover:w-24'} items-center ml-1.5 transition-all duration-300`}>
                 <input
                   type="range"
                   aria-label="Volume"
@@ -1519,7 +1669,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
                   min={0}
                   max={1}
                   step={0.05}
-                  value={snap.muted ? 0 : snap.volume}
+                  value={uiSnap.muted ? 0 : uiSnap.volume}
                   onChange={(e) => setVolume(e.target.value)}
                   className="h-1 w-full cursor-pointer accent-white"
                 />
@@ -1574,16 +1724,6 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           </div>
         </div>
       )}
-      {castState.connected && !castOpen && (
-        <button
-          type="button"
-          onClick={() => setCastOpen(true)}
-          className="pointer-events-auto absolute left-1/2 top-14 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#3b82f6]/50 bg-black/80 px-3.5 py-1.5 text-xs font-medium text-white shadow-lg backdrop-blur-md hover:bg-black"
-        >
-          <CastIcon className="h-4 w-4 text-[#3b82f6]" active />
-          <span>Casting to {castState.deviceName} · Controls</span>
-        </button>
-      )}
       <CastSheetModal
         open={castOpen}
         onClose={() => setCastOpen(false)}
@@ -1592,7 +1732,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
         title={title}
         subtitle={castSubtitleCandidate}
         poster={castPosterCandidate}
-        currentTime={Number(videoRef?.current?.currentTime || snap.time || 0)}
+        currentTime={Number(isCasting ? uiSnap.time : (videoRef?.current?.currentTime || snap.time || 0))}
         subtitles={castSubtitlesList}
         isYouTube={isYouTube || /youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(castUrlCandidate)}
         youtubeVideoId={youtubeVideoId}
