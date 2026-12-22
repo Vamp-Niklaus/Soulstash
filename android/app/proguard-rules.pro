@@ -23,3 +23,6 @@
 -keepclassmembers class app.soul.soulstash.YouTubePlayerPlugin$YtBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+-keep class app.soul.soulstash.CastOptionsProvider { *; }
+-keep class com.google.android.gms.cast.** { *; }

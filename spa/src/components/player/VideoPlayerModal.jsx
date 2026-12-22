@@ -3509,6 +3509,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 youtubeQualities={ytQualities}
                 youtubeCurrentQuality={ytCurrentQuality}
                 onSelectYouTubeQuality={(q) => directVideoRef.current?.setQuality?.(q)}
+                isYouTube={isYouTubeActive}
+                youtubeVideoId={extractYouTubeVideoId(activeUrl) || ''}
                 onOpenExternal={isBetaApk ? handleOpenExternalPlayer : null}
                 statusText={switchStatus}
                 statusToast={switchToast}

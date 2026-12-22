@@ -6,6 +6,8 @@ import { normalizeLanguage } from './precisionMatrix.js';
 import { resolveProviderConfig } from './providerMatrix.js';
 import { fetchOnlineSubtitles, inferSubtitleLabel, isFakeSubtitleCue, isFakeSubtitleUrl, parseSubtitleCues } from '../../utils/subtitleUtils.js';
 import { Capacitor } from '@capacitor/core';
+import { CastIcon, CastSheetModal } from './CastSheetModal.jsx';
+import { castCurrentMedia, useCastState } from './castService.js';
 
 const isNative = Capacitor.isNativePlatform();
 const compact = isNative;
@@ -122,7 +124,10 @@ function readFavSource() {
   }
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '' }) {
+export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '' }) {
+  const castState = useCastState();
+  const [castOpen, setCastOpen] = useState(false);
+  const lastCastKeyRef = useRef('');
   const [brightnessPct, setBrightnessPct] = useState(100);
   const [subOffsetSec, setSubOffsetSec] = useState(0);
   const [selectedSubUrl, setSelectedSubUrl] = useState('');
@@ -138,6 +143,29 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     setSelectedSubUrl('');
     setSelectedSubCues([]);
   }, [mediaRequest?.tmdbId, mediaRequest?.seasonNumber, mediaRequest?.episodeNumber]);
+
+  const castUrlCandidate = mediaKey || activeSourceUrl || '';
+  const castPosterCandidate = mediaRequest?.poster || mediaRequest?.backdrop || '';
+  const castSubtitleCandidate = (mediaRequest?.seasonNumber && mediaRequest?.episodeNumber)
+    ? `S${mediaRequest.seasonNumber} E${mediaRequest.episodeNumber}`
+    : (mediaRequest?.year ? String(mediaRequest.year) : '');
+  const castSubtitlesList = [...(externalSubtitles || []), ...(onlineSubs || [])];
+
+  // Auto-switch the TV when user picks a new episode/source/server while casting is active.
+  useEffect(() => {
+    if (!castState.connected || isYouTube || !castUrlCandidate) return;
+    if (/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(castUrlCandidate)) return;
+    if (lastCastKeyRef.current === castUrlCandidate) return;
+    lastCastKeyRef.current = castUrlCandidate;
+    castCurrentMedia({
+      url: castUrlCandidate,
+      title,
+      subtitle: castSubtitleCandidate,
+      poster: castPosterCandidate,
+      position: Number(videoRef?.current?.currentTime || 0),
+      subtitles: castSubtitlesList
+    }).catch(() => {});
+  }, [castState.connected, isYouTube, castUrlCandidate]);
   const handleLoadOnlineSubs = async () => {
     if (onlineSubsLoading || !mediaRequest?.tmdbId) return;
     setOnlineSubsLoading(true);
@@ -1092,6 +1120,15 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           )}
           <button
             type="button"
+            className={`${TOP_ICON_BTN} ${castState.connected ? 'text-[#3b82f6]' : 'text-white'}`}
+            title={castState.connected ? `Casting to ${castState.deviceName}` : 'Cast to TV'}
+            aria-label={castState.connected ? `Casting to ${castState.deviceName}` : 'Cast to TV'}
+            onClick={() => setCastOpen(true)}
+          >
+            <CastIcon className="h-5 w-5 sm:h-6 sm:w-6" active={castState.connected} />
+          </button>
+          <button
+            type="button"
             className={TOP_ICON_BTN}
             title="Settings"
             aria-label="Settings"
@@ -1470,6 +1507,40 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           </div>
         </div>
       </div>
+      {castState.connected && !castOpen && (
+        <button
+          type="button"
+          onClick={() => setCastOpen(true)}
+          className="pointer-events-auto absolute left-1/2 top-14 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#3b82f6]/50 bg-black/80 px-3.5 py-1.5 text-xs font-medium text-white shadow-lg backdrop-blur-md hover:bg-black"
+        >
+          <CastIcon className="h-4 w-4 text-[#3b82f6]" active />
+          <span>Casting to {castState.deviceName} · Controls</span>
+        </button>
+      )}
+      <CastSheetModal
+        open={castOpen}
+        onClose={() => setCastOpen(false)}
+        videoEl={videoRef?.current || null}
+        streamUrl={castUrlCandidate}
+        title={title}
+        subtitle={castSubtitleCandidate}
+        poster={castPosterCandidate}
+        currentTime={Number(videoRef?.current?.currentTime || snap.time || 0)}
+        subtitles={castSubtitlesList}
+        isYouTube={isYouTube || /youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(castUrlCandidate)}
+        youtubeVideoId={youtubeVideoId}
+        onPauseLocal={() => {
+          try { videoRef?.current?.pause?.(); } catch {}
+        }}
+        onResumeLocalAt={(sec) => {
+          const v = videoRef?.current;
+          if (!v) return;
+          try {
+            if (Number.isFinite(sec) && sec >= 1) v.currentTime = sec;
+            v.play?.().catch?.(() => {});
+          } catch {}
+        }}
+      />
     </div>
   );
 }

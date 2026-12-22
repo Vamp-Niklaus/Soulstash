@@ -96,6 +96,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LbChallengePlugin.class);
         registerPlugin(DevSnifferPlugin.class);
         registerPlugin(YouTubePlayerPlugin.class);
+        registerPlugin(CastPlugin.class);
 
         super.onCreate(savedInstanceState);
         startLocalStreamProxy();

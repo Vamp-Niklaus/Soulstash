@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { CastIcon, CastSheetModal } from './CastSheetModal.jsx';
 
 const pad = (n) => String(n).padStart(2, '0');
 function formatTime(seconds) {
@@ -51,6 +52,7 @@ export function YouTubePlayerChrome({
 }) {
   const [openPanel, setOpenPanel] = useState(''); // '', 'captions', 'audio', 'quality', 'servers', 'sources', 'settings'
   const [ccOn, setCcOn] = useState(false);
+  const [castOpen, setCastOpen] = useState(false);
 
   const pct = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
   const ytUrl = videoId ? `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}` : '';
@@ -127,6 +129,17 @@ export function YouTubePlayerChrome({
           aria-expanded={openPanel === 'sources'}
         >
           <i className="fas fa-layer-group text-sm text-white" />
+        </button>
+
+        {/* Cast */}
+        <button
+          type="button"
+          onClick={() => setCastOpen(true)}
+          className={ICON_BTN}
+          title="Cast / Screen Mirror"
+          aria-label="Cast to TV"
+        >
+          <CastIcon className="h-5 w-5 text-white" />
         </button>
 
         {/* Settings */}
@@ -327,6 +340,14 @@ export function YouTubePlayerChrome({
           </>
         )}
       </div>
+      <CastSheetModal
+        open={castOpen}
+        onClose={() => setCastOpen(false)}
+        title={title || 'YouTube'}
+        isYouTube
+        youtubeVideoId={videoId || ''}
+        currentTime={currentTime}
+      />
     </div>
   );
 }
