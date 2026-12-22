@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.PushbackInputStream;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -316,25 +317,46 @@ public class LanCastProxy {
                 return;
             }
 
-            boolean looksPlaylist = !"HEAD".equals(method) && status >= 200 && status < 400 && (
-                lowerMime.contains("mpegurl") || lowerTarget.contains(".m3u8") || lowerTarget.contains("master.txt")
+            boolean maybePlaylist = !"HEAD".equals(method) && status >= 200 && status < 400 && (
+                lowerMime.contains("mpegurl")
+                || lowerTarget.contains(".m3u8")
+                || lowerTarget.contains(".m3u")
+                || lowerTarget.contains(".m3v")
+                || lowerTarget.contains("master.txt")
+                || lowerTarget.contains("/playlist/")
+                || lowerTarget.contains("workers.dev")
+                || (!lowerMime.startsWith("video/") && !lowerMime.startsWith("audio/"))
             );
-            if (looksPlaylist) {
-                byte[] bytes = readAll(conn.getInputStream(), 2 * 1024 * 1024);
-                String text = new String(bytes, StandardCharsets.UTF_8);
-                if (text.trim().startsWith("#EXTM3U")) {
+            InputStream activeStream = (status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream();
+            if (maybePlaylist && activeStream != null) {
+                PushbackInputStream pb = new PushbackInputStream(activeStream, 16);
+                byte[] peek = new byte[16];
+                int peeked = pb.read(peek, 0, peek.length);
+                boolean isM3u = false;
+                if (peeked > 0) {
+                    String head = new String(peek, 0, peeked, StandardCharsets.US_ASCII).replace("\uFEFF", "").trim();
+                    isM3u = head.startsWith("#EXTM3U");
+                    pb.unread(peek, 0, peeked);
+                }
+                if (isM3u) {
+                    byte[] bytes = readAll(pb, 2 * 1024 * 1024);
+                    String text = new String(bytes, StandardCharsets.UTF_8);
                     String rewritten = rewriteHlsPlaylist(text, currentUrl, noRef, referer, origin);
                     bytes = rewritten.getBytes(StandardCharsets.UTF_8);
-                    contentType = "application/vnd.apple.mpegurl; charset=utf-8";
+                    writeHeaders(rawOut, status, status == 206 ? "Partial Content" : "OK", "application/vnd.apple.mpegurl; charset=utf-8", bytes.length, null, "bytes");
+                    rawOut.write(bytes);
+                    rawOut.flush();
+                    return;
                 }
-                writeHeaders(rawOut, status, status == 206 ? "Partial Content" : "OK", contentType, bytes.length, null, "bytes");
-                rawOut.write(bytes);
-                rawOut.flush();
-                return;
+                activeStream = pb;
             }
 
-            if (lowerTarget.contains(".mp4") && !lowerMime.startsWith("video/") && status < 400) {
+            if ((lowerTarget.contains(".mp4") || lowerTarget.contains(".m4v") || lowerTarget.contains(".m3v")) && !lowerMime.startsWith("video/") && status < 400) {
                 contentType = "video/mp4";
+            } else if (lowerTarget.contains(".webm") && !lowerMime.startsWith("video/") && status < 400) {
+                contentType = "video/webm";
+            } else if (lowerTarget.contains(".mkv") && !lowerMime.startsWith("video/") && status < 400) {
+                contentType = "video/x-matroska";
             }
             String contentRange = conn.getHeaderField("Content-Range");
             long contentLength = -1;
@@ -351,7 +373,7 @@ public class LanCastProxy {
                 return;
             }
 
-            InputStream inStream = (status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream();
+            InputStream inStream = activeStream;
             if (inStream != null) {
                 byte[] buffer = new byte[32768];
                 int read;

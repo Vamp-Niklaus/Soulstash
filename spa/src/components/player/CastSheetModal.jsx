@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import ReactDOM from 'react-dom';
 import {
   castDisconnect,
@@ -10,7 +10,9 @@ import {
   castSetVolume,
   connectAndCast,
   discoverCastDevices,
+  extractCastStreamParams,
   isNativeCastPlatform,
+  openExternalUrl,
   openSystemCastSettings,
   triggerWebCast,
   useCastDevices,
@@ -69,6 +71,27 @@ export function CastSheetModal({
   const [connectingId, setConnectingId] = useState('');
   const [activeSubIdx, setActiveSubIdx] = useState(-1);
   const [scrubPos, setScrubPos] = useState(null);
+  const [portalTarget, setPortalTarget] = useState(() => (
+    typeof document !== 'undefined'
+      ? (document.fullscreenElement || document.webkitFullscreenElement || document.body)
+      : null
+  ));
+  const dialogRef = useRef(null);
+  const prevFocusRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const syncPortal = () => {
+      setPortalTarget(document.fullscreenElement || document.webkitFullscreenElement || document.body);
+    };
+    syncPortal();
+    document.addEventListener('fullscreenchange', syncPortal);
+    document.addEventListener('webkitfullscreenchange', syncPortal);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncPortal);
+      document.removeEventListener('webkitfullscreenchange', syncPortal);
+    };
+  }, [open]);
 
   const runScan = async () => {
     if (!isNative) return;
@@ -84,21 +107,55 @@ export function CastSheetModal({
 
   useEffect(() => {
     if (!open) return undefined;
+    prevFocusRef.current = document.activeElement;
+    const focusTimer = window.setTimeout(() => {
+      const firstBtn = dialogRef.current?.querySelector('button:not(:disabled)');
+      firstBtn?.focus?.({ preventScroll: true });
+    }, 30);
     if (isNative && !castState.connected) {
       runScan();
     }
     const onKey = (e) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'GoBack') {
         e.preventDefault();
         e.stopPropagation();
         onClose?.();
       }
     };
+    const onNativeBack = (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation?.();
+      onClose?.();
+    };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    window.addEventListener('soulstash:native-back', onNativeBack, true);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('soulstash:native-back', onNativeBack, true);
+      const prev = prevFocusRef.current;
+      if (prev && typeof prev.focus === 'function' && prev.isConnected) {
+        window.requestAnimationFrame(() => prev.focus({ preventScroll: true }));
+      }
+    };
   }, [open, isNative, castState.connected]);
 
-  if (!open) return null;
+  if (!open || !portalTarget) return null;
+
+  const streamInfo = extractCastStreamParams(streamUrl);
+  const streamFormatLabel = isYouTube
+    ? 'YouTube'
+    : streamInfo.mimeType === 'application/x-mpegURL' || /\.m3u8?(\?|$)/i.test(streamInfo.url)
+      ? 'HLS'
+      : /\.m3v(\?|$)/i.test(streamInfo.url)
+        ? 'M3V'
+        : streamInfo.mimeType === 'video/mp4' || /\.mp4(\?|$)/i.test(streamInfo.url)
+          ? 'MP4'
+          : streamInfo.mimeType === 'video/webm'
+            ? 'WEBM'
+            : streamInfo.mimeType === 'video/x-matroska'
+              ? 'MKV'
+              : '';
 
   const handleSelectDevice = async (dev) => {
     if (isYouTube) {
@@ -171,23 +228,34 @@ export function CastSheetModal({
 
   return ReactDOM.createPortal(
     <div
-      className="fixed inset-0 z-[999999] flex items-end justify-center bg-black/75 p-3 sm:items-center sm:p-6"
+      data-cast-modal="true"
+      className="fixed inset-0 z-[2147483647] flex items-end justify-center bg-black/75 p-3 sm:items-center sm:p-6"
       style={{ backdropFilter: 'blur(6px)' }}
-      onClick={onClose}
+      onPointerDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
+      onClick={(e) => { e.stopPropagation(); onClose?.(); }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Cast to TV"
         className="w-full max-w-md overflow-hidden rounded-2xl border border-white/12 bg-[#14151a] text-white shadow-2xl"
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-          <div className="flex items-center gap-2.5">
-            <CastIcon className={`h-5 w-5 ${castState.connected ? 'text-[#3b82f6]' : 'text-white/85'}`} active={castState.connected} />
-            <h2 className="text-sm font-semibold">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <CastIcon className={`h-5 w-5 shrink-0 ${castState.connected ? 'text-[#3b82f6]' : 'text-white/85'}`} active={castState.connected} />
+            <h2 className="truncate text-sm font-semibold">
               {castState.connected ? `Casting to ${castState.deviceName}` : 'Cast to TV'}
             </h2>
+            {streamFormatLabel ? (
+              <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-white/75">
+                {streamFormatLabel}
+              </span>
+            ) : null}
           </div>
           <button
             type="button"
@@ -326,8 +394,23 @@ export function CastSheetModal({
         ) : (
           <div className="space-y-3 p-4">
             {isYouTube ? (
-              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100">
-                YouTube plays directly inside its own player. Use <strong>Screen Mirror (System Cast)</strong> below or open it on YouTube TV.
+              <div className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100">
+                <p>YouTube casts best from the official YouTube app, or mirror your screen below.</p>
+                {youtubeVideoId ? (
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl(`https://www.youtube.com/watch?v=${encodeURIComponent(youtubeVideoId)}`)}
+                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-red-600 py-2 text-xs font-semibold text-white hover:bg-red-500"
+                  >
+                    <i className="fab fa-youtube text-sm" />
+                    <span>Open in YouTube App to Cast</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {castState.error && !castState.connected ? (
+              <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                {castState.error}
               </div>
             ) : null}
 
@@ -406,6 +489,6 @@ export function CastSheetModal({
         )}
       </div>
     </div>,
-    document.body
+    portalTarget
   );
 }

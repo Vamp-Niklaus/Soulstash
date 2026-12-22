@@ -1,8 +1,10 @@
 package app.soul.soulstash;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.provider.Settings;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.res.ColorStateList;
@@ -579,6 +581,11 @@ public class YouTubePlayerPlugin extends Plugin {
         srcBtn.setContentDescription("Sources");
         srcBtn.setOnClickListener(v -> togglePanel("sources"));
         topBar.addView(srcBtn, marginLp(dp(ctx, 1), 0, dp(ctx, 1), 0));
+
+        View castBtn = makeVectorIconBtn(ctx, "cast", 38, 19);
+        castBtn.setContentDescription("Cast to TV");
+        castBtn.setOnClickListener(v -> openYouTubeCastMenu(ctx));
+        topBar.addView(castBtn, marginLp(dp(ctx, 1), 0, dp(ctx, 1), 0));
 
         View settingsBtn = makeImageIconBtn(ctx, ICON_SETTINGS, "⚙", 38, 21, null, null);
         settingsBtn.setContentDescription("Settings");
@@ -1508,6 +1515,46 @@ public class YouTubePlayerPlugin extends Plugin {
         }
     }
 
+    private void openYouTubeCastMenu(final Context ctx) {
+        final String[] options = new String[] {
+            "Open in YouTube App (Cast to TV)",
+            "Screen Mirror (System Cast / Miracast)"
+        };
+        try {
+            new AlertDialog.Builder(ctx)
+                .setTitle("Cast YouTube")
+                .setItems(options, (dialog, which) -> {
+                    if (which == 0) {
+                        String vid = currentVideoId;
+                        if (vid != null && !vid.isEmpty()) {
+                            try {
+                                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=" + Uri.encode(vid)));
+                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                ctx.startActivity(i);
+                            } catch (Exception ignored) {}
+                        }
+                    } else {
+                        String[] actions = new String[] {
+                            Settings.ACTION_CAST_SETTINGS,
+                            "android.settings.WIFI_DISPLAY_SETTINGS",
+                            Settings.ACTION_DISPLAY_SETTINGS,
+                            Settings.ACTION_SETTINGS
+                        };
+                        for (String action : actions) {
+                            try {
+                                Intent i = new Intent(action);
+                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                ctx.startActivity(i);
+                                return;
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+        } catch (Exception ignored) {}
+    }
+
     private static View makeVectorIconBtn(Context ctx, final String kind, int boxDp, final int iconDp) {
         FrameLayout wrap = new FrameLayout(ctx);
         int box = dp(ctx, boxDp);
@@ -1529,7 +1576,26 @@ public class YouTubePlayerPlugin extends Plugin {
                 float h = getHeight();
                 if (w <= 0 || h <= 0) return;
                 paint.setColor(COLOR_TEXT);
-                if ("servers".equals(kind)) {
+                if ("cast".equals(kind)) {
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(Math.max(2f, h * 0.09f));
+                    paint.setStrokeCap(Paint.Cap.ROUND);
+                    paint.setStrokeJoin(Paint.Join.ROUND);
+                    float p = w * 0.08f;
+                    // TV outline with open bottom-left corner
+                    path.reset();
+                    path.moveTo(p, h * 0.36f);
+                    path.lineTo(p, h * 0.16f);
+                    path.lineTo(w - p, h * 0.16f);
+                    path.lineTo(w - p, h * 0.84f);
+                    path.lineTo(w * 0.56f, h * 0.84f);
+                    canvas.drawPath(path, paint);
+                    // Cast arcs
+                    canvas.drawArc(p - w * 0.22f, h * 0.58f, p + w * 0.22f, h * 1.02f, -90f, 90f, false, paint);
+                    canvas.drawArc(p - w * 0.40f, h * 0.40f, p + w * 0.40f, h * 1.20f, -90f, 90f, false, paint);
+                    paint.setStyle(Paint.Style.FILL);
+                    canvas.drawCircle(p + w * 0.04f, h * 0.80f, Math.max(2f, h * 0.06f), paint);
+                } else if ("servers".equals(kind)) {
                     // Stacked server rack icon (matches FontAwesome fa-server)
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(Math.max(2f, h * 0.1f));

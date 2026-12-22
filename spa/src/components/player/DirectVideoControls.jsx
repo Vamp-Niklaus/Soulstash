@@ -124,7 +124,7 @@ function readFavSource() {
   }
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '' }) {
+export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, activeProviderId = '', manualFailNotice = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '' }) {
   const castState = useCastState();
   const [castOpen, setCastOpen] = useState(false);
   const lastCastKeyRef = useRef('');
@@ -845,11 +845,11 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
             quality: activeQual,
             value: activeQual ? `${activeQual} · Current` : 'Current',
             active: !hasActiveRemote && hls?.audioTrack === i,
-            isLocal: true,
+            isCurrent: true,
             onSelect: () => { if (hls) hls.audioTrack = i; }
           };
         });
-        const remoteItems = (extraLanguages || []).map((lang) => {
+        const mapRemote = (lang) => {
           const isUnknown = !lang.code || lang.code === 'default' || lang.code === 'und';
           const nl = isUnknown ? { code: 'zz', name: lang.name || 'Default' } : normalizeLanguage(lang.code, lang.name);
           return {
@@ -858,59 +858,102 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
             label: nl.name,
             serverKey: String(lang.sourceLabel || '').toLowerCase(),
             quality: lang.quality || '',
-            value: [lang.sourceLabel, lang.quality].filter(Boolean).join(' · '),
+            value: lang.isCurrentServer
+              ? (lang.quality || 'Current')
+              : [lang.sourceLabel, lang.quality].filter(Boolean).join(' · '),
             active: Boolean(lang.active),
-            isLocal: false,
+            isCurrent: Boolean(lang.isCurrentServer),
             onSelect: () => { lang.onSelect?.(); }
           };
-        });
-        // Deduplicate by (language, server), keeping ONLY the highest quality available per pair!
-        const bestRemoteByKey = new Map();
-        for (const it of remoteItems) {
-          const k = `${it.code}:${it.serverKey}`;
-          const prev = bestRemoteByKey.get(k);
-          if (!prev || qualNum(it.quality) > qualNum(prev.quality)) {
-            bestRemoteByKey.set(k, it);
-          }
+        };
+        const currentRemote = [];
+        const otherRemote = [];
+        for (const l of (extraLanguages || [])) {
+          const m = mapRemote(l);
+          if (m.isCurrent) currentRemote.push(m);
+          else otherRemote.push(m);
         }
-        // Merge & group Hindi first, English second, then A-Z, then Default/unknown at bottom; highest quality first!
-        return [...localItems, ...Array.from(bestRemoteByKey.values())].sort((a, b) => {
+        const sortLangs = (arr) => arr.sort((a, b) => {
           const rank = (x) => (x.code === 'hi' ? 0 : x.code === 'en' ? 1 : x.code === 'zz' ? 3 : 2);
           const rDiff = rank(a) - rank(b);
           if (rDiff !== 0) return rDiff;
           const nDiff = a.label.localeCompare(b.label);
           if (nDiff !== 0) return nDiff;
           if (a.active !== b.active) return a.active ? -1 : 1;
-          const qDiff = qualNum(b.quality) - qualNum(a.quality);
-          if (qDiff !== 0) return qDiff;
-          return a.isLocal === b.isLocal ? 0 : a.isLocal ? -1 : 1;
+          return qualNum(b.quality) - qualNum(a.quality);
         });
+        // Current server: dedupe by language (keep best quality); local HLS tracks take precedence if present.
+        const curDedup = new Map();
+        for (const it of [...localItems, ...currentRemote]) {
+          if (!curDedup.has(it.code) || qualNum(it.quality) > qualNum(curDedup.get(it.code).quality)) {
+            curDedup.set(it.code, it);
+          }
+        }
+        // Other servers: dedupe by (language, server) keeping highest quality available per pair.
+        const othDedup = new Map();
+        for (const it of otherRemote) {
+          const k = `${it.code}:${it.serverKey}`;
+          if (!othDedup.has(k) || qualNum(it.quality) > qualNum(othDedup.get(k).quality)) {
+            othDedup.set(k, it);
+          }
+        }
+        const topList = sortLangs(Array.from(curDedup.values()));
+        const botList = sortLangs(Array.from(othDedup.values()));
+        const out = [...topList];
+        if (botList.length) {
+          out.push({ type: 'header', id: 'aud-hdr-other', label: 'Other' });
+          out.push(...botList);
+        }
+        return out;
       })()
     },
     quality: {
       title: 'Quality',
-      items: isYtMode ? youtubeQualities.map((q) => ({
-        id: `ytq-${q.id}`,
-        label: q.label,
-        active: youtubeCurrentQuality === q.id,
-        onSelect: () => {
-          if (onSelectYouTubeQuality) onSelectYouTubeQuality(q.id);
-          else v?.setQuality?.(q.id);
+      items: (() => {
+        if (isYtMode) {
+          return youtubeQualities.map((q) => ({
+            id: `ytq-${q.id}`,
+            label: q.label,
+            active: youtubeCurrentQuality === q.id,
+            onSelect: () => {
+              if (onSelectYouTubeQuality) onSelectYouTubeQuality(q.id);
+              else v?.setQuality?.(q.id);
+            }
+          }));
         }
-      })) : qualityLevels.length > 0 ? [
-        { label: 'Auto', active: !hls || hls.currentLevel === -1, onSelect: () => { if (hls) hls.currentLevel = -1; } },
-        ...qualityLevels.map((level, i) => ({
-          label: levelLabel(level),
-          active: hls?.currentLevel === i,
-          onSelect: () => { if (hls) hls.currentLevel = i; }
-        }))
-      ] : extraQualities.map((q) => ({
-        id: q.id,
-        label: q.label,
-        value: q.value,
-        active: Boolean(q.active),
-        onSelect: q.onSelect
-      }))
+        // Top section: ONLY qualities available for the currently selected stream/server!
+        const currentItems = qualityLevels.length > 0
+          ? [
+              { id: 'q-auto', label: 'Auto', active: !hls || hls.currentLevel === -1, onSelect: () => { if (hls) hls.currentLevel = -1; } },
+              ...qualityLevels.map((level, i) => ({
+                id: `q-lvl-${i}`,
+                label: levelLabel(level),
+                active: hls?.currentLevel === i,
+                onSelect: () => { if (hls) hls.currentLevel = i; }
+              }))
+            ]
+          : (extraQualities || []).filter((q) => q.isCurrentServer).map((q) => ({
+              id: q.id,
+              label: q.label,
+              value: q.value,
+              active: Boolean(q.active),
+              onSelect: q.onSelect
+            }));
+        // Bottom section ("Other"): best quality copy from each other server (Server · maxQuality in blue)
+        const otherItems = (extraQualities || []).filter((q) => !q.isCurrentServer).map((q) => ({
+          id: q.id,
+          label: q.label,
+          value: q.value,
+          active: false,
+          onSelect: q.onSelect
+        }));
+        const out = [...currentItems];
+        if (otherItems.length) {
+          out.push({ type: 'header', id: 'q-hdr-other', label: 'Other' });
+          out.push(...otherItems);
+        }
+        return out;
+      })()
     },
     servers: {
       title: 'Servers',
@@ -972,7 +1015,9 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
               label: src.label || 'Source',
               value: statusText,
               statusState: st?.state || 'idle',
-              active: src.url === activeSourceUrl,
+              active: src.url === activeSourceUrl || Boolean(
+                activeProviderId && resolvedPid && resolvedPid.toLowerCase() === activeProviderId.toLowerCase()
+              ),
               fav: Boolean(favSource && favSource === favKey),
               onToggleFav: () => toggleFavSource(favKey),
               onRetry: (st?.state === 'failed' && onRetrySource) ? () => onRetrySource(src) : null,
@@ -1123,7 +1168,11 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
             className={`${TOP_ICON_BTN} ${castState.connected ? 'text-[#3b82f6]' : 'text-white'}`}
             title={castState.connected ? `Casting to ${castState.deviceName}` : 'Cast to TV'}
             aria-label={castState.connected ? `Casting to ${castState.deviceName}` : 'Cast to TV'}
-            onClick={() => setCastOpen(true)}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              setCastOpen(true);
+            }}
           >
             <CastIcon className="h-5 w-5 sm:h-6 sm:w-6" active={castState.connected} />
           </button>
@@ -1507,6 +1556,24 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           </div>
         </div>
       </div>
+      {manualFailNotice && !statusText && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-4">
+          <div className="pointer-events-auto flex max-w-xs flex-col items-center gap-2 rounded-2xl border border-rose-500/35 bg-black/85 px-5 py-4 text-center shadow-2xl backdrop-blur-md">
+            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-rose-500/20 text-rose-400">
+              <i className="fas fa-exclamation-triangle text-base" />
+            </span>
+            <div className="text-sm font-semibold text-white">{manualFailNotice.serverLabel} is not working</div>
+            <div className="text-xs text-white/65">Removed from options. Please choose another server.</div>
+            <button
+              type="button"
+              onClick={() => setMenu('servers')}
+              className="mt-1 rounded-full bg-[#3b82f6] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#60a5fa]"
+            >
+              Choose Server
+            </button>
+          </div>
+        </div>
+      )}
       {castState.connected && !castOpen && (
         <button
           type="button"

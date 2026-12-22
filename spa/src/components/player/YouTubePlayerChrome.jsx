@@ -134,7 +134,11 @@ export function YouTubePlayerChrome({
         {/* Cast */}
         <button
           type="button"
-          onClick={() => setCastOpen(true)}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            setCastOpen(true);
+          }}
           className={ICON_BTN}
           title="Cast / Screen Mirror"
           aria-label="Cast to TV"

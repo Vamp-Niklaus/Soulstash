@@ -82,9 +82,21 @@ export function extractCastStreamParams(rawUrl) {
     const referer = !noRef && isProxy ? (parsed.searchParams.get('r') || '') : '';
     const origin = !noRef && isProxy ? (parsed.searchParams.get('o') || '') : '';
     const lower = realUrl.toLowerCase();
-    const mimeType = lower.includes('.m3u8') || lower.includes('/playlist/') || lower.includes('master.txt')
-      ? 'application/x-mpegURL'
-      : (lower.includes('.mp4') ? 'video/mp4' : '');
+    let mimeType = '';
+    if (lower.includes('.m3u8') || lower.includes('.m3u') || lower.includes('/playlist/') || lower.includes('master.txt')) {
+      mimeType = 'application/x-mpegURL';
+    } else if (lower.includes('.mp4') || lower.includes('.m4v')) {
+      mimeType = 'video/mp4';
+    } else if (lower.includes('.webm')) {
+      mimeType = 'video/webm';
+    } else if (lower.includes('.mkv')) {
+      mimeType = 'video/x-matroska';
+    } else if (lower.includes('.mov')) {
+      mimeType = 'video/quicktime';
+    } else if (lower.includes('.m3v')) {
+      // .m3v may be either a playlist or video stream; let proxy sniff #EXTM3U if needed.
+      mimeType = '';
+    }
     return { url: realUrl, referer, origin, noRef, mimeType };
   } catch {
     return { url: input, referer: '', origin: '', noRef: false, mimeType: '' };
@@ -207,6 +219,17 @@ export async function castDisconnect() {
 export async function openSystemCastSettings() {
   if (!Capacitor.isNativePlatform()) return;
   await NativeCast.openSystemCastSettings();
+}
+
+export async function openExternalUrl(url) {
+  if (!url) return;
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await NativeCast.openExternalUrl({ url });
+      return;
+    } catch {}
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 function loadWebCastSdk() {

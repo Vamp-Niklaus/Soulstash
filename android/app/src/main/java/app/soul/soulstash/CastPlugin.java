@@ -159,7 +159,7 @@ public class CastPlugin extends Plugin {
         if (mediaRouter != null && routeSelector != null && !routerCallbackAdded) {
             try {
                 mediaRouter.addCallback(routeSelector, routerCallback,
-                    MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
+                    MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY | MediaRouter.CALLBACK_FLAG_PERFORM_ACTIVE_SCAN);
                 routerCallbackAdded = true;
                 snapshotCastRoutes();
             } catch (Throwable t) {
@@ -503,8 +503,12 @@ public class CastPlugin extends Plugin {
     private void loadOnChromecast(CastSession session, PendingLoad req) {
         bgPool.execute(() -> {
             final String finalUrl = resolveCastUrl(req, req.forceProxy);
-            final boolean isHls = finalUrl.toLowerCase(Locale.ROOT).contains(".m3u8")
-                || (req.url != null && req.url.toLowerCase(Locale.ROOT).contains(".m3u8"));
+            final String lowerFinal = finalUrl.toLowerCase(Locale.ROOT);
+            final String lowerOrig = req.url != null ? req.url.toLowerCase(Locale.ROOT) : "";
+            final boolean isHls = lowerFinal.contains(".m3u8") || lowerFinal.contains(".m3u")
+                || lowerOrig.contains(".m3u8") || lowerOrig.contains(".m3u")
+                || lowerOrig.contains("/playlist/") || lowerOrig.contains("master.txt")
+                || (req.mimeType != null && req.mimeType.toLowerCase(Locale.ROOT).contains("mpegurl"));
             final String contentType = (req.mimeType != null && !req.mimeType.isEmpty())
                 ? req.mimeType
                 : (isHls ? "application/x-mpegURL" : "video/mp4");
@@ -694,6 +698,25 @@ public class CastPlugin extends Plugin {
         JSObject ret = buildStateObject();
         ret.put("lastPosition", lastPos);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openExternalUrl(PluginCall call) {
+        final String url = call.getString("url", "");
+        if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) {
+            call.reject("Invalid URL");
+            return;
+        }
+        mainHandler.post(() -> {
+            try {
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(intent);
+                call.resolve();
+            } catch (Exception e) {
+                call.reject("Could not open link");
+            }
+        });
     }
 
     @PluginMethod
