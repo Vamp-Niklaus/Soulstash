@@ -11,10 +11,16 @@ import {
 } from '../../../utils/formatters.js';
 import { useLiveRatedItem } from '../../../utils/liveRatings.js';
 
-export const ContentCard = React.forwardRef(function ContentCard({ item, status = null, onRemove, itemId, onImageError, isUpcoming = false, ...props }, ref) {
+export const ContentCard = React.forwardRef(function ContentCard({ item, status = null, onRemove, itemId, onImageError, onOpenItem, isUpcoming = false, ...props }, ref) {
   const navigate = useNavigate();
   const ratedItem = useLiveRatedItem(item, { enabled: !isUpcoming });
-  const poster = item?.poster_path || item?.image || item?.coverImage;
+  const primaryPoster = item?.letterboxdPoster || item?.poster_path || item?.image || item?.coverImage;
+  const fallbackPoster = item?.tmdbPoster || (item?.letterboxdPoster && item?.poster_path !== item?.letterboxdPoster ? item?.poster_path : '');
+  const [useFallbackPoster, setUseFallbackPoster] = useState(false);
+  useEffect(() => {
+    setUseFallbackPoster(false);
+  }, [primaryPoster, fallbackPoster]);
+  const poster = useFallbackPoster && fallbackPoster ? fallbackPoster : (primaryPoster || fallbackPoster);
   const isInvalidPoster = !poster ||
     typeof poster !== 'string' ||
     !poster.trim() ||
@@ -43,7 +49,7 @@ export const ContentCard = React.forwardRef(function ContentCard({ item, status 
       type="button"
       {...props}
       className="card group relative"
-      onClick={() => navigate(mediaRoute(item))}
+      onClick={() => (onOpenItem ? onOpenItem(item) : navigate(mediaRoute(item)))}
       aria-label={title}
     >
       <div className="cardImageWrap relative">
@@ -55,7 +61,13 @@ export const ContentCard = React.forwardRef(function ContentCard({ item, status 
           className="cardImg fadeImg"
           loading="lazy"
           decoding="async"
-          onError={() => onImageError?.()}
+          onError={() => {
+            if (!useFallbackPoster && fallbackPoster && fallbackPoster !== poster) {
+              setUseFallbackPoster(true);
+              return;
+            }
+            onImageError?.();
+          }}
         />
         {status?.watched ? (
           <span className="card-status-watched absolute right-2 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-full shadow-[0_8px_18px_rgba(0,0,0,0.28)]">

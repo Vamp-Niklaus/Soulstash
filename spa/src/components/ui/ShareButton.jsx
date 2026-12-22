@@ -50,10 +50,15 @@ export function ShareButton({ path, className = '' }) {
     <button
       type="button"
       onClick={copy}
-      aria-label={copied ? 'Copied' : 'Copy link'}
-      className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors ${copied ? 'bg-white text-black' : 'bg-black/50 text-white/85 hover:bg-black/70 hover:text-white'} ${className}`}
+      aria-label={copied ? 'Copied' : 'Share link'}
+      className={`inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-colors ${
+        copied
+          ? 'border-white bg-white text-black'
+          : 'border-white/15 bg-white/[0.08] text-white/90 hover:bg-white/[0.15] hover:text-white'
+      } ${className}`}
     >
       <i className={`fas ${copied ? 'fa-check' : 'fa-link'} text-[11px]`} />
+      <span>{copied ? 'Copied' : 'Share'}</span>
     </button>
   );
 }

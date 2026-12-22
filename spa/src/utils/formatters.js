@@ -513,6 +513,16 @@ export function filteredCollectionMovies(collection, filters, watchedIds) {
   });
 
   // 2. Sort
+  const swapRecentOld = collection?.isSyncedLetterboxd === true || collection?.swapRecentOld === true;
+  if (swapRecentOld && (filters.sortBy === 'oldest' || !['rating-desc', 'rating-asc', 'title-asc', 'title-desc', 'year-desc', 'year-asc'].includes(filters.sortBy))) {
+    const withPos = filtered.map((item, idx) => ({
+      item,
+      pos: Number.isFinite(Number(item?.letterboxdPosition)) ? Number(item.letterboxdPosition) : idx + 1
+    }));
+    withPos.sort((a, b) => (filters.sortBy === 'oldest' ? b.pos - a.pos : a.pos - b.pos));
+    return withPos.map((entry) => entry.item);
+  }
+
   return filtered.sort((a, b) => {
     if (filters.sortBy === 'oldest') {
         const addedA = new Date(a?.addedAt || a?.updatedAt || a?.release_date || 0).getTime();

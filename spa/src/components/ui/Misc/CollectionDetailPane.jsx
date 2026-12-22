@@ -26,6 +26,8 @@ export function CollectionDetailPane({
   onRemoveFromCollection,
   onBackToCollections,
   onPublishChange,
+  onOpenItem,
+  headerActions = null,
   isOwner = true,
   useBannerAsBackdrop = false,
   showPublishControls = true
@@ -180,6 +182,7 @@ export function CollectionDetailPane({
                   </span>
                 </div>
                 <div className="flex items-center gap-2 justify-end min-w-0">
+                  {headerActions}
                   <ShareButton />
                   {showFilteredResultsCount ? (
                     <span className="flex-shrink-0 text-[11px] font-medium uppercase tracking-[0.14em] text-[#8f8f8f]">
@@ -239,6 +242,7 @@ export function CollectionDetailPane({
                   ) : null}
                 </div>
                 <div className="flex items-center gap-2">
+                  {headerActions}
                   <ShareButton />
                   {isOwner ? (
                     <>
@@ -300,6 +304,7 @@ export function CollectionDetailPane({
           </button>
 
           <div className="absolute top-4 right-4 z-10 hidden items-center gap-2 md:flex">
+            {headerActions}
             <ShareButton />
             {isOwner && hasMovies ? (
               <button type="button"
@@ -351,6 +356,7 @@ export function CollectionDetailPane({
               </div>
             ) : (
               <div className="flex items-center gap-2">
+                {headerActions}
                 <ShareButton />
                 {hasProfile ? (
                   <button type="button"
@@ -414,15 +420,19 @@ export function CollectionDetailPane({
 
         {movies.length ? (
           <div ref={detailGridRef} className="relative z-0 grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 gap-2 sm:gap-3 lg:gap-4">
-            {movies.map((movie) => (
-              <ContentCard
-                key={Number(movie.movieId || movie.seriesId || movie.id || movie._id || 0)}
-                item={movie}
-                onRemove={isOwner ? onRemoveFromCollection : null}
-                itemId={Number(movie.movieId || movie.seriesId || movie.id || movie._id || 0)}
-                data-card
-              />
-            ))}
+            {movies.map((movie, idx) => {
+              const numericId = Number(movie.movieId || movie.seriesId || movie.id || movie._id || 0);
+              return (
+                <ContentCard
+                  key={movie.letterboxdSlug || numericId || idx}
+                  item={movie}
+                  onRemove={isOwner ? onRemoveFromCollection : null}
+                  onOpenItem={onOpenItem}
+                  itemId={numericId}
+                  data-card
+                />
+              );
+            })}
           </div>
         ) : (
           <div className="flex w-full items-center justify-center py-8 text-center text-gray-400">

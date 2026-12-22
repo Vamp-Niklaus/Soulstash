@@ -5,12 +5,19 @@ import { GridSkeleton } from '../../components/ui/Skeletons/index.js';
 import { toast } from '../../utils/toast.js';
 import { formatListName } from '../../utils/collectionSource.js';
 import { FavoriteListButton } from '../../components/ui/Misc/FavoriteListButton.jsx';
+import { CollectionDetailPane } from '../../components/ui/Misc/CollectionDetailPane.jsx';
 import { ShareButton } from '../../components/ui/ShareButton.jsx';
+import { useLiveCollections } from '../../hooks/index.js';
 import { imageUrl, mediaRoute } from '../../utils/formatters.js';
 import { LETTERBOXD_LIVE } from '../../api/letterboxd/env.js';
 import { getScrapedFilms, openListLive } from '../../api/letterboxd/service.js';
 import { readLetterboxdListCache, writeLetterboxdListCache } from '../../api/letterboxd/listCache.js';
 import { matchLetterboxdFilms, resolveExactAndSave } from '../../api/letterboxd/tmdbMatch.js';
+import {
+  buildSoulstashCollectionFromRecord,
+  getLetterboxdSyncRecord,
+  onLetterboxdSyncUpdate
+} from '../../api/letterboxd/bgSync.js';
 
 function isLetterboxdImage(url) {
   return /letterboxd\.com|ltrbxd\.com/i.test(String(url || ''));
@@ -42,13 +49,16 @@ function LbFilmCard({ film, match, onOpen }) {
     let cancelled = false;
     setSrc('');
     (async () => {
-      const tmdb = await loadPoster(tmdbPoster);
-      if (cancelled) return;
-      if (tmdb) setSrc(tmdb);
+      // Letterboxd poster is default/primary; TMDB poster is secondary fallback only.
       const letterboxd = await loadPoster(letterboxdPoster);
       if (cancelled) return;
-      if (letterboxd) setSrc(letterboxd);
-      else if (!tmdb) setSrc('');
+      if (letterboxd) {
+        setSrc(letterboxd);
+        return;
+      }
+      const tmdb = await loadPoster(tmdbPoster);
+      if (cancelled) return;
+      setSrc(tmdb || '');
     })();
     return () => {
       cancelled = true;
@@ -96,14 +106,51 @@ export function LetterboxdListPage() {
   const seed = location.state?.card || location.state?.collection || null;
   const cachedList = useMemo(() => readLetterboxdListCache(owner, listSlug), [owner, listSlug]);
   const [liveFilms, setLiveFilms] = useState(() => cachedList?.films || []);
+  const [liveTitle, setLiveTitle] = useState(() => cachedList?.title || seed?.name || '');
+  const [liveDescription, setLiveDescription] = useState(() => cachedList?.description || seed?.description || '');
   const [livePage, setLivePage] = useState(() => cachedList?.page || 1);
   const [liveTotalPages, setLiveTotalPages] = useState(() => cachedList?.totalPages || 1);
-  const [filmCount, setFilmCount] = useState(0);
+  const [filmCount, setFilmCount] = useState(() => Number(cachedList?.filmCount || 0));
   const [liveLoading, setLiveLoading] = useState(false);
   const [matches, setMatches] = useState(() => cachedList?.matches || {});
   const [liveSettled, setLiveSettled] = useState(() => Boolean(cachedList?.films?.length));
   const [liveError, setLiveError] = useState('');
   const [busySlug, setBusySlug] = useState('');
+  const [syncRecord, setSyncRecord] = useState(null);
+  const [filters, setFilters] = useState({
+    contentType: 'all',
+    anime: 'yes',
+    hideWatched: false,
+    sortBy: 'recent'
+  });
+  const { collections: userCollections } = useLiveCollections();
+  const watchedIds = useMemo(() => {
+    const watched = (userCollections || []).find((c) => c?.name === 'Watched');
+    return new Set((watched?.movies || []).map((m) => Number(m?.movieId || m?.seriesId || m?.id || m?._id || 0)).filter(Boolean));
+  }, [userCollections]);
+
+  useEffect(() => {
+    if (!owner || !listSlug) return undefined;
+    let cancelled = false;
+    const expectedKey = `${String(owner).toLowerCase()}/${String(listSlug).toLowerCase()}`;
+    getLetterboxdSyncRecord(owner, listSlug)
+      .then((rec) => {
+        if (!cancelled) setSyncRecord(rec || null);
+      })
+      .catch(() => {});
+    const off = onLetterboxdSyncUpdate((detail) => {
+      if (detail?.key === expectedKey) setSyncRecord(detail.record || null);
+    });
+    return () => {
+      cancelled = true;
+      off();
+    };
+  }, [owner, listSlug]);
+
+  const syncedCollection = useMemo(() => {
+    if (syncRecord?.status !== 'complete' || !Array.isArray(syncRecord.movies) || !syncRecord.movies.length) return null;
+    return buildSoulstashCollectionFromRecord(syncRecord);
+  }, [syncRecord]);
 
   const scraped = useInfiniteQuery({
     queryKey: ['letterboxd-films', owner, listSlug, LETTERBOXD_LIVE],
@@ -120,12 +167,14 @@ export function LetterboxdListPage() {
   );
 
   useEffect(() => {
-    if (!LETTERBOXD_LIVE || !owner || !listSlug) return undefined;
+    if (syncedCollection || !LETTERBOXD_LIVE || !owner || !listSlug) return undefined;
     let cancelled = false;
     openListLive(owner, listSlug, { page: 1 })
       .then((parsed) => {
         if (cancelled) return;
         const films = (parsed.items || []).map((item) => ({ ...item, slug: item.filmSlug, posterUrl: item.posterUrl || '' }));
+        if (parsed.title) setLiveTitle(parsed.title);
+        if (parsed.description) setLiveDescription(parsed.description);
         if (parsed.filmCount) setFilmCount(parsed.filmCount);
         setLiveTotalPages(parsed.totalPages > 1 ? parsed.totalPages : (films.length >= 12 ? Math.max(2, livePage + 1) : 1));
         setLiveFilms(films);
@@ -141,10 +190,10 @@ export function LetterboxdListPage() {
     return () => {
       cancelled = true;
     };
-  }, [owner, listSlug]);
+  }, [owner, listSlug, Boolean(syncedCollection)]);
 
   useEffect(() => {
-    if (!LETTERBOXD_LIVE || !owner || !listSlug || livePage <= 1) return undefined;
+    if (syncedCollection || !LETTERBOXD_LIVE || !owner || !listSlug || livePage <= 1) return undefined;
     let cancelled = false;
     setLiveLoading(true);
     openListLive(owner, listSlug, { page: livePage })
@@ -187,6 +236,7 @@ export function LetterboxdListPage() {
   }, [owner, listSlug]);
 
   useEffect(() => {
+    if (syncedCollection) return undefined;
     const epoch = matchEpoch.current;
     const pending = [];
     for (const film of films) {
@@ -216,6 +266,8 @@ export function LetterboxdListPage() {
     if (!owner || !listSlug || !liveFilms.length) return undefined;
     const timer = window.setTimeout(() => {
       writeLetterboxdListCache(owner, listSlug, {
+        title: liveTitle || header?.name || seed?.name || '',
+        description: liveDescription || header?.description || seed?.description || '',
         films: liveFilms,
         matches,
         filmCount: shownCount,
@@ -224,7 +276,7 @@ export function LetterboxdListPage() {
       });
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [owner, listSlug, liveFilms, matches, shownCount, livePage, liveTotalPages]);
+  }, [owner, listSlug, liveTitle, liveDescription, header?.name, seed?.name, liveFilms, matches, shownCount, livePage, liveTotalPages]);
 
   useEffect(() => {
     const key = `lb-scroll:${owner}/${listSlug}`;
@@ -277,17 +329,98 @@ export function LetterboxdListPage() {
     }
   }
 
+  const displayTitle = formatListName(syncRecord?.name || liveTitle || header?.name || seed?.name || listSlug || 'Letterboxd list');
+  const previewPosters = useMemo(() => {
+    const out = [];
+    const seen = new Set();
+    const candidates = [
+      ...(syncRecord?.posters || []),
+      ...(seed?.previewImages || []),
+      ...(seed?.posters || []),
+      ...films.slice(0, 8).map((f) => f?.posterUrl || f?.poster_path || '')
+    ];
+    for (const c of candidates) {
+      const clean = String(c || '').trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+      if (out.length >= 5) break;
+    }
+    return out;
+  }, [syncRecord?.posters, seed?.previewImages, seed?.posters, films]);
+
+  const favoriteEntry = {
+    ...seed,
+    name: syncRecord?.name || liveTitle || header?.name || seed?.name || listSlug,
+    owner,
+    listSlug,
+    source: 'letterboxd',
+    username: 'letterboxd',
+    expectedCount: shownCount || syncRecord?.expectedCount || 0,
+    poster: previewPosters[0] || '',
+    posters: previewPosters,
+    previewImages: previewPosters,
+    seedFilms: films.slice(0, 200)
+  };
+
+  async function openSyncedItem(item) {
+    if (item?.tmdbId) {
+      navigate(mediaRoute(item));
+      return;
+    }
+    const slug = item?.letterboxdSlug;
+    if (!slug || !LETTERBOXD_LIVE) {
+      toast('This title isn\'t on TMDB yet');
+      return;
+    }
+    setBusySlug(slug);
+    try {
+      const exact = await resolveExactAndSave(slug);
+      if (!exact?.tmdbId) {
+        toast('This title isn\'t on TMDB yet');
+        return;
+      }
+      navigate(mediaRoute({ ...item, id: exact.tmdbId, tmdbId: exact.tmdbId, movieId: exact.mediaType === 'Movie' ? exact.tmdbId : null, seriesId: exact.mediaType === 'Series' ? exact.tmdbId : null, media_type: exact.mediaType }));
+    } finally {
+      setBusySlug('');
+    }
+  }
+
+  if (syncedCollection) {
+    return (
+      <CollectionDetailPane
+        username="letterboxd"
+        collection={{ ...syncedCollection, name: displayTitle }}
+        filters={filters}
+        setFilters={setFilters}
+        watchedIds={watchedIds}
+        isOwner={false}
+        showPublishControls={false}
+        onBackToCollections={() => navigate(-1)}
+        onOpenItem={openSyncedItem}
+        headerActions={<FavoriteListButton entry={favoriteEntry} />}
+      />
+    );
+  }
+
+  const syncBadge = syncRecord && syncRecord.status !== 'complete' && syncRecord.rawFilms?.length
+    ? `Syncing ${syncRecord.nextMatchIndex || 0}/${syncRecord.rawFilms.length}`
+    : '';
+
   return (
     <section className="content-section space-y-4">
-      <div className="flex items-start justify-between gap-3">
-        <h1 className="min-w-0 flex-1 text-2xl font-semibold text-white">{formatListName(header?.name || seed?.name || 'Letterboxd list')}</h1>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <h1 className="min-w-0 flex-1 text-2xl font-semibold text-white">{displayTitle}</h1>
         <div className="flex shrink-0 flex-col items-end gap-1 pt-1">
           <div className="flex items-center gap-2">
-            <FavoriteListButton entry={{ ...seed, name: header?.name || seed?.name, owner, listSlug, source: 'letterboxd', username: 'letterboxd', expectedCount: shownCount }} />
+            <FavoriteListButton entry={favoriteEntry} />
             <ShareButton />
             <span className="text-sm text-white/45">Letterboxd</span>
           </div>
-          {shownCount ? <span className="text-xs text-white/55">{Number(shownCount).toLocaleString()} titles</span> : null}
+          <div className="flex items-center gap-2 text-xs text-white/55">
+            {shownCount ? <span>{Number(shownCount).toLocaleString()} titles</span> : null}
+            {syncBadge ? <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] text-white/75">{syncBadge}</span> : null}
+          </div>
         </div>
       </div>
       {liveError && !films.length ? (

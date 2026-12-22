@@ -63,7 +63,7 @@ function scoreTitle(left, right) {
   return overlap / Math.max(a.size, b.size, 1);
 }
 
-async function searchTmdb(title, releaseYear) {
+export async function searchTmdb(title, releaseYear) {
   const attempts = [
     ['/3/search/movie', { query: title, year: releaseYear || undefined, include_adult: false, language: 'en-US', page: 1 }, 'movie'],
     ['/3/search/movie', { query: title, include_adult: false, language: 'en-US', page: 1 }, 'movie'],
@@ -85,14 +85,26 @@ async function searchTmdb(title, releaseYear) {
     }
     if (!best) continue;
     const confidence = best.titleScore === 1 && best.yearScore >= 0.6 ? 'high' : best.titleScore >= 0.7 && best.yearScore >= 0.6 ? 'medium' : 'low';
+    const c = best.candidate;
+    const genreIds = Array.isArray(c.genre_ids) ? c.genre_ids : [];
+    const originalLanguage = c.original_language || '';
+    const originCountry = Array.isArray(c.origin_country) ? c.origin_country : [];
     return {
-      tmdbId: best.candidate.id,
+      tmdbId: c.id,
       mediaType: best.kind === 'tv' ? 'Series' : 'Movie',
-      posterPath: best.candidate.poster_path || '',
+      posterPath: c.poster_path || '',
+      backdropPath: c.backdrop_path || '',
+      title: c.title || c.name || title,
+      releaseDate: c.release_date || c.first_air_date || (releaseYear ? `${releaseYear}-01-01` : ''),
+      voteAverage: Number(c.vote_average) || 0,
+      genreIds,
+      originalLanguage,
+      originCountry,
+      isAnime: genreIds.includes(16) && (originalLanguage === 'ja' || originalLanguage === 'zh' || originalLanguage === 'ko' || originCountry.some((code) => code === 'JP' || code === 'CN' || code === 'KR')),
       confidence
     };
   }
-  return { tmdbId: null, mediaType: 'Movie', posterPath: '', confidence: 'none' };
+  return { tmdbId: null, mediaType: 'Movie', posterPath: '', backdropPath: '', releaseDate: releaseYear ? `${releaseYear}-01-01` : '', voteAverage: 0, genreIds: [], originalLanguage: '', originCountry: [], isAnime: false, confidence: 'none' };
 }
 
 async function withPoster(match) {

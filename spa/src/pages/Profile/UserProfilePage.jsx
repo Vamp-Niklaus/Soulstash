@@ -1,6 +1,8 @@
 import { Capacitor } from '@capacitor/core';
 import { imageUrl, resolveCollectionBanner } from '../../utils/formatters.js';
 import { LETTERBOXD_LIVE } from '../../api/letterboxd/env.js';
+import { readLetterboxdListCache } from '../../api/letterboxd/listCache.js';
+import { getLetterboxdSyncRecord, onLetterboxdSyncUpdate, seedFavoriteLetterboxdSyncs } from '../../api/letterboxd/bgSync.js';
 import { useAuthSession, useLiveCollections } from '../../hooks/index.js';
 import { getToken, clearAuthSession, apiFetch, emitAuthChange } from '../../api/client.js';
 import { collectionItemCount, normalizeCollections, getCachedUserCollections } from '../../utils/collectionsCache.js';
@@ -19,6 +21,107 @@ import { CollectionVisibilityBadge } from '../../components/ui/Misc/CollectionVi
 import { ActionButton } from '../../components/ui/ActionButton.jsx';
 import { ConfirmModal } from '../../components/ui/Modals/ConfirmModal.jsx';
 import { AvatarSearchModal } from '../../components/ui/Modals/AvatarSearchModal.jsx';
+
+function FavoriteListRowCard({ list, isOwner, onOpen, onRemove }) {
+  const isLb = list?.source === 'letterboxd' && list?.owner && list?.listSlug;
+  const [syncRec, setSyncRec] = useState(null);
+
+  useEffect(() => {
+    if (!isLb) return undefined;
+    let cancelled = false;
+    const expectedKey = `${String(list.owner).toLowerCase()}/${String(list.listSlug).toLowerCase()}`;
+    getLetterboxdSyncRecord(list.owner, list.listSlug)
+      .then((rec) => {
+        if (!cancelled && rec) setSyncRec(rec);
+      })
+      .catch(() => {});
+    const off = onLetterboxdSyncUpdate((detail) => {
+      if (detail?.key === expectedKey && detail.record) {
+        setSyncRec(detail.record);
+      }
+    });
+    return () => {
+      cancelled = true;
+      off();
+    };
+  }, [isLb, list?.owner, list?.listSlug]);
+
+  const cached = isLb ? readLetterboxdListCache(list.owner, list.listSlug) : null;
+  const rawPosters = [];
+  if (Array.isArray(syncRec?.posters) && syncRec.posters.length) rawPosters.push(...syncRec.posters);
+  if (Array.isArray(list?.posters) && list.posters.length) rawPosters.push(...list.posters);
+  if (Array.isArray(list?.previewImages) && list.previewImages.length) rawPosters.push(...list.previewImages);
+  if (Array.isArray(cached?.films) && cached.films.length) {
+    for (const f of cached.films) {
+      rawPosters.push(f?.posterUrl || f?.poster_path || '');
+      if (rawPosters.length >= 10) break;
+    }
+  }
+  if (list?.poster) rawPosters.push(list.poster);
+
+  const posters = [...new Set(rawPosters.map((p) => String(p || '').trim()).filter(Boolean))].slice(0, 5);
+  const title = syncRec?.name || list.name || cached?.title || 'List';
+  const sourceLabel = list.source === 'tmdb' ? 'TMDB' : list.source === 'letterboxd' ? 'Letterboxd' : (list.username || 'List');
+  const count = syncRec?.movies?.length && syncRec?.status === 'complete'
+    ? syncRec.movies.length
+    : Number(syncRec?.expectedCount || list.expectedCount || cached?.filmCount || 0);
+  const isSyncing = isLb && syncRec && syncRec.status !== 'complete';
+  const syncText = isSyncing && syncRec.rawFilms?.length
+    ? ` · Syncing ${syncRec.nextMatchIndex || 0}/${syncRec.rawFilms.length}`
+    : count > 0
+      ? ` · ${count.toLocaleString()} titles`
+      : '';
+
+  return (
+    <div className="relative rounded-2xl border border-white/10 bg-white/[0.03] p-3 transition-colors hover:border-white/25">
+      <button
+        type="button"
+        className="w-full text-left"
+        onClick={() => onOpen({
+          ...list,
+          name: title,
+          previewImages: posters,
+          expectedCount: count
+        })}
+      >
+        <div className="mb-3 grid grid-cols-5 gap-1">
+          {posters.length ? Array.from({ length: 5 }).map((_, idx) => {
+            const src = posters[idx];
+            return src ? (
+              <img
+                key={`${list.key}-p-${idx}`}
+                src={imageUrl(src, 'w185')}
+                alt=""
+                className="aspect-[2/3] w-full rounded-md bg-white/5 object-cover"
+                loading="lazy"
+              />
+            ) : (
+              <div key={`${list.key}-e-${idx}`} className="aspect-[2/3] w-full rounded-md bg-white/5" />
+            );
+          }) : (
+            <div className="col-span-5 aspect-[5/2] rounded-md bg-white/5" />
+          )}
+        </div>
+        <div className="truncate pr-7 text-sm font-semibold text-white">{title}</div>
+        <div className="mt-0.5 truncate text-xs text-white/50">{sourceLabel}{syncText}</div>
+      </button>
+      {isOwner ? (
+        <button
+          type="button"
+          aria-label="Remove favorite list"
+          className="absolute right-2.5 bottom-2.5 inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/50 text-white/70 hover:bg-black/80 hover:text-white"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onRemove(list.key);
+          }}
+        >
+          <i className="fas fa-times text-[11px]" />
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
 export function UserProfilePage() {
   const { username = '' } = useParams();
@@ -172,6 +275,11 @@ export function UserProfilePage() {
       }
     } catch {}
   }, [isOwner, profileUser?.avatar]);
+
+  useEffect(() => {
+    if (!isOwner || !Array.isArray(profileUser?.favoriteLists) || !profileUser.favoriteLists.length) return;
+    seedFavoriteLetterboxdSyncs(profileUser.favoriteLists).catch(() => {});
+  }, [isOwner, profileUser?.favoriteLists?.length]);
 
   if (loading) {
     return <UserProfileSkeleton />;
@@ -485,24 +593,15 @@ export function UserProfilePage() {
             ) : null}
           </div>
           {favoriteLists.length ? (
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {favoriteLists.map((list) => (
-                <div key={list.key} className="flex items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.03] p-2">
-                  <button type="button" className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => list.path && navigate(list.path)}>
-                    <div className="h-16 w-12 shrink-0 overflow-hidden rounded-lg bg-white/5">
-                      {list.poster ? <img src={imageUrl(list.poster, 'w185')} alt="" className="h-full w-full object-cover" /> : null}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-semibold text-white">{list.name}</div>
-                      <div className="text-xs text-white/45">{list.source === 'tmdb' ? 'TMDB' : list.source === 'letterboxd' ? 'Letterboxd' : (list.username || 'List')}</div>
-                    </div>
-                  </button>
-                  {isOwner ? (
-                    <button type="button" aria-label="Remove favorite list" className="inline-flex h-8 w-8 items-center justify-center rounded-full text-white/70 hover:text-white" onClick={() => removeFavoriteListMutation.mutate(list.key)}>
-                      <i className="fas fa-times text-xs" />
-                    </button>
-                  ) : null}
-                </div>
+                <FavoriteListRowCard
+                  key={list.key}
+                  list={list}
+                  isOwner={isOwner}
+                  onOpen={(card) => list.path && navigate(list.path, { state: { card } })}
+                  onRemove={(key) => removeFavoriteListMutation.mutate(key)}
+                />
               ))}
             </div>
           ) : (

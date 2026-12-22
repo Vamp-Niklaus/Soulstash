@@ -77,7 +77,6 @@ export function SettingsModal({
   const [apkDownloadInfo, setApkDownloadInfo] = useState(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
-  const [windowsExeInfo, setWindowsExeInfo] = useState(null);
   const [currentVersion, setCurrentVersion] = useState(bundledVersion);
   const [installing, setInstalling] = useState(false);
   const [installProgress, setInstallProgress] = useState(null);
@@ -158,14 +157,11 @@ export function SettingsModal({
       try {
         const release = await fetchLatestPublishedRelease('Soulstash');
         const apk = release?.assets?.find((asset) => asset.name?.toLowerCase().endsWith('.apk'));
-        const exe = release?.assets?.find((asset) => asset.name?.toLowerCase().endsWith('.exe'));
         if (cancelled) return;
         setApkDownloadInfo(apk ? { url: apk.browser_download_url, name: apk.name } : { available: false });
-        setWindowsExeInfo(exe ? { available: true, url: exe.browser_download_url, name: exe.name, tagName: release?.tag_name || release?.name || '' } : { available: false });
       } catch {
         if (!cancelled) {
           setApkDownloadInfo({ available: false });
-          setWindowsExeInfo({ available: false });
         }
       }
     }
@@ -552,9 +548,10 @@ export function SettingsModal({
               <button
                 type="button"
                 onClick={openExternalWebsite}
-                className="text-xs text-white/55 hover:text-white transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-3 py-1 text-xs font-medium text-white/80 hover:bg-white/[0.12] hover:text-white transition-colors"
               >
-                Web app ↗
+                <span>Visit Website</span>
+                <span aria-hidden="true">↗</span>
               </button>
             </div>
 
@@ -615,35 +612,17 @@ export function SettingsModal({
         ) : (
           <section className="flex flex-col gap-2.5">
             <span className="text-[11px] font-medium uppercase tracking-[0.14em] text-white/45">
-              Apps
+              App
             </span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => handleDownloadUrl(apkDownloadInfo?.url)}
-                disabled={!apkDownloadInfo?.url}
-                className="flex items-center justify-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.09] disabled:opacity-40 py-2.5 px-3 text-xs font-medium text-white transition-colors"
-              >
-                <i className="fab fa-android text-sm text-white/75"></i>
-                <span>{apkDownloadInfo === null ? 'Android...' : 'Android APK'}</span>
-              </button>
-
-              {windowsExeInfo?.available ? (
-                <button
-                  type="button"
-                  onClick={() => handleDownloadUrl(windowsExeInfo.url)}
-                  className="flex items-center justify-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.09] py-2.5 px-3 text-xs font-medium text-white transition-colors"
-                >
-                  <i className="fab fa-windows text-sm text-white/75"></i>
-                  <span>Windows</span>
-                </button>
-              ) : (
-                <div className="flex items-center justify-center gap-2 rounded-xl border border-white/[0.05] bg-white/[0.02] py-2.5 px-3 text-xs text-white/35">
-                  <i className="fab fa-windows text-sm"></i>
-                  <span>Windows (Soon)</span>
-                </div>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={() => handleDownloadUrl(apkDownloadInfo?.url)}
+              disabled={!apkDownloadInfo?.url}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.09] disabled:opacity-40 py-2.5 px-3 text-xs font-medium text-white transition-colors"
+            >
+              <i className="fab fa-android text-sm text-white/75"></i>
+              <span>{apkDownloadInfo === null ? 'Loading App...' : apkDownloadInfo?.url ? 'Download App' : 'App Unavailable'}</span>
+            </button>
           </section>
         )}
 

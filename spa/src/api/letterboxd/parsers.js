@@ -147,11 +147,13 @@ export function parseListPageHtml(html, pageUrl = '') {
     const yearAttr = poster.getAttribute('data-film-release-year');
     const yearMatch = rawName.match(/\((\d{4})\)\s*$/);
     const releaseYear = /^\d{4}$/.test(yearAttr || '') ? Number(yearAttr) : (yearMatch ? Number(yearMatch[1]) : null);
+    const rawRating = Number(li.getAttribute('data-average-rating') || poster.getAttribute('data-average-rating') || li.querySelector('.rating')?.getAttribute('data-rating') || 0);
     items.push({
       filmSlug,
       filmUrl: buildLetterboxdFilmUrl(filmSlug),
       title: yearMatch ? rawName.replace(/\s*\(\d{4}\)\s*$/, '').trim() : rawName.trim(),
       releaseYear,
+      letterboxdRating: Number.isFinite(rawRating) && rawRating > 0 ? rawRating : null,
       position: index + 1,
       posterUrl: posterUrlForItem(li, poster, filmSlug)
     });

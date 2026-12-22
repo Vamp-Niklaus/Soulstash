@@ -18,7 +18,6 @@ function extractNextCursor(data) {
 function getImageUrl(item) {
   if (!item) return null;
   if (item.profile_path) return `https://image.tmdb.org/t/p/w500${item.profile_path}`;
-  if (item.poster_path) return `https://image.tmdb.org/t/p/w500${item.poster_path}`;
   return null;
 }
 
@@ -232,7 +231,7 @@ export function AvatarSearchModal({ open, onClose, onSelect }) {
             ref={inputRef}
             type="text"
             className="flex-1 bg-transparent border-none outline-none text-white text-lg placeholder-white/30"
-            placeholder="Search characters (e.g. Zoro, Luffy)..."
+            placeholder="Search actors / cast (e.g. Mohanlal, Mammootty)..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onFocus={() => setSelectedIndex(-1)}
@@ -252,7 +251,7 @@ export function AvatarSearchModal({ open, onClose, onSelect }) {
         <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
           {results.length === 0 && !loading && (
             <div className="h-full flex flex-col items-center justify-center text-white/40">
-              <p>{query ? 'No avatars found.' : 'Type a character name to find an avatar'}</p>
+              <p>{query ? 'No actors or cast found.' : 'Search an actor or cast member to use as your avatar'}</p>
             </div>
           )}
           

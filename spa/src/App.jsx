@@ -35,6 +35,7 @@ import { PostedCollectionsPage } from './pages/Collections/PostedCollectionsPage
 import { PostedLetterboxdPage } from './pages/Collections/PostedLetterboxdPage.jsx';
 import { LetterboxdListPage } from './pages/Collections/LetterboxdListPage.jsx';
 import { warmKlBackend } from './api/klClient.js';
+import { initLetterboxdBgSync, schedulePump } from './api/letterboxd/bgSync.js';
 import { LETTERBOXD_LIVE } from './api/letterboxd/env.js';
 import { CollectionsLayout } from './pages/Collections/CollectionsLayout.jsx';
 
@@ -73,11 +74,13 @@ export function AppShell() {
   // Sync Continue Watching & Watched Episodes across devices when logged in
   useEffect(() => {
     warmKlBackend();
+    initLetterboxdBgSync();
     const triggerSync = (force = false) => {
       if (getToken()) {
         syncAccountWatchProgress(force).catch(() => {});
         syncAccountStreamPreferences(force).catch(() => {});
       }
+      schedulePump(2000);
     };
 
     triggerSync(true);
