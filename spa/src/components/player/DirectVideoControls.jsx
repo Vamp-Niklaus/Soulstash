@@ -137,7 +137,7 @@ function readFavSource() {
   }
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, activeProviderId = '', manualFailNotice = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '', onCastStopped = null }) {
+export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, activeProviderId = '', onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '', onCastStopped = null }) {
   const castState = useCastState();
   const isCasting = Boolean(castState.connected);
   const [castOpen, setCastOpen] = useState(false);
@@ -979,6 +979,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
               : [lang.sourceLabel, lang.quality].filter(Boolean).join(' · '),
             active: Boolean(lang.active),
             isCurrent: Boolean(lang.isCurrentServer),
+            isUnstable: Boolean(lang.isUnstable),
             onSelect: () => { lang.onSelect?.(); }
           };
         };
@@ -1053,6 +1054,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
               label: q.label,
               value: q.value,
               active: Boolean(q.active),
+              isUnstable: Boolean(q.isUnstable),
               onSelect: q.onSelect
             }));
         // Bottom section ("Other"): best quality copy from each other server (Server · maxQuality in blue)
@@ -1061,6 +1063,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           label: q.label,
           value: q.value,
           active: false,
+          isUnstable: Boolean(q.isUnstable),
           onSelect: q.onSelect
         }));
         const out = [...currentItems];
@@ -1081,6 +1084,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           label: srv.label,
           value: srv.meta || (srv.protocol ? srv.protocol.toUpperCase() : ''),
           active: srv.id === activeServerId,
+          isUnstable: Boolean(srv.isUnstable),
           onSelect: () => { onSelectServer?.(srv.id); }
         });
         const out = [];
@@ -1383,7 +1387,16 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
                   }}
                   className="flex flex-1 min-w-0 items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 sm:py-2 text-left transition-all hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]"
                 >
-                  <span className={`truncate ${item.active ? 'font-bold text-[#3b82f6]' : 'text-white'}`}>{item.label}</span>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    {item.isUnstable && (
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full bg-amber-400"
+                        title="Temporarily not working — tap to retry"
+                        aria-label="Temporarily unstable"
+                      />
+                    )}
+                    <span className={`truncate ${item.active ? 'font-bold text-[#3b82f6]' : 'text-white'}`}>{item.label}</span>
+                  </span>
                   {item.isSyncRow ? (
                     <span className="flex shrink-0 items-center gap-2 text-[11px] font-semibold text-white">
                       <span
@@ -1784,24 +1797,6 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           </div>
         </div>
       </div>
-      {manualFailNotice && !statusText && (
-        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-4">
-          <div className="pointer-events-auto flex max-w-xs flex-col items-center gap-2 rounded-2xl border border-rose-500/35 bg-black/85 px-5 py-4 text-center shadow-2xl backdrop-blur-md">
-            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-rose-500/20 text-rose-400">
-              <i className="fas fa-exclamation-triangle text-base" />
-            </span>
-            <div className="text-sm font-semibold text-white">{manualFailNotice.serverLabel} is not working</div>
-            <div className="text-xs text-white/65">Removed from options. Please choose another server.</div>
-            <button
-              type="button"
-              onClick={() => setMenu('servers')}
-              className="mt-1 rounded-full bg-[#3b82f6] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#60a5fa]"
-            >
-              Choose Server
-            </button>
-          </div>
-        </div>
-      )}
       <CastSheetModal
         open={castOpen}
         onClose={() => setCastOpen(false)}

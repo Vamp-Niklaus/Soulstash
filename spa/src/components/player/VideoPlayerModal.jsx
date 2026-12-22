@@ -126,8 +126,21 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const lastWorkingServerRef = useRef(null);
   const hasPlayedOnceRef = useRef(false);
   const manualSelectionPendingRef = useRef(false);
+  const refreshedServerIdsRef = useRef(new Set());
+  const pendingRefreshServerRef = useRef(null); // { serverId, oldUrl, label, timerId }
+  const fallbackTimerRef = useRef(0);
   const [brokenServerIds, setBrokenServerIds] = useState(() => new Set());
-  const [manualFailNotice, setManualFailNotice] = useState(null);
+  const cancelFallbackCountdown = useCallback(() => {
+    if (fallbackTimerRef.current) {
+      window.clearInterval(fallbackTimerRef.current);
+      fallbackTimerRef.current = 0;
+    }
+    if (pendingRefreshServerRef.current?.timerId) {
+      window.clearTimeout(pendingRefreshServerRef.current.timerId);
+    }
+    pendingRefreshServerRef.current = null;
+  }, []);
+  useEffect(() => () => cancelFallbackCountdown(), [cancelFallbackCountdown]);
   const castState = useCastState();
   const isCastActive = Boolean(castState.connected);
   // Stop local HLS/MP4 decoding & prevent stale background auto-switches while casting to TV.
@@ -181,8 +194,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     lastWorkingServerRef.current = null;
     hasPlayedOnceRef.current = false;
     manualSelectionPendingRef.current = false;
+    refreshedServerIdsRef.current = new Set();
+    cancelFallbackCountdown();
     setBrokenServerIds(new Set());
-    setManualFailNotice(null);
     setStartupStatusMsg('');
     setYtQualities([]);
     setYtCurrentQuality('auto');
@@ -2183,7 +2197,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     const raw = [];
     for (const s of (providerAdapter.servers || [])) {
       const url = s.proxiedUrl || s.manifestUrl || '';
-      if (brokenServerIds.has(s.id) || (url && failedUnifiedUrlsRef.current.has(url))) continue;
+      const isUnstable = Boolean(brokenServerIds.has(s.id) || (url && failedUnifiedUrlsRef.current.has(url)));
       raw.push({
         ...s,
         providerId: providerAdapter.providerId,
@@ -2193,6 +2207,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         protocol: s.protocol || 'hls',
         manifestUrl: s.manifestUrl,
         proxiedUrl: url,
+        isUnstable,
         sourceUrl: activeUrl
       });
     }
@@ -2201,7 +2216,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     for (const pe of probedEntries) {
       const id = `probe-${pe.providerId}-${pe.serverId}`;
       const playUrl = pe.proxiedUrl || pe.manifestUrl || '';
-      if (brokenServerIds.has(id) || (playUrl && failedUnifiedUrlsRef.current.has(playUrl))) continue;
+      const isUnstable = Boolean(brokenServerIds.has(id) || (playUrl && failedUnifiedUrlsRef.current.has(playUrl)));
       const basePath = (pe.manifestUrl || '').split('?')[0];
       const labelKey = `${(pe.serverLabel || '').toLowerCase()}:${(pe.protocol || 'hls').toLowerCase()}:${(pe.providerId || '').toLowerCase()}`;
       if ((basePath && seenUrls.has(basePath)) || seenKeys.has(labelKey)) continue;
@@ -2216,6 +2231,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         protocol: pe.protocol || 'hls',
         manifestUrl: pe.manifestUrl,
         proxiedUrl: playUrl,
+        isUnstable,
         isProbed: true,
         sourceUrl: pe.sourceUrl
       });
@@ -2230,6 +2246,22 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     });
     return [...mapped.filter((s) => !s.isOther), ...mapped.filter((s) => s.isOther)];
   }, [providerAdapter.servers, providerAdapter.providerId, providerAdapter.providerLabel, probedEntries, brokenServerIds, activeServerId, activeUrl]);
+
+  // If a manual server failed and we re-hit its source endpoint, switch straight to the fresh URL if one arrived!
+  useEffect(() => {
+    const pending = pendingRefreshServerRef.current;
+    if (!pending) return;
+    const match = (probedEntries || []).find((pe) => `probe-${pe.providerId}-${pe.serverId}` === pending.serverId);
+    const freshUrl = match ? (match.proxiedUrl || match.manifestUrl || '') : '';
+    if (freshUrl && freshUrl !== pending.oldUrl) {
+      if (pending.timerId) window.clearTimeout(pending.timerId);
+      pendingRefreshServerRef.current = null;
+      failedUnifiedUrlsRef.current.delete(freshUrl);
+      manualSelectionPendingRef.current = true;
+      setSwitchStatus(`Retrying ${pending.label} with fresh link…`);
+      setUnifiedOverrideUrl(freshUrl);
+    }
+  }, [probedEntries]);
 
   const activeUnifiedProviderId = useMemo(() => {
     const sel = mergedUnifiedServers.find((s) => s.id === activeServerId);
@@ -2253,14 +2285,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       const displayLabel = [target.serverLabel, qualStr].filter(Boolean).join(' · ') || 'server';
       const wantQ = qScore(qualStr);
 
+      cancelFallbackCountdown();
       failedUnifiedUrlsRef.current.delete(targetUrl);
-      setBrokenServerIds((prev) => {
-        if (!prev.has(nextSrvId)) return prev;
-        const next = new Set(prev);
-        next.delete(nextSrvId);
-        return next;
-      });
-      setManualFailNotice(null);
       preserveCurrentTime();
       if (langCode && langCode !== 'default') {
         setPreferredAudioLang(String(langCode).toLowerCase());
@@ -2328,7 +2354,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     for (const pe of (probedEntries || [])) {
       const srvId = `probe-${pe.providerId}-${pe.serverId}`;
       const basePlayUrl = pe.proxiedUrl || pe.manifestUrl || '';
-      if (brokenServerIds.has(srvId) || (basePlayUrl && failedUnifiedUrlsRef.current.has(basePlayUrl))) continue;
+      const isUnstable = Boolean(brokenServerIds.has(srvId) || (basePlayUrl && failedUnifiedUrlsRef.current.has(basePlayUrl)));
       const same = isSameSrv(srvId, basePlayUrl, pe.manifestUrl);
       const langs = Array.isArray(pe.languages) && pe.languages.length ? pe.languages : [];
       if (langs.length) {
@@ -2337,7 +2363,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           const name = lv.name || lv.code || 'Default';
           const quality = lv.quality || pe.qualities?.[0] || pe.protocol?.toUpperCase() || '';
           const playUrl = lv.proxiedUrl || basePlayUrl;
-          if (!playUrl || failedUnifiedUrlsRef.current.has(playUrl)) continue;
+          if (!playUrl) continue;
           const k = `${srvId}:${code}`;
           if (seen.has(k)) continue;
           seen.add(k);
@@ -2348,6 +2374,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             sourceLabel: pe.serverLabel || '',
             serverId: srvId,
             isCurrentServer: same,
+            isUnstable: Boolean(isUnstable || failedUnifiedUrlsRef.current.has(playUrl)),
             active: same && String(preferredAudioLang || '').toLowerCase() === code,
             onSelect: () => switchToEntry(pe, playUrl, code, name, quality)
           });
@@ -2364,6 +2391,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             sourceLabel: pe.serverLabel || '',
             serverId: srvId,
             isCurrentServer: same,
+            isUnstable,
             active: same,
             onSelect: () => switchToEntry(pe, basePlayUrl, 'default', 'Default', maxQ)
           });
@@ -2396,7 +2424,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     for (const pe of (probedEntries || [])) {
       const srvId = `probe-${pe.providerId}-${pe.serverId}`;
       const basePlayUrl = pe.proxiedUrl || pe.manifestUrl || '';
-      if (brokenServerIds.has(srvId) || (basePlayUrl && failedUnifiedUrlsRef.current.has(basePlayUrl))) continue;
+      const isUnstable = Boolean(brokenServerIds.has(srvId) || (basePlayUrl && failedUnifiedUrlsRef.current.has(basePlayUrl)));
       const same = isSameSrv(pe);
       const langVariants = Array.isArray(pe.languages) && pe.languages.length
         ? pe.languages
@@ -2407,7 +2435,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           const q = String(lv.quality || pe.qualities?.[0] || pe.protocol?.toUpperCase() || '').trim();
           if (!q || q.toUpperCase() === 'AUTO') continue;
           const targetUrl = lv.proxiedUrl || pe.proxiedUrl || lv.url || pe.manifestUrl;
-          if (!targetUrl || failedUnifiedUrlsRef.current.has(targetUrl)) continue;
+          if (!targetUrl) continue;
           const key = `cur:${srvId}:${q}`;
           if (seen.has(key)) continue;
           seen.add(key);
@@ -2417,10 +2445,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             value: lv.name || lv.code || '',
             serverLabel: pe.serverLabel || '',
             isCurrentServer: true,
+            isUnstable: Boolean(isUnstable || failedUnifiedUrlsRef.current.has(targetUrl)),
             active: Boolean(curUrl && targetUrl === curUrl),
             score: qScore(q),
             onSelect: () => {
-              setManualFailNotice(null);
+              cancelFallbackCountdown();
               preserveCurrentTime();
               const qm = q.match(/(\d{3,4})/);
               if (qm) preferredQualityRef.current = Number(qm[1]);
@@ -2444,7 +2473,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         const best = ranked[0];
         if (!best) continue;
         const targetUrl = best.lv.proxiedUrl || pe.proxiedUrl || best.lv.url || pe.manifestUrl;
-        if (!targetUrl || failedUnifiedUrlsRef.current.has(targetUrl)) continue;
+        if (!targetUrl) continue;
         const key = `oth:${srvId}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -2454,10 +2483,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           value: [pe.serverLabel, best.q].filter(Boolean).join(' · '),
           serverLabel: pe.serverLabel || '',
           isCurrentServer: false,
+          isUnstable: Boolean(isUnstable || failedUnifiedUrlsRef.current.has(targetUrl)),
           active: false,
           score: best.score,
           onSelect: () => {
-            setManualFailNotice(null);
+            cancelFallbackCountdown();
             preserveCurrentTime();
             if (best.score > 0) preferredQualityRef.current = best.score;
             if (best.lv.code) setPreferredAudioLang(String(best.lv.code).toLowerCase());
@@ -2484,7 +2514,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       showSwitchToast('Same stream — change in Servers tab');
       return;
     }
-    setManualFailNotice(null);
+    cancelFallbackCountdown();
+    refreshedServerIdsRef.current.delete(srvId);
     failedUnifiedUrlsRef.current.delete(nextUrl);
     manualSelectionPendingRef.current = true;
     preserveCurrentTime();
@@ -2494,7 +2525,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       setSwitchStatus(`Switching to ${srv.label || 'server'}...`);
       setUnifiedOverrideUrl(nextUrl);
     }
-  }, [mergedUnifiedServers, unifiedOverrideUrl, activeUrl, preserveCurrentTime, showSwitchToast]);
+  }, [mergedUnifiedServers, unifiedOverrideUrl, activeUrl, preserveCurrentTime, showSwitchToast, cancelFallbackCountdown]);
   const handleToggleUnifiedMode = useCallback(() => {
     if (unifiedOverrideUrl) {
       setUnifiedOverrideUrl('');
@@ -2627,19 +2658,97 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         episode: Number(request?.episodeNumber || 0) || 0,
         url: failedUrl
       });
+      // Watch for fresh URL after re-hitting the failing server's source endpoint!
       const failedName = curSrv?.label || 'Server';
+      const startFallbackCountdown = (targetLabel, failedUrlCopy) => {
+        cancelFallbackCountdown();
+        manualSelectionPendingRef.current = false;
+        let remaining = 4;
+        setIsStreamLoading(true);
+        setUnifiedError('');
+        setSwitchStatus(`${targetLabel} not working — falling back in ${remaining}s`);
+        fallbackTimerRef.current = window.setInterval(() => {
+          remaining -= 1;
+          if (remaining > 0) {
+            setSwitchStatus(`${targetLabel} not working — falling back in ${remaining}s`);
+            return;
+          }
+          cancelFallbackCountdown();
+          // 1) Always fall back to the LAST WORKING server (the one that actually played a frame!).
+          //    If s1 played, s2 failed, s3 failed -> always returns to s1!
+          const lastGood = lastWorkingServerRef.current;
+          if (lastGood?.url && lastGood.url !== failedUrlCopy && !failedUnifiedUrlsRef.current.has(lastGood.url)) {
+            preserveCurrentTime();
+            setSwitchStatus(`Falling back to ${lastGood.label || 'previous server'}…`);
+            if (lastGood.id) setActiveServerId(lastGood.id);
+            setUnifiedError('');
+            setUnifiedOverrideUrl(lastGood.url);
+            return;
+          }
+          // 2) No proven working server yet (or it also failed): fall back to VidBolt and try all its servers!
+          const vidboltSrv = mergedUnifiedServers.find((s) => {
+            const u = s.proxiedUrl || s.manifestUrl || '';
+            const isVb = String(s.providerId || s.sectionLabel || '').toLowerCase().includes('vidbolt');
+            return isVb && u && u !== failedUrlCopy && !failedUnifiedUrlsRef.current.has(u);
+          });
+          if (vidboltSrv) {
+            preserveCurrentTime();
+            const nextUrl = vidboltSrv.proxiedUrl || vidboltSrv.manifestUrl;
+            setSwitchStatus(`Trying VidBolt · ${vidboltSrv.label || 'server'}…`);
+            setActiveServerId(vidboltSrv.id);
+            setUnifiedError('');
+            setUnifiedOverrideUrl(nextUrl);
+            return;
+          }
+          // 3) Any other untried server
+          const anySrv = mergedUnifiedServers.find((s) => {
+            const u = s.proxiedUrl || s.manifestUrl || '';
+            return u && u !== failedUrlCopy && !failedUnifiedUrlsRef.current.has(u);
+          });
+          if (anySrv) {
+            preserveCurrentTime();
+            const nextUrl = anySrv.proxiedUrl || anySrv.manifestUrl;
+            setSwitchStatus(`Trying ${anySrv.label || 'server'}…`);
+            setActiveServerId(anySrv.id);
+            setUnifiedError('');
+            setUnifiedOverrideUrl(nextUrl);
+            return;
+          }
+          const vbSrc = displayedSources.find((s) => s?.url && /vidbolt/i.test(`${s.id || ''} ${s.label || ''} ${s.url}`) && s.url !== activeUrl);
+          if (vbSrc) {
+            setSwitchStatus('Falling back to VidBolt…');
+            setUnifiedOverrideUrl('');
+            setActiveUrl(vbSrc.url);
+          } else {
+            setSwitchStatus('No working server found — choose another');
+            setIsStreamLoading(false);
+          }
+        }, 1000);
+      };
 
       // If the USER manually selected this server and it failed:
-      // remove it from options, show a clear error logo + message, and do NOT jump elsewhere automatically!
+      // 1st failure: re-hit that server's source endpoint once for an updated link/token!
+      // 2nd failure (or refresh timeout): keep server visible with yellow dot + 4s buffering countdown -> last working server -> VidBolt!
       if (manualSelectionPendingRef.current) {
-        manualSelectionPendingRef.current = false;
-        setIsStreamLoading(false);
-        setSwitchStatus('');
-        setManualFailNotice({
-          serverLabel: failedName,
-          message: `${failedName} is not working — choose another server`
-        });
-        showSwitchToast(`${failedName} not working — choose another`, 3500);
+        const retryKey = failedId || failedUrl;
+        if (retryKey && !refreshedServerIdsRef.current.has(retryKey)) {
+          refreshedServerIdsRef.current.add(retryKey);
+          cancelFallbackCountdown();
+          setIsStreamLoading(true);
+          setUnifiedError('');
+          setSwitchStatus(`Refreshing ${failedName} link…`);
+          const refreshTarget = curSrv?.sourceUrl || curSrv?.providerId || providerAdapter.providerId;
+          const timerId = window.setTimeout(() => {
+            if (pendingRefreshServerRef.current?.serverId === retryKey) {
+              pendingRefreshServerRef.current = null;
+              startFallbackCountdown(failedName, failedUrl);
+            }
+          }, 6000);
+          pendingRefreshServerRef.current = { serverId: retryKey, oldUrl: failedUrl, label: failedName, timerId };
+          try { retrySource?.(refreshTarget); } catch {}
+          return;
+        }
+        startFallbackCountdown(failedName, failedUrl);
         return;
       }
 
@@ -2912,7 +3021,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       if (v && !v.paused && curTime > 0.25) {
         hasPlayedOnceRef.current = true;
         manualSelectionPendingRef.current = false;
-        setManualFailNotice(null);
+        cancelFallbackCountdown();
         setIsStreamLoading(false);
         setSwitchStatus('');
         setIsDirectVideoPlaying(true);
@@ -3538,9 +3647,20 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   if (!v.paused && v.currentTime > 0.15) {
                     hasPlayedOnceRef.current = true;
                     manualSelectionPendingRef.current = false;
-                    setManualFailNotice(null);
+                    cancelFallbackCountdown();
                     const curPlay = unifiedOverrideRef.current || activeUrl;
-                    if (curPlay) workingUrlsRef.current.add(curPlay);
+                    if (curPlay) {
+                      workingUrlsRef.current.add(curPlay);
+                      failedUnifiedUrlsRef.current.delete(curPlay);
+                    }
+                    if (activeServerId) {
+                      setBrokenServerIds((prev) => {
+                        if (!prev.has(activeServerId)) return prev;
+                        const next = new Set(prev);
+                        next.delete(activeServerId);
+                        return next;
+                      });
+                    }
                     setIsStreamLoading(false);
                     setSwitchStatus('');
                     setStartupStatusMsg('');
@@ -3560,7 +3680,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onPlaying={(e) => {
                   hasPlayedOnceRef.current = true;
                   manualSelectionPendingRef.current = false;
-                  setManualFailNotice(null);
+                  cancelFallbackCountdown();
                   setIsStreamLoading(false);
                   setSwitchStatus('');
                   setStartupStatusMsg('');
@@ -3680,7 +3800,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 servers={mergedUnifiedServers}
                 activeServerId={activeServerId || providerAdapter.activeServer?.id || null}
                 activeProviderId={activeUnifiedProviderId}
-                manualFailNotice={manualFailNotice}
                 onSelectServer={handleSelectMatrixServer}
                 sourceGroups={unifiedSourceGroups}
                 sourceStates={sourceStates}
@@ -3692,7 +3811,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                     showSwitchToast('Same stream — change in Servers tab');
                     return;
                   }
-                  setManualFailNotice(null);
+                  cancelFallbackCountdown();
                   manualSelectionPendingRef.current = true;
                   if (grp) setSelectedGroup(grp);
                   setSwitchStatus(`Switching to ${src.label || 'source'}...`);
@@ -3850,7 +3969,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   servers={mergedUnifiedServers}
                   activeServerId={activeServerId || providerAdapter.activeServer?.id || null}
                   activeProviderId={activeUnifiedProviderId}
-                  manualFailNotice={manualFailNotice}
                   onSelectServer={handleSelectMatrixServer}
                   sourceGroups={unifiedSourceGroups}
                   sourceStates={sourceStates}
