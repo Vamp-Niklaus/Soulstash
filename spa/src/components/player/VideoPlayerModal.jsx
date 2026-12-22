@@ -130,8 +130,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const [manualFailNotice, setManualFailNotice] = useState(null);
   const castState = useCastState();
   const isCastActive = Boolean(castState.connected);
+  // Stop local HLS/MP4 decoding & prevent stale background auto-switches while casting to TV.
+  const isCastActiveRef = useRef(false);
+  isCastActiveRef.current = isCastActive;
   useEffect(() => {
     if (!isCastActive) return;
+    if (hlsInstanceRef.current) {
+      try { hlsInstanceRef.current.destroy(); } catch {}
+      hlsInstanceRef.current = null;
+    }
+    hlsSessionActiveRef.current = false;
     try { directVideoRef.current?.pause?.(); } catch {}
   }, [isCastActive]);
   const [startupStatusMsg, setStartupStatusMsg] = useState('');
@@ -1592,6 +1600,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       return undefined;
     }
 
+    // Never auto-switch sources while actively casting to a TV (prevents phone/TV race conditions).
+    if (isCastActiveRef.current) {
+      return undefined;
+    }
+
     // Once any stream has actually played a frame for this title, NEVER auto-switch it!
     if (hasPlayedOnceRef.current && activeUrl) {
       return undefined;
@@ -2501,7 +2514,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // (fixes anime vidbolt.st/anime/... cymru streams sticking on "Switching to best available stream...").
   useEffect(() => {
     if (!prodMode || !activeUrl || isDirectMediaUrl(activeUrl)) return;
-    if (hasPlayedOnceRef.current) return;
+    if (hasPlayedOnceRef.current || isCastActiveRef.current) return;
     if (/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl)) return;
     if (unifiedOverrideUrl || unifiedError) return;
     if (autoUnifiedDoneForUrlRef.current === activeUrl) return;
@@ -2550,6 +2563,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // 1) retry via hls.js if it was being played natively, 2) re-resolve a fresh URL (up to 3 times,
   // since worker URLs/tokens can expire), 3) fall back to the normal failed-source handling.
   const handleDirectStuck = (reason = 'unknown') => {
+    // While casting to TV, never let local player errors/stalls hijack or switch the TV stream!
+    if (isCastActiveRef.current) {
+      return;
+    }
+
     // If playback has ALREADY started once and the user did NOT manually switch to a new server,
     // NEVER auto-switch away on pause/buffer/transient stall — just show buffering and stay put!
     if (hasPlayedOnceRef.current && !manualSelectionPendingRef.current) {
@@ -2781,7 +2799,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // Direct stream playback. HLS streams run inside a self-healing session (see hlsSession.js):
   // fast start, stall detection, staged recovery, and escalation to a fresh URL / other source.
   useEffect(() => {
-    if (!canUseVideoJs || !effectiveUrl || isYouTubeActive) return undefined;
+    if (!canUseVideoJs || !effectiveUrl || isYouTubeActive || isCastActive) return undefined;
     const video = directVideoRef.current;
     if (!video) return undefined;
     const url = effectiveUrl;
@@ -2853,7 +2871,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       hlsSessionActiveRef.current = false;
       if (session) session.destroy();
     };
-  }, [effectiveUrl, unifiedOverrideUrl, canUseVideoJs, hlsForcedUrl]);
+  }, [effectiveUrl, unifiedOverrideUrl, canUseVideoJs, hlsForcedUrl, isCastActive]);
 
   // Switch HLS audio track in-place without tearing down/restarting playback from 00:00
   useEffect(() => {
@@ -3696,6 +3714,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onSelectYouTubeQuality={(q) => directVideoRef.current?.setQuality?.(q)}
                 isYouTube={isYouTubeActive}
                 youtubeVideoId={extractYouTubeVideoId(activeUrl) || ''}
+                onCastStopped={(sec) => {
+                  if (Number.isFinite(sec) && sec >= 1) resumeAfterRetryRef.current = sec;
+                }}
                 onOpenExternal={isBetaApk ? handleOpenExternalPlayer : null}
                 statusText={switchStatus}
                 statusToast={switchToast}

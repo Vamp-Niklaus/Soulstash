@@ -17,6 +17,7 @@ import {
   castSetSubtitle,
   castSetVolume,
   normalizeCastSubtitles,
+  openSystemCastSettings,
   useCastState
 } from './castService.js';
 import { toast } from '../../utils/toast.js';
@@ -136,7 +137,7 @@ function readFavSource() {
   }
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, activeProviderId = '', manualFailNotice = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '' }) {
+export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, activeProviderId = '', manualFailNotice = null, onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '', onCastStopped = null }) {
   const castState = useCastState();
   const isCasting = Boolean(castState.connected);
   const [castOpen, setCastOpen] = useState(false);
@@ -164,9 +165,21 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     : (mediaRequest?.year ? String(mediaRequest.year) : '');
   const castSubtitlesList = [...(externalSubtitles || []), ...(onlineSubs || [])];
 
-  // Auto-switch the TV when user picks a new episode/source/server while casting is active.
+  // Sync TV ONLY when the user switches to a different stream/server/episode while already casting.
+  // Seed lastCastKeyRef on initial connect so connecting never double-loads the stream!
+  const prevCastConnectedRef = useRef(false);
   useEffect(() => {
-    if (!castState.connected || isYouTube || !castUrlCandidate) return;
+    const wasConnected = prevCastConnectedRef.current;
+    prevCastConnectedRef.current = castState.connected;
+    if (!castState.connected) {
+      lastCastKeyRef.current = '';
+      return;
+    }
+    if (!wasConnected) {
+      lastCastKeyRef.current = castUrlCandidate;
+      return;
+    }
+    if (isYouTube || !castUrlCandidate) return;
     if (/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(castUrlCandidate)) return;
     if (lastCastKeyRef.current === castUrlCandidate) return;
     lastCastKeyRef.current = castUrlCandidate;
@@ -175,9 +188,11 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       title,
       subtitle: castSubtitleCandidate,
       poster: castPosterCandidate,
-      position: Number(videoRef?.current?.currentTime || 0),
+      position: Number(castState.position || 0),
       subtitles: castSubtitlesList
-    }).catch(() => {});
+    }).catch((err) => {
+      toast(err?.message || 'Could not switch stream on TV', 'error');
+    });
   }, [castState.connected, isYouTube, castUrlCandidate]);
   const handleLoadOnlineSubs = async () => {
     if (onlineSubsLoading || !mediaRequest?.tmdbId) return;
@@ -510,6 +525,9 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     try {
       const res = await castDisconnect();
       const resumeAt = Number(res?.lastPosition ?? castState.position ?? 0);
+      if (Number.isFinite(resumeAt) && resumeAt >= 1) {
+        onCastStopped?.(resumeAt);
+      }
       const vEl = el();
       if (vEl) {
         if (Number.isFinite(resumeAt) && resumeAt >= 1) {
@@ -1163,7 +1181,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       className="absolute inset-0 z-10 flex flex-col justify-between select-none"
       style={{
         background: isCasting
-          ? 'linear-gradient(to bottom, rgba(6,8,12,0.88) 0%, rgba(8,10,16,0.72) 45%, rgba(6,8,12,0.92) 100%)'
+          ? '#000000'
           : shown
             ? 'linear-gradient(to bottom, rgba(0,0,0,0.7) 0%, rgba(0,0,0,0) 20%, rgba(0,0,0,0) 80%, rgba(0,0,0,0.7) 100%)'
             : 'transparent',
@@ -1191,13 +1209,9 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
         if (e.target === e.currentTarget && pointerTypeRef.current !== 'touch' && !menu) onToggleFullscreen?.();
       }}
     >
-      {/* Dimmed poster backdrop in TV Cast Remote mode (no local video rendered!) */}
-      {isCasting && castPosterCandidate && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 -z-10 bg-cover bg-center opacity-25"
-          style={{ backgroundImage: `url("${castPosterCandidate}")`, filter: 'blur(14px) scale(1.08)' }}
-        />
+      {/* Solid black layer in TV Cast Remote mode so the last video frame never peeks through */}
+      {isCasting && (
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 bg-black" />
       )}
 
       {/* Row 0: Kartoons top header — "Paused | Title" & Subtitles / Audio / Quality / Servers / Sources / Cast / Stop Cast / Settings */}
@@ -1274,7 +1288,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
               <i className="fas fa-layer-group text-sm sm:text-base text-white" />
             </button>
           )}
-          {isCasting && (
+          {isCasting ? (
             <button
               type="button"
               onPointerDown={(e) => e.stopPropagation()}
@@ -1284,25 +1298,26 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
               }}
               aria-label="Stop casting"
               title="Stop casting & continue on phone"
-              className="flex h-7 sm:h-8 shrink-0 items-center gap-1 rounded-full border border-rose-500/45 bg-rose-500/20 px-2.5 text-[10px] sm:text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-500/35 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+              className="flex h-7 sm:h-8 shrink-0 items-center gap-1.5 rounded-full border border-white/25 bg-white/12 px-2.5 text-[10px] sm:text-xs font-semibold text-white transition-colors hover:bg-white/22 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
               <i className="fas fa-stop text-[9px]" />
               <span>Stop</span>
             </button>
+          ) : (
+            <button
+              type="button"
+              className={`${TOP_ICON_BTN} text-white`}
+              title="Cast to TV"
+              aria-label="Cast to TV"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setCastOpen(true);
+              }}
+            >
+              <CastIcon className="h-5 w-5 sm:h-6 sm:w-6" active={false} />
+            </button>
           )}
-          <button
-            type="button"
-            className={`${TOP_ICON_BTN} ${castState.connected ? 'text-[#3b82f6]' : 'text-white'}`}
-            title={castState.connected ? `Casting to ${castState.deviceName}` : 'Cast to TV'}
-            aria-label={castState.connected ? `Casting to ${castState.deviceName}` : 'Cast to TV'}
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              setCastOpen(true);
-            }}
-          >
-            <CastIcon className="h-5 w-5 sm:h-6 sm:w-6" active={castState.connected} />
-          </button>
           <button
             type="button"
             className={TOP_ICON_BTN}
@@ -1545,14 +1560,47 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           </div>
         </div>
       )}
-      {/* Left-edge Brightness quick slider while casting on mobile */}
+      {/* Monochrome Cast notification / error banner inside the player UI */}
+      {isCasting && castState.error && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="pointer-events-auto absolute left-1/2 top-14 z-30 flex max-w-[90%] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/20 bg-white/10 px-3.5 py-2 text-center text-[11px] sm:text-xs text-white shadow-xl backdrop-blur-md"
+        >
+          <i className="fas fa-exclamation-triangle text-xs text-white/85" aria-hidden="true" />
+          <span className="font-medium">{castState.error}</span>
+          <button
+            type="button"
+            onClick={() => setMenu('servers')}
+            className="rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-white/25"
+          >
+            Servers
+          </button>
+          <button
+            type="button"
+            onClick={() => openSystemCastSettings().catch(() => {})}
+            className="rounded-full border border-white/25 bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-white/20"
+          >
+            System Cast
+          </button>
+          <button
+            type="button"
+            onClick={handleStopCast}
+            className="rounded-full border border-white/25 bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-white/20"
+          >
+            Stop
+          </button>
+        </div>
+      )}
+
+      {/* Left-edge Brightness quick slider (monochrome white) while casting */}
       {isCasting && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
-          className="pointer-events-auto absolute left-2.5 top-1/2 z-20 flex -translate-y-1/2 flex-col items-center gap-2 rounded-full border border-white/12 bg-black/55 px-1.5 py-2.5 backdrop-blur-sm"
+          className="pointer-events-auto absolute left-7 sm:left-12 top-1/2 z-20 flex -translate-y-1/2 flex-col items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-2 py-3 backdrop-blur-sm"
         >
-          <i className="fas fa-sun text-[10px] text-amber-300" aria-hidden="true" />
+          <i className="fas fa-sun text-[11px] text-white" aria-hidden="true" />
           <input
             type="range"
             aria-label="Brightness"
@@ -1561,10 +1609,40 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
             step={5}
             value={brightnessPct}
             onChange={(e) => setBrightnessPct(Number(e.target.value))}
-            className="h-20 w-1.5 cursor-pointer accent-amber-300"
+            className="h-24 w-1.5 cursor-pointer accent-white"
             style={{ writingMode: 'vertical-lr', direction: 'rtl' }}
           />
-          <span className="text-[9px] font-mono text-white/75">{brightnessPct}%</span>
+          <span className="text-[9px] font-mono text-white/80">{brightnessPct}%</span>
+        </div>
+      )}
+
+      {/* Right-edge Volume quick slider (monochrome white, mirrors Brightness bar) while casting */}
+      {isCasting && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="pointer-events-auto absolute right-7 sm:right-12 top-1/2 z-20 flex -translate-y-1/2 flex-col items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-2 py-3 backdrop-blur-sm"
+        >
+          <button
+            type="button"
+            onClick={toggleMute}
+            aria-label={uiSnap.muted ? 'Unmute TV' : 'Mute TV'}
+            className="flex h-5 w-5 items-center justify-center text-white hover:opacity-80"
+          >
+            <i className={`fas ${uiSnap.muted || uiSnap.volume === 0 ? 'fa-volume-mute' : 'fa-volume-up'} text-[11px]`} aria-hidden="true" />
+          </button>
+          <input
+            type="range"
+            aria-label="TV Volume"
+            min={0}
+            max={1}
+            step={0.05}
+            value={uiSnap.muted ? 0 : uiSnap.volume}
+            onChange={(e) => setVolume(e.target.value)}
+            className="h-24 w-1.5 cursor-pointer accent-white"
+            style={{ writingMode: 'vertical-lr', direction: 'rtl' }}
+          />
+          <span className="text-[9px] font-mono text-white/80">{uiSnap.muted ? '0%' : `${Math.round(uiSnap.volume * 100)}%`}</span>
         </div>
       )}
 
@@ -1661,7 +1739,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
               <button type="button" className={TRANSPORT_BTN} onClick={toggleMute} aria-label={uiSnap.muted ? 'Unmute' : 'Mute'} title={uiSnap.muted ? 'Unmute' : 'Mute'}>
                 <img src={volIcon} alt="volume" className="h-4 w-4 sm:h-5 sm:w-5 object-contain" style={{ filter: 'brightness(0) invert(1)' }} />
               </button>
-              <div className={`${isCasting ? 'flex w-20 sm:w-24' : 'hidden sm:flex w-20 hover:w-24'} items-center ml-1.5 transition-all duration-300`}>
+              <div className={`${isCasting ? 'hidden' : 'hidden sm:flex w-20 hover:w-24'} items-center ml-1.5 transition-all duration-300`}>
                 <input
                   type="range"
                   aria-label="Volume"
