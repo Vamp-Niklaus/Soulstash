@@ -176,6 +176,18 @@ export function buildCollectionItemPayload(item, mediaTypeOverride) {
   const validVote = getValidVoteAverage(item?.vote_average);
   const releaseDate = item?.release_date || (isSeries ? item?.first_air_date || '' : '') || '';
 
+  const genres = Array.isArray(item?.genre_ids) ? item.genre_ids : (Array.isArray(item?.genres) ? item.genres : []);
+  const hasAnim = genres.some((g) => Number(g) === 16 || g === 'Animation' || g?.name === 'Animation');
+  const lang = String(item?.original_language || item?.originalLanguage || '').toLowerCase();
+  const countries = Array.isArray(item?.origin_country)
+    ? item.origin_country
+    : Array.isArray(item?.production_countries)
+      ? item.production_countries.map((c) => c?.iso_3166_1 || c)
+      : [];
+  const inferredAnime = typeof item?.isAnime === 'boolean'
+    ? item.isAnime
+    : Boolean(hasAnim && (lang === 'ja' || lang === 'zh' || lang === 'ko' || countries.some((c) => c === 'JP' || c === 'CN' || c === 'KR')));
+
   const payload = {
     id: resolvedId,
     ...(isSeries ? { seriesId: resolvedId } : { movieId: resolvedId }),
@@ -184,7 +196,8 @@ export function buildCollectionItemPayload(item, mediaTypeOverride) {
     backdrop_path: item?.backdrop_path || '',
     release_date: releaseDate,
     ...(isSeries && item?.first_air_date ? { first_air_date: item.first_air_date } : {}),
-    media_type: resolvedMediaType
+    media_type: resolvedMediaType,
+    isAnime: inferredAnime
   };
 
   if (validImdb != null) payload.imdb_rating = validImdb;

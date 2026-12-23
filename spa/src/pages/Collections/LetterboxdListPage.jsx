@@ -7,10 +7,12 @@ import { formatListName } from '../../utils/collectionSource.js';
 import { FavoriteListButton } from '../../components/ui/Misc/FavoriteListButton.jsx';
 import { CollectionDetailPane } from '../../components/ui/Misc/CollectionDetailPane.jsx';
 import { ShareButton } from '../../components/ui/ShareButton.jsx';
+import { SmartPosterTile } from '../../components/ui/BookDummyPoster.jsx';
 import { useLiveCollections } from '../../hooks/index.js';
 import { imageUrl, mediaRoute } from '../../utils/formatters.js';
 import { LETTERBOXD_LIVE } from '../../api/letterboxd/env.js';
 import { getScrapedFilms, openListLive } from '../../api/letterboxd/service.js';
+import { cleanLetterboxdListTitle } from '../../api/letterboxd/parsers.js';
 import { readLetterboxdListCache, writeLetterboxdListCache } from '../../api/letterboxd/listCache.js';
 import { matchLetterboxdFilms, resolveExactAndSave } from '../../api/letterboxd/tmdbMatch.js';
 import {
@@ -41,42 +43,18 @@ function LbFilmCard({ film, match, onOpen }) {
   const letterboxdPoster = isLetterboxdImage(rawPoster) ? rawPoster : '';
   const directPoster = !letterboxdPoster && rawPoster ? imageUrl(rawPoster, 'w342') : '';
   const tmdbPoster = (match?.posterPath && !isLetterboxdImage(match.posterPath)
-    ? imageUrl(match.posterPath, 'w342')
+    ? match.posterPath
     : '') || directPoster;
-  const [src, setSrc] = useState('');
-
-  useEffect(() => {
-    let cancelled = false;
-    setSrc('');
-    (async () => {
-      // Letterboxd poster is default/primary; TMDB poster is secondary fallback only.
-      const letterboxd = await loadPoster(letterboxdPoster);
-      if (cancelled) return;
-      if (letterboxd) {
-        setSrc(letterboxd);
-        return;
-      }
-      const tmdb = await loadPoster(tmdbPoster);
-      if (cancelled) return;
-      setSrc(tmdb || '');
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [letterboxdPoster, tmdbPoster]);
-
   const year = film.releaseYear || '';
   return (
     <button type="button" onClick={onOpen} className="card group relative min-w-0 text-left" aria-label={film.title || 'Film'}>
       <div className="cardImageWrap relative aspect-[2/3] overflow-hidden rounded-xl bg-white/5">
-        {src ? (
-          <img
-            src={src}
-            alt=""
-            className="h-full w-full object-cover"
-            onError={() => setSrc('')}
-          />
-        ) : null}
+        <SmartPosterTile
+          letterboxdUrl={letterboxdPoster}
+          tmdbUrl={tmdbPoster}
+          title={film.title || 'Film'}
+          size="w342"
+        />
       </div>
       <div className="cardMeta">
         <h3 className="cardTitle">{film.title || 'Film'}</h3>
@@ -329,7 +307,15 @@ export function LetterboxdListPage() {
     }
   }
 
-  const displayTitle = formatListName(syncRecord?.name || liveTitle || header?.name || seed?.name || listSlug || 'Letterboxd list');
+  const rawTitleCandidates = [
+    syncRecord?.name,
+    seed?.name,
+    liveTitle,
+    header?.name,
+    listSlug
+  ];
+  const resolvedListName = rawTitleCandidates.map((t) => cleanLetterboxdListTitle(t)).find(Boolean) || listSlug || 'Collection';
+  const displayTitle = formatListName(resolvedListName);
   const previewPosters = useMemo(() => {
     const out = [];
     const seen = new Set();
@@ -351,7 +337,7 @@ export function LetterboxdListPage() {
 
   const favoriteEntry = {
     ...seed,
-    name: syncRecord?.name || liveTitle || header?.name || seed?.name || listSlug,
+    name: resolvedListName,
     owner,
     listSlug,
     source: 'letterboxd',

@@ -2,7 +2,9 @@ import { Capacitor } from '@capacitor/core';
 import { imageUrl, resolveCollectionBanner } from '../../utils/formatters.js';
 import { LETTERBOXD_LIVE } from '../../api/letterboxd/env.js';
 import { readLetterboxdListCache } from '../../api/letterboxd/listCache.js';
+import { cleanLetterboxdListTitle } from '../../api/letterboxd/parsers.js';
 import { getLetterboxdSyncRecord, onLetterboxdSyncUpdate, seedFavoriteLetterboxdSyncs } from '../../api/letterboxd/bgSync.js';
+import { SmartPosterTile } from '../../components/ui/BookDummyPoster.jsx';
 import { useAuthSession, useLiveCollections } from '../../hooks/index.js';
 import { getToken, clearAuthSession, apiFetch, emitAuthChange } from '../../api/client.js';
 import { collectionItemCount, normalizeCollections, getCachedUserCollections } from '../../utils/collectionsCache.js';
@@ -47,20 +49,59 @@ function FavoriteListRowCard({ list, isOwner, onOpen, onRemove }) {
   }, [isLb, list?.owner, list?.listSlug]);
 
   const cached = isLb ? readLetterboxdListCache(list.owner, list.listSlug) : null;
-  const rawPosters = [];
-  if (Array.isArray(syncRec?.posters) && syncRec.posters.length) rawPosters.push(...syncRec.posters);
-  if (Array.isArray(list?.posters) && list.posters.length) rawPosters.push(...list.posters);
-  if (Array.isArray(list?.previewImages) && list.previewImages.length) rawPosters.push(...list.previewImages);
-  if (Array.isArray(cached?.films) && cached.films.length) {
-    for (const f of cached.films) {
-      rawPosters.push(f?.posterUrl || f?.poster_path || '');
-      if (rawPosters.length >= 10) break;
+  const posterSlots = [];
+  const seenSlotKey = new Set();
+  const pushSlot = (lb, tmdb, filmTitle = '') => {
+    const cleanLb = String(lb || '').trim();
+    const cleanTmdb = String(tmdb || '').trim();
+    const key = `${cleanLb}|${cleanTmdb}|${filmTitle}`;
+    if ((!cleanLb && !cleanTmdb) || seenSlotKey.has(key)) return;
+    seenSlotKey.add(key);
+    posterSlots.push({ lb: cleanLb, tmdb: cleanTmdb, title: filmTitle });
+  };
+  const isLbImg = (u) => /letterboxd\.com|ltrbxd\.com/i.test(String(u || ''));
+
+  if (Array.isArray(syncRec?.movies) && syncRec.movies.length) {
+    for (const m of syncRec.movies) {
+      pushSlot(
+        m?.letterboxdPoster || (isLbImg(m?.poster_path) ? m.poster_path : ''),
+        m?.tmdbPoster || (!isLbImg(m?.poster_path) ? m?.poster_path : ''),
+        m?.title || ''
+      );
+      if (posterSlots.length >= 5) break;
     }
   }
-  if (list?.poster) rawPosters.push(list.poster);
+  if (posterSlots.length < 5 && Array.isArray(syncRec?.posterPairs) && syncRec.posterPairs.length) {
+    for (const p of syncRec.posterPairs) {
+      pushSlot(p?.lb, p?.tmdb, p?.title || '');
+      if (posterSlots.length >= 5) break;
+    }
+  }
+  if (posterSlots.length < 5 && Array.isArray(cached?.films) && cached.films.length) {
+    for (const f of cached.films) {
+      const slug = f?.slug || f?.letterboxdSlug;
+      const matched = slug ? cached?.matches?.[slug] : null;
+      const raw = f?.posterUrl || f?.poster_path || '';
+      pushSlot(
+        isLbImg(raw) ? raw : '',
+        matched?.posterPath || (!isLbImg(raw) ? raw : ''),
+        f?.title || ''
+      );
+      if (posterSlots.length >= 5) break;
+    }
+  }
+  if (posterSlots.length < 5) {
+    for (const url of [...(list?.posters || []), ...(list?.previewImages || []), list?.poster]) {
+      if (!url) continue;
+      pushSlot(isLbImg(url) ? url : '', !isLbImg(url) ? url : '', '');
+      if (posterSlots.length >= 5) break;
+    }
+  }
 
-  const posters = [...new Set(rawPosters.map((p) => String(p || '').trim()).filter(Boolean))].slice(0, 5);
-  const title = syncRec?.name || list.name || cached?.title || 'List';
+  const posters = posterSlots.slice(0, 5).map((s) => s.lb || s.tmdb).filter(Boolean);
+  const title = isLb
+    ? (cleanLetterboxdListTitle(syncRec?.name, cleanLetterboxdListTitle(list.name, cleanLetterboxdListTitle(cached?.title, list.listSlug))) || list.listSlug || 'List')
+    : (list.name || 'List');
   const sourceLabel = list.source === 'tmdb' ? 'TMDB' : list.source === 'letterboxd' ? 'Letterboxd' : (list.username || 'List');
   const count = syncRec?.movies?.length && syncRec?.status === 'complete'
     ? syncRec.movies.length
@@ -85,16 +126,18 @@ function FavoriteListRowCard({ list, isOwner, onOpen, onRemove }) {
         })}
       >
         <div className="mb-3 grid grid-cols-5 gap-1">
-          {posters.length ? Array.from({ length: 5 }).map((_, idx) => {
-            const src = posters[idx];
-            return src ? (
-              <img
-                key={`${list.key}-p-${idx}`}
-                src={imageUrl(src, 'w185')}
-                alt=""
-                className="aspect-[2/3] w-full rounded-md bg-white/5 object-cover"
-                loading="lazy"
-              />
+          {posterSlots.length ? Array.from({ length: 5 }).map((_, idx) => {
+            const slot = posterSlots[idx];
+            return slot ? (
+              <div key={`${list.key}-p-${idx}`} className="aspect-[2/3] w-full overflow-hidden rounded-md bg-white/5">
+                <SmartPosterTile
+                  letterboxdUrl={slot.lb}
+                  tmdbUrl={slot.tmdb}
+                  title={slot.title || title}
+                  size="w185"
+                  compact
+                />
+              </div>
             ) : (
               <div key={`${list.key}-e-${idx}`} className="aspect-[2/3] w-full rounded-md bg-white/5" />
             );

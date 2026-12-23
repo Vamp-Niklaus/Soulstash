@@ -127,9 +127,52 @@ export function parseSearchHtml(html) {
   };
 }
 
+const GENERIC_LB_TITLES = [
+  /^letterboxd$/i,
+  /^letterboxd\s*[—–\-•|]\s*your life in film$/i,
+  /^your life in film$/i,
+  /^letterboxd\s+list$/i
+];
+
+export function isGenericLetterboxdTitle(value) {
+  const s = String(value || '').replace(/\s+/g, ' ').trim();
+  if (!s) return true;
+  return GENERIC_LB_TITLES.some((re) => re.test(s));
+}
+
+export function cleanLetterboxdListTitle(value, fallback = '') {
+  const clean = (raw) => String(raw || '')
+    .replace(/\s*[•|—–\-]\s*Letterboxd(?:\s*[—–\-]\s*Your life in film)?$/i, '')
+    .replace(/\s*,\s*a list of films by .*$/i, '')
+    .replace(/^Letterboxd\s*[—–\-•|]\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const primary = clean(value);
+  if (!isGenericLetterboxdTitle(primary)) return primary;
+  const fb = clean(fallback);
+  if (!isGenericLetterboxdTitle(fb)) return fb;
+  return '';
+}
+
 export function parseListPageHtml(html, pageUrl = '') {
   const doc = new DOMParser().parseFromString(html, 'text/html');
-  const title = (doc.querySelector('h1.title-1, h1')?.textContent || doc.title || '').replace(/\s*•\s*Letterboxd.*$/i, '').trim();
+  const titleCandidates = [
+    doc.querySelector('h1.title-1.prettify')?.textContent,
+    doc.querySelector('.list-title-intro h1')?.textContent,
+    doc.querySelector('#list-header h1')?.textContent,
+    doc.querySelector('h1[itemprop="name"]')?.textContent,
+    doc.querySelector('main h1')?.textContent,
+    doc.querySelector('meta[property="og:title"]')?.getAttribute('content'),
+    doc.title
+  ];
+  let title = '';
+  for (const cand of titleCandidates) {
+    const cleaned = cleanLetterboxdListTitle(cand);
+    if (cleaned) {
+      title = cleaned;
+      break;
+    }
+  }
   const description = (doc.querySelector('.list-description .body-text, .body-text.-prose')?.textContent || '').trim();
   const owner = (doc.querySelector('a.owner .displayname, [itemprop="name"]')?.textContent || '').trim() || ownerFromListUrl(pageUrl);
   const items = [];

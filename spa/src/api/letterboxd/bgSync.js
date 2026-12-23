@@ -3,6 +3,7 @@ import { klFetchJson } from '../klClient.js';
 import { tmdbTryGet } from '../tmdb.js';
 import { LETTERBOXD_LIVE } from './env.js';
 import { openListLive, getScrapedFilms } from './service.js';
+import { cleanLetterboxdListTitle, isGenericLetterboxdTitle } from './parsers.js';
 import { searchTmdb } from './tmdbMatch.js';
 
 const DB_NAME = 'soulstash_lb_sync_v1';
@@ -200,9 +201,10 @@ export async function getLetterboxdSyncedCollection(owner, listSlug) {
 export function buildSoulstashCollectionFromRecord(rec) {
   if (!rec) return null;
   const movies = Array.isArray(rec.movies) ? rec.movies : [];
+  const safeName = cleanLetterboxdListTitle(rec.name, rec.listSlug) || rec.listSlug || 'Collection';
   return {
     _id: `lb-sync:${rec.key}`,
-    name: rec.name || rec.listSlug || 'Letterboxd list',
+    name: safeName,
     description: rec.description || '',
     source: 'letterboxd',
     username: 'letterboxd',
@@ -215,6 +217,7 @@ export function buildSoulstashCollectionFromRecord(rec) {
     movieCount: movies.length,
     expectedCount: rec.expectedCount || movies.length,
     posters: (rec.posters || []).slice(0, 5),
+    posterPairs: (rec.posterPairs || []).slice(0, 5),
     movies,
     syncedAt: rec.completedAt || rec.updatedAt || Date.now()
   };
@@ -279,12 +282,35 @@ function extractTopPosters(rawFilms, movies) {
   return urls;
 }
 
+function extractTopPosterPairs(rawFilms, movies) {
+  const pairs = [];
+  const seen = new Set();
+  for (let i = 0; i < Math.max((movies || []).length, (rawFilms || []).length); i++) {
+    const m = movies?.[i];
+    const f = rawFilms?.[i];
+    const lb = m?.letterboxdPoster || (isLetterboxdImage(f?.posterUrl) ? f.posterUrl : '') || '';
+    const tmdb = m?.tmdbPoster || (!isLetterboxdImage(m?.poster_path) ? m?.poster_path : '') || (!isLetterboxdImage(f?.poster_path) ? f?.poster_path : '') || '';
+    const title = m?.title || f?.title || '';
+    const key = `${lb}|${tmdb}|${title}`;
+    if ((!lb && !tmdb && !title) || seen.has(key)) continue;
+    seen.add(key);
+    pairs.push({ lb, tmdb, title });
+    if (pairs.length >= 5) return pairs;
+  }
+  return pairs;
+}
+
 export async function enqueueLetterboxdSync({ owner, listSlug, name = '', description = '', expectedCount = 0, posters = [], seedFilms = null }) {
   if (!owner || !listSlug) return null;
   const key = syncKey(owner, listSlug);
   const existing = await readRecord(key);
+  const cleanedIncomingName = cleanLetterboxdListTitle(name, listSlug);
+  const existingGoodName = existing && !isGenericLetterboxdTitle(existing.name) ? cleanLetterboxdListTitle(existing.name) : '';
 
   if (existing?.status === 'complete') {
+    if (!existingGoodName && cleanedIncomingName) {
+      await writeRecord({ ...existing, name: cleanedIncomingName });
+    }
     schedulePump(200);
     return existing;
   }
@@ -308,7 +334,7 @@ export async function enqueueLetterboxdSync({ owner, listSlug, name = '', descri
     key,
     owner,
     listSlug,
-    name: existing?.name || name || '',
+    name: existingGoodName || cleanedIncomingName || '',
     description: existing?.description || description || '',
     expectedCount: Math.max(Number(existing?.expectedCount || 0), Number(expectedCount || 0)),
     status: existing?.status === 'running' ? 'running' : 'pending',
@@ -319,6 +345,7 @@ export async function enqueueLetterboxdSync({ owner, listSlug, name = '', descri
     nextMatchIndex: Number(existing?.nextMatchIndex || 0),
     movies: Array.isArray(existing?.movies) ? existing.movies : [],
     posters: mergedPosters,
+    posterPairs: Array.isArray(existing?.posterPairs) ? existing.posterPairs : extractTopPosterPairs(baseRaw, existing?.movies),
     lastError: '',
     startedAt: existing?.startedAt || Date.now(),
     completedAt: null
@@ -338,10 +365,15 @@ export async function seedFavoriteLetterboxdSyncs(favoriteLists = []) {
       await enqueueLetterboxdSync({
         owner: list.owner,
         listSlug: list.listSlug,
-        name: list.name || '',
+        name: cleanLetterboxdListTitle(list.name, list.listSlug),
         expectedCount: Number(list.expectedCount || 0),
         posters: Array.isArray(list.posters) ? list.posters : (list.poster ? [list.poster] : [])
       });
+    } else if (isGenericLetterboxdTitle(existing.name)) {
+      const healed = cleanLetterboxdListTitle(list.name, list.listSlug);
+      if (healed) {
+        await writeRecord({ ...existing, name: healed });
+      }
     }
   }
   schedulePump(1500);
@@ -443,10 +475,11 @@ async function syncSingleRecord(initial) {
           // Guard against missing pagination element on partial pages.
           totalPages = page;
         }
-        const realName = parsed?.title || rec.name;
+        const realName = cleanLetterboxdListTitle(parsed?.title, rec.name || rec.listSlug) || rec.name || rec.listSlug;
         const realDesc = parsed?.description || rec.description;
         const realCount = parsed?.filmCount > rawFilms.length ? parsed.filmCount : (rec.expectedCount || rawFilms.length);
         const posters = rec.posters?.length >= 5 ? rec.posters : extractTopPosters(rawFilms, rec.movies);
+        const posterPairs = extractTopPosterPairs(rawFilms, rec.movies);
 
         page += 1;
         rec = await writeRecord({
@@ -458,6 +491,7 @@ async function syncSingleRecord(initial) {
           nextPage: page,
           totalPages,
           posters,
+          posterPairs,
           pagesComplete: page > totalPages
         });
 
@@ -550,7 +584,14 @@ async function syncSingleRecord(initial) {
           confidence: 'exact'
         };
       } else {
-        match = await searchTmdb(raw.title, raw.releaseYear).catch(() => null);
+        const searched = await searchTmdb(raw.title, raw.releaseYear).catch(() => null);
+        // Ensure genreIds / originalLanguage / originCountry & isAnime are verified from full TMDB details!
+        if (searched?.tmdbId && (!Array.isArray(searched.genreIds) || !searched.genreIds.length || !searched.originalLanguage)) {
+          const enriched = await enrichTmdbDetails(searched.tmdbId, searched.mediaType || 'Movie');
+          match = enriched ? { ...searched, ...enriched } : searched;
+        } else {
+          match = searched;
+        }
       }
 
       const item = buildItemFromRawAndMatch(raw, match, position);
@@ -565,6 +606,7 @@ async function syncSingleRecord(initial) {
           movies,
           nextMatchIndex: index,
           posters: extractTopPosters(rawFilms, movies),
+          posterPairs: extractTopPosterPairs(rawFilms, movies),
           status: index >= rawFilms.length ? 'complete' : 'running',
           completedAt: index >= rawFilms.length ? Date.now() : null
         });
@@ -577,6 +619,7 @@ async function syncSingleRecord(initial) {
       ...rec,
       movies,
       posters: extractTopPosters(rawFilms, movies),
+      posterPairs: extractTopPosterPairs(rawFilms, movies),
       status: 'complete',
       completedAt: rec.completedAt || Date.now()
     });

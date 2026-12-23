@@ -2,6 +2,7 @@ import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FALLBACK_AVATAR, FALLBACK_POSTER } from '../../../utils/constants.js';
 import { ProgressiveImg } from '../ProgressiveImg.jsx';
+import { BookDummyPoster } from '../BookDummyPoster.jsx';
 import {
   formatRuntime, yearFrom, formatAnticipatedReleaseDate, getLanguageName, getPrimaryCountry,
   getDirectorLabel, getDirectorPeople, getValidImdbRating,
@@ -16,27 +17,35 @@ export const ContentCard = React.forwardRef(function ContentCard({ item, status 
   const ratedItem = useLiveRatedItem(item, { enabled: !isUpcoming });
   const primaryPoster = item?.letterboxdPoster || item?.poster_path || item?.image || item?.coverImage;
   const fallbackPoster = item?.tmdbPoster || (item?.letterboxdPoster && item?.poster_path !== item?.letterboxdPoster ? item?.poster_path : '');
-  const [useFallbackPoster, setUseFallbackPoster] = useState(false);
+  const [posterStage, setPosterStage] = useState(0); // 0=primary, 1=fallback, 2=book dummy
   useEffect(() => {
-    setUseFallbackPoster(false);
+    setPosterStage(0);
   }, [primaryPoster, fallbackPoster]);
-  const poster = useFallbackPoster && fallbackPoster ? fallbackPoster : (primaryPoster || fallbackPoster);
-  const isInvalidPoster = !poster ||
-    typeof poster !== 'string' ||
-    !poster.trim() ||
-    poster === 'null' ||
-    poster === 'undefined' ||
-    poster.startsWith('data:image/svg+xml') ||
-    poster === FALLBACK_POSTER ||
-    poster.includes('placeholder');
+  const isCleanUrl = (p) => Boolean(
+    p && typeof p === 'string' && p.trim()
+    && p !== 'null' && p !== 'undefined'
+    && !p.startsWith('data:image/svg+xml')
+    && p !== FALLBACK_POSTER
+    && !p.includes('placeholder')
+  );
+  const activeCandidate = posterStage === 0
+    ? (isCleanUrl(primaryPoster) ? primaryPoster : (isCleanUrl(fallbackPoster) ? fallbackPoster : ''))
+    : posterStage === 1
+      ? (isCleanUrl(fallbackPoster) && fallbackPoster !== primaryPoster ? fallbackPoster : '')
+      : '';
+  const showDummy = !activeCandidate;
 
+  // When showing the book dummy card for a title that DOES have a URL, retry loading in the background.
   useEffect(() => {
-    if (isInvalidPoster) {
-      onImageError?.();
-    }
-  }, [isInvalidPoster, onImageError]);
+    if (!showDummy) return undefined;
+    const retryCandidates = [primaryPoster, fallbackPoster].filter(isCleanUrl);
+    if (!retryCandidates.length) return undefined;
+    const t = window.setTimeout(() => {
+      setPosterStage(0);
+    }, 4500);
+    return () => window.clearTimeout(t);
+  }, [showDummy, primaryPoster, fallbackPoster]);
 
-  if (isInvalidPoster) return null;
   const title = item.title || item.name || 'Unknown';
   const rawContentType = String(item.media_type || item.type || (item.first_air_date ? 'Series' : item.title ? 'Movie' : 'Series')).toLowerCase();
   const contentType = rawContentType === 'tv' || rawContentType === 'series'
@@ -52,23 +61,28 @@ export const ContentCard = React.forwardRef(function ContentCard({ item, status 
       onClick={() => (onOpenItem ? onOpenItem(item) : navigate(mediaRoute(item)))}
       aria-label={title}
     >
-      <div className="cardImageWrap relative">
-        <ProgressiveImg
-          path={poster}
-          size="w342"
-          lowSize="w154"
-          alt={title}
-          className="cardImg fadeImg"
-          loading="lazy"
-          decoding="async"
-          onError={() => {
-            if (!useFallbackPoster && fallbackPoster && fallbackPoster !== poster) {
-              setUseFallbackPoster(true);
-              return;
-            }
-            onImageError?.();
-          }}
-        />
+      <div className="cardImageWrap relative overflow-hidden">
+        {showDummy ? (
+          <BookDummyPoster title={title} className="cardImg" />
+        ) : (
+          <ProgressiveImg
+            path={activeCandidate}
+            size="w342"
+            lowSize="w154"
+            alt={title}
+            className="cardImg fadeImg"
+            loading="lazy"
+            decoding="async"
+            onError={() => {
+              if (posterStage === 0 && isCleanUrl(fallbackPoster) && fallbackPoster !== primaryPoster) {
+                setPosterStage(1);
+                return;
+              }
+              setPosterStage(2);
+              onImageError?.();
+            }}
+          />
+        )}
         {status?.watched ? (
           <span className="card-status-watched absolute right-2 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-full shadow-[0_8px_18px_rgba(0,0,0,0.28)]">
             <i className="fas fa-eye text-[15px]"></i>
