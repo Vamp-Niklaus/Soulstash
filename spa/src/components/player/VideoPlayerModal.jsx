@@ -128,6 +128,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const manualSelectionPendingRef = useRef(false);
   const refreshedServerIdsRef = useRef(new Set());
   const pendingRefreshServerRef = useRef(null); // { serverId, oldUrl, label, timerId }
+  const pendingSourceOverrideRef = useRef(null); // { sourceUrl, url, serverId }
   const fallbackTimerRef = useRef(0);
   const [brokenServerIds, setBrokenServerIds] = useState(() => new Set());
   const cancelFallbackCountdown = useCallback(() => {
@@ -2002,7 +2003,19 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, [activeUrl, activeSource, request, failedUrls, isDirectVideoPlaying]);
 
   // Reset Unified UI override & selected server whenever the base stream URL changes
+  // (unless switching straight to an already-probed stream for that source so no hidden iframe mounts).
   useEffect(() => {
+    const pending = pendingSourceOverrideRef.current;
+    if (pending && pending.sourceUrl === activeUrl && pending.url) {
+      pendingSourceOverrideRef.current = null;
+      setUnifiedError('');
+      setActiveServerId(pending.serverId || null);
+      setUnifiedOverrideUrl(pending.url);
+      autoUnifiedDoneForUrlRef.current = activeUrl;
+      failedUnifiedUrlsRef.current = new Set();
+      setProdWaitTimedOut(false);
+      return;
+    }
     setUnifiedOverrideUrl('');
     setUnifiedError('');
     setActiveServerId(null);
@@ -2217,8 +2230,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       const id = `probe-${pe.providerId}-${pe.serverId}`;
       const playUrl = pe.proxiedUrl || pe.manifestUrl || '';
       const isUnstable = Boolean(brokenServerIds.has(id) || (playUrl && failedUnifiedUrlsRef.current.has(playUrl)));
-      const basePath = (pe.manifestUrl || '').split('?')[0];
-      const labelKey = `${(pe.serverLabel || '').toLowerCase()}:${(pe.protocol || 'hls').toLowerCase()}:${(pe.providerId || '').toLowerCase()}`;
+      const urlVariant = (pe.manifestUrl || '').match(/[?&]t=([^&]+)/i)?.[1] || '';
+      const basePath = pe.manifestUrl ? `${pe.manifestUrl.split('?')[0]}${urlVariant ? `?t=${urlVariant}` : ''}` : '';
+      const variantTag = /dub/i.test(`${pe.sourceLabel || ''} ${pe.sourceUrl || ''}`) ? 'dub'
+        : (/sub/i.test(`${pe.sourceLabel || ''} ${pe.sourceUrl || ''}`) ? 'sub' : '');
+      const labelKey = `${(pe.serverLabel || '').toLowerCase()}:${(pe.protocol || 'hls').toLowerCase()}:${(pe.providerId || '').toLowerCase()}:${variantTag}`;
       if ((basePath && seenUrls.has(basePath)) || seenKeys.has(labelKey)) continue;
       if (basePath) seenUrls.add(basePath);
       seenKeys.add(labelKey);
@@ -2545,7 +2561,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // (fixes anime vidbolt.st/anime/... cymru streams sticking on "Switching to best available stream...").
   useEffect(() => {
     if (!prodMode || !activeUrl || isDirectMediaUrl(activeUrl)) return;
-    if (hasPlayedOnceRef.current || isCastActiveRef.current) return;
+    if (isCastActiveRef.current || (hasPlayedOnceRef.current && !manualSelectionPendingRef.current)) return;
     if (/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl)) return;
     if (unifiedOverrideUrl || unifiedError) return;
     if (autoUnifiedDoneForUrlRef.current === activeUrl) return;
@@ -2556,8 +2572,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       targetServerId = providerAdapter.activeServer?.id || '';
     } else if (Array.isArray(probedEntries) && probedEntries.length > 0) {
       const pid = String(providerAdapter.providerId || '').toLowerCase();
+      const sameUrl = probedEntries.filter((pe) => pe?.sourceUrl === activeUrl && (pe.proxiedUrl || pe.manifestUrl));
       const sameProv = probedEntries.filter((pe) => pe?.providerId?.toLowerCase() === pid && (pe.proxiedUrl || pe.manifestUrl));
-      const pool = sameProv.length ? sameProv : probedEntries.filter((pe) => pe && (pe.proxiedUrl || pe.manifestUrl));
+      const pool = sameUrl.length ? sameUrl : (sameProv.length ? sameProv : probedEntries.filter((pe) => pe && (pe.proxiedUrl || pe.manifestUrl)));
       const pick = pool[0];
       if (pick) {
         targetUrl = pick.proxiedUrl || pick.manifestUrl;
@@ -3816,11 +3833,25 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   if (grp) setSelectedGroup(grp);
                   setSwitchStatus(`Switching to ${src.label || 'source'}...`);
                   setUnifiedError('');
-                  // Keep direct media (e.g., Kartoon) in Unified player without falling back to iframe
-                  if (isDirectMediaUrl(src.url)) {
-                    setUnifiedOverrideUrl('');
-                  } else if (!prodMode) {
-                    setUnifiedOverrideUrl('');
+                  // If this source already has extracted HLS/MP4 streams, jump straight into Unified playback
+                  // without tearing down <video> or mounting a hidden iframe that could leak audio.
+                  const existingMatch = (probedEntries || []).find(
+                    (pe) => pe?.sourceUrl === src.url && (pe.proxiedUrl || pe.manifestUrl)
+                  );
+                  if (existingMatch && !isDirectMediaUrl(src.url)) {
+                    pendingSourceOverrideRef.current = {
+                      sourceUrl: src.url,
+                      url: existingMatch.proxiedUrl || existingMatch.manifestUrl,
+                      serverId: `probe-${existingMatch.providerId}-${existingMatch.serverId}`
+                    };
+                  } else {
+                    pendingSourceOverrideRef.current = null;
+                    // Keep direct media (e.g., Kartoon) in Unified player without falling back to iframe
+                    if (isDirectMediaUrl(src.url)) {
+                      setUnifiedOverrideUrl('');
+                    } else if (!prodMode) {
+                      setUnifiedOverrideUrl('');
+                    }
                   }
                   handleSelectSource(src);
                 }}
@@ -3939,10 +3970,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 opacity: (prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl)) ? 0 : 1,
                 pointerEvents: (prodMode && !unifiedOverrideUrl && !isDirectMediaUrl(activeUrl) && !/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl)) ? 'none' : 'auto'
               }}
-              // Omit fullscreen on Android APK so the source's own fullscreen button cannot hijack Top Layer and hide our Menu; allow true fullscreen on web.
-              allow={Capacitor.isNativePlatform()
-                ? 'autoplay *; encrypted-media *; picture-in-picture *; display-capture *'
-                : 'autoplay *; fullscreen *; encrypted-media *; picture-in-picture *; display-capture *'}
+              // Omit fullscreen on Android APK so the source's own fullscreen button cannot hijack Top Layer and hide our Menu;
+              // omit autoplay whenever the iframe is hidden behind the black startup cover so third-party embeds never leak audio.
+              allow={shouldSilenceIframe
+                ? 'encrypted-media *; picture-in-picture *; display-capture *'
+                : (Capacitor.isNativePlatform()
+                    ? 'autoplay *; encrypted-media *; picture-in-picture *; display-capture *'
+                    : 'autoplay *; fullscreen *; encrypted-media *; picture-in-picture *; display-capture *')}
               allowFullScreen={!Capacitor.isNativePlatform()}
               referrerPolicy={activeUrl.includes('youtube.com') || activeUrl.includes('youtube-nocookie.com') || activeUrl.includes('kartoons') ? 'strict-origin-when-cross-origin' : 'no-referrer'}
               title="Soulstash Player"
@@ -3980,9 +4014,23 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                       showSwitchToast('Same stream — change in Servers tab');
                       return;
                     }
+                    cancelFallbackCountdown();
+                    manualSelectionPendingRef.current = true;
                     if (grp) setSelectedGroup(grp);
                     setSwitchStatus(`Switching to ${src.label || 'source'}...`);
                     setUnifiedError('');
+                    const existingMatch = (probedEntries || []).find(
+                      (pe) => pe?.sourceUrl === src.url && (pe.proxiedUrl || pe.manifestUrl)
+                    );
+                    if (existingMatch && !isDirectMediaUrl(src.url)) {
+                      pendingSourceOverrideRef.current = {
+                        sourceUrl: src.url,
+                        url: existingMatch.proxiedUrl || existingMatch.manifestUrl,
+                        serverId: `probe-${existingMatch.providerId}-${existingMatch.serverId}`
+                      };
+                    } else {
+                      pendingSourceOverrideRef.current = null;
+                    }
                     handleSelectSource(src);
                   }}
                   extraLanguages={extraUnifiedLanguages}

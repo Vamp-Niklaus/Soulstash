@@ -1178,6 +1178,9 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     ? KARTOONS_ICONS.volumeDown
     : KARTOONS_ICONS.volumeUp;
 
+  // Buffer logo takes strict priority over center Play/Pause so both never overlap.
+  const showBuffering = Boolean(statusText) || (uiSnap.waiting && (isCasting || uiSnap.paused || uiSnap.time < 0.15));
+
   return (
     <div
       ref={overlayRef}
@@ -1483,7 +1486,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           />
         </button>
 
-        {!(uiSnap.waiting && (uiSnap.paused || uiSnap.time < 0.15)) ? (
+        {!showBuffering ? (
           <button
             ref={centerPlayBtnRef}
             type="button"
@@ -1659,8 +1662,8 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
         </div>
       )}
 
-      {/* Buffering overlay with running.gif + live switch status (never shown while time is advancing unless switching) */}
-      {((uiSnap.waiting && (isCasting || uiSnap.paused || uiSnap.time < 0.15)) || Boolean(statusText)) && (
+      {/* Buffering overlay with running.gif + live switch status (takes priority over Play/Pause) */}
+      {showBuffering && (
         <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5 p-3 text-center">
           <img src={KARTOONS_ICONS.buffering} alt="Buffering..." className="h-[60px] sm:h-[80px] w-auto object-contain" />
           <div className="text-[10px] sm:text-[11px] font-medium text-white max-w-[260px]" style={{ textShadow: '0 0 4px rgba(0,0,0,0.8)' }}>

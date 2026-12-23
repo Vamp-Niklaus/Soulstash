@@ -498,7 +498,10 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', isA
             ? niceCapitalize(candidateSrv)
             : (matched?.label || friendlyServerLabel(rawUrl));
           const srvLabel = /rozgarlelo|modiplay/i.test(rawLabel) ? 'SilverWave' : rawLabel;
-          const srvId = `${pid}-${srvLabel.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'main'}`;
+          const gogoCat = pid === 'gogo'
+            ? (/category=dub/i.test(job.url) ? '-dub' : (/category=sub/i.test(job.url) ? '-sub' : ''))
+            : '';
+          const srvId = `${pid}-${srvLabel.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'main'}${gogoCat}`;
 
           const langCandidate = st.language || (isLanguageLabel(candidateSrv) ? candidateSrv : '');
           const normLang = langCandidate ? normalizeLanguage(langCandidate, langCandidate) : null;
