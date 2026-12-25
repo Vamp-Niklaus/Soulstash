@@ -301,6 +301,7 @@ public class LocalStreamProxy {
                 return;
             }
 
+            boolean cleanDrain = false;
             InputStream inStream = (status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream();
             if (inStream != null) {
                 byte[] buffer = new byte[65536];
@@ -309,8 +310,12 @@ public class LocalStreamProxy {
                     rawOut.write(buffer, 0, read);
                 }
                 inStream.close();
+                cleanDrain = true;
             }
             rawOut.flush();
+            if (cleanDrain) {
+                conn = null; // keep underlying TLS socket pooled for subsequent HLS segments!
+            }
         } catch (IOException ignored) {
             // Client closed socket (normal during seeking or track switch)
         } finally {

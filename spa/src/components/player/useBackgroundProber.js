@@ -24,7 +24,8 @@ import { friendlyServerLabel, matchServerForUrl, resolveProviderConfig } from '.
 import {
   buildNativeProxyUrl,
   buildNoRefProxyUrl,
-  parseHlsMasterMetadata
+  parseHlsMasterMetadata,
+  rebindLocalProxyUrl
 } from './useStreamMatrix.js';
 import { getServerReliability, isLanguageLabel, normalizeLanguage, recordServerOutcome } from './precisionMatrix.js';
 import { inferSubtitleLabel, isFakeSubtitleUrl } from '../../utils/subtitleUtils.js';
@@ -43,6 +44,28 @@ function cacheKeyForRequest(request) {
   return `ss_extract_v6:${type}:${id}:${s}:${e}`;
 }
 
+function rebindEntryProxyUrls(entry) {
+  if (!entry || typeof entry !== 'object') return entry;
+  const manifestUrl = entry.manifestUrl || '';
+  const headers = entry.headers || {};
+  const isMp4 = entry.protocol === 'mp4' || /\.mp4(\?|$)/i.test(manifestUrl);
+  const proxiedUrl = entry.proxiedUrl
+    ? rebindLocalProxyUrl(entry.proxiedUrl)
+    : (manifestUrl ? (isMp4 ? buildNoRefProxyUrl(manifestUrl) : buildNativeProxyUrl(manifestUrl, headers)) : '');
+  const languages = Array.isArray(entry.languages)
+    ? entry.languages.map((l) => {
+      if (!l || typeof l !== 'object') return l;
+      const lu = l.url || manifestUrl;
+      const lMp4 = l.protocol === 'mp4' || /\.mp4(\?|$)/i.test(lu);
+      const lp = l.proxiedUrl
+        ? rebindLocalProxyUrl(l.proxiedUrl)
+        : (lu ? (lMp4 ? buildNoRefProxyUrl(lu) : buildNativeProxyUrl(lu, headers)) : proxiedUrl);
+      return { ...l, proxiedUrl: lp };
+    })
+    : [];
+  return { ...entry, proxiedUrl, languages };
+}
+
 function readCache(key) {
   if (!key) return [];
   try {
@@ -51,7 +74,7 @@ function readCache(key) {
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.entries)) return [];
     if (Date.now() - (parsed.ts || 0) > CACHE_TTL_MS) return [];
-    return parsed.entries;
+    return parsed.entries.map(rebindEntryProxyUrls);
   } catch {
     return [];
   }
@@ -187,6 +210,25 @@ function aggregateProviderState(prevMap, pid) {
 export function useBackgroundProber({ request, sources = [], activeUrl = '', isAnime = false, enabled = true, onProbeEvent = null }) {
   const cKey = useMemo(() => cacheKeyForRequest(request), [request]);
   const [probedEntries, setProbedEntries] = useState(() => readCache(cKey));
+  // Ensure cached entries created on an earlier app launch rebind to the CURRENT ephemeral loopback port.
+  useEffect(() => {
+    if (!isNativeApk()) return undefined;
+    let alive = true;
+    warmLocalProxyBaseUrl().then((base) => {
+      if (!alive || !base) return;
+      setProbedEntries((prev) => {
+        if (!prev?.length) return prev;
+        let changed = false;
+        const next = prev.map((e) => {
+          const rebound = rebindEntryProxyUrls(e);
+          if (rebound.proxiedUrl !== e.proxiedUrl) changed = true;
+          return rebound;
+        });
+        return changed ? next : prev;
+      });
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [cKey]);
   const [probedSubtitles, setProbedSubtitles] = useState([]);
   const [sourceStates, setSourceStates] = useState({});
   const [probeStatus, setProbeStatus] = useState({ active: false, currentLabel: '', providerId: '', done: 0, total: 0 });

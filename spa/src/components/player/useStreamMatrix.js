@@ -15,13 +15,54 @@ import { matchServerForUrl, resolveProviderConfig } from './providerMatrix.js';
 export const NATIVE_PROXY_HOST = '__soulstash_proxy__';
 
 function isProxiedUrl(url) {
-  return url.includes(NATIVE_PROXY_HOST) || url.startsWith('http://127.0.0.1:');
+  return url.includes(NATIVE_PROXY_HOST) || /^https?:\/\/127\.0\.0\.1(?::\d+)?\//i.test(url);
+}
+
+/**
+ * Rebind any cached/stale loopback proxy URL (e.g. http://127.0.0.1:36527/p?...)
+ * onto the CURRENT running LocalStreamProxy ephemeral port so cached entries never
+ * fail with net::ERR_CONNECTION_REFUSED after an app restart.
+ */
+export function rebindLocalProxyUrl(url) {
+  const u = String(url || '');
+  if (!u || !isNativeApk()) return u;
+  const localBase = getCachedLocalProxyBaseUrl();
+  if (!localBase) return u;
+  if (/^https?:\/\/127\.0\.0\.1(?::\d+)?\/p\?/i.test(u)) {
+    return u.replace(/^https?:\/\/127\.0\.0\.1(?::\d+)?/i, localBase);
+  }
+  if (u.includes(NATIVE_PROXY_HOST)) {
+    const qIdx = u.indexOf('?');
+    return qIdx >= 0 ? `${localBase}/p${u.slice(qIdx)}` : u;
+  }
+  return u;
+}
+
+/**
+ * Canonical upstream media identity key (strips local proxy wrapper & volatile query tokens
+ * like ?sign=&t= / ?Expires=) so if one server's MP4/HLS is rejected as the wrong movie
+ * (e.g. 122m 2008 Twilight across VidBolt/Vidly/Filmu Atlas), all copies are rejected together.
+ */
+export function mediaIdentityKey(url) {
+  let u = String(url || '').trim();
+  if (!u) return '';
+  try {
+    if (isProxiedUrl(u)) {
+      const parsed = new URL(u);
+      const inner = parsed.searchParams.get('u');
+      if (inner) u = inner;
+    }
+    const up = new URL(u);
+    return `${up.origin}${up.pathname}`.toLowerCase();
+  } catch {
+    return u.split('?')[0].toLowerCase();
+  }
 }
 
 export function buildNoRefProxyUrl(targetUrl) {
   const u = String(targetUrl || '');
   if (!u || !isNativeApk()) return u;
-  if (isProxiedUrl(u)) return u;
+  if (isProxiedUrl(u)) return rebindLocalProxyUrl(u);
   const params = new URLSearchParams();
   params.set('u', u);
   params.set('nr', '1');
@@ -33,7 +74,7 @@ export function buildNoRefProxyUrl(targetUrl) {
 export function buildNativeProxyUrl(targetUrl, headers = {}) {
   const u = String(targetUrl || '');
   if (!u || !isNativeApk()) return u;
-  if (isProxiedUrl(u)) return u;
+  if (isProxiedUrl(u)) return rebindLocalProxyUrl(u);
   const referer = headers?.referer || headers?.Referer || '';
   const origin = headers?.origin || headers?.Origin || '';
   if (!referer && !origin) return u;

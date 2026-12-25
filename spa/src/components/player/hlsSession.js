@@ -148,7 +148,7 @@ export function seekTo(video, time, hls) {
 
 const TICK_MS = 500;
 const STARTUP_SOFT_MS = 4000;
-const STARTUP_HARD_MS = 15000;
+const STARTUP_HARD_MS = 20000;
 const STALL_NUDGE_MS = 3000;
 const STALL_RECOVER_MS = 6000;
 const STALL_RESTART_MS = 10000;
@@ -177,16 +177,18 @@ function buildConfig({ position, lowQuality, isTv }) {
     startPosition: position > 1 ? position : -1,
     startLevel: lowQuality ? 0 : -1,
     testBandwidth: false,
-    abrEwmaDefaultEstimate: 2500000,
+    // Start conservatively (~1.2 Mbps) so slow/large HLS hosts (e.g. vidfast/sun2) render frame 1
+    // from the fast 360p/480p segment immediately, then ABR ramps up to 720p/1080p once playing.
+    abrEwmaDefaultEstimate: 1200000,
     startFragPrefetch: true,
     maxFragLookUpTolerance: 0.25,
     backBufferLength: isTv ? 15 : 30,
     maxBufferLength: isTv ? 25 : 45,
     maxMaxBufferLength: isTv ? 45 : 90,
     maxBufferSize: isTv ? 40 * 1000 * 1000 : 80 * 1000 * 1000,
-    manifestLoadPolicy: loadPolicy(5000, 10000, 2, 2),
-    playlistLoadPolicy: loadPolicy(5000, 10000, 2, 3),
-    fragLoadPolicy: loadPolicy(8000, 45000, 3, 4),
+    manifestLoadPolicy: loadPolicy(7000, 12000, 2, 2),
+    playlistLoadPolicy: loadPolicy(8000, 15000, 2, 3),
+    fragLoadPolicy: loadPolicy(10000, 45000, 3, 4),
     nudgeMaxRetry: 8,
     maxBufferHole: 0.5,
     nudgeOffset: 0.2
@@ -319,8 +321,19 @@ export function startHlsSession({
         if (engine !== hls) return;
         onBuffered?.();
       });
+      let badFragCount = 0;
       hls.on(Hls.Events.ERROR, (_evt, data) => {
-        if (engine !== hls || !data?.fatal) return;
+        if (engine !== hls) return;
+        // Fast-escalate on fake/placeholder segments (e.g. VidBolt Quantum returning 72-byte image/webp)
+        // which emit non-fatal fragParsingError repeatedly instead of stalling 20s for startup-timeout!
+        if (!data?.fatal && data?.details === 'fragParsingError') {
+          badFragCount += 1;
+          if (!started && badFragCount >= 2) {
+            escalate('fake-frag-parsing');
+          }
+          return;
+        }
+        if (!data?.fatal) return;
         const code = data?.response?.code || 0;
 
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
