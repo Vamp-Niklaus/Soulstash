@@ -115,9 +115,7 @@ async function extractVidoutDirect(request) {
   const suffix = isTv ? `tv/${tmdbId}/${s}/${e}` : `movie/${tmdbId}`;
   const endpoints = [
     ['hls', 'Alpha'],
-    ['bigbang', 'Maple'],
-    ['kisskh', 'Gamma'],
-    ['orion', 'Mirror']
+    ['kisskh', 'Gamma']
   ];
   const base = 'https://raw.githubusercontent.com/Watchout2025/api/refs/heads/main';
   const results = [];
@@ -128,6 +126,8 @@ async function extractVidoutDirect(request) {
       const r = await fetch(`${base}/${ep}/${suffix}`, { signal: ctrl.signal });
       if (!r.ok) return;
       const text = (await r.text()).trim();
+      // Only treat real HLS manifests as direct streams (Watchout2025/hls now often returns hdplay4u.tv URLs
+      // which fall through cleanly to the iframe extractor).
       if (!text.startsWith('http') || !/\.m3u8|master\.txt/i.test(text)) return;
       const headers = { referer: 'https://vidout.pages.dev/', origin: 'https://vidout.pages.dev' };
       results.push({

@@ -1437,7 +1437,8 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
                       item.statusState === 'failed' ? 'text-rose-400'
                         : (item.statusState === 'loading' || item.statusState === 'retrying') ? 'text-amber-300'
                           : item.statusState === 'done' ? 'text-emerald-400'
-                            : 'text-[#3b82f6]'
+                            : item.statusState === 'empty' ? 'text-white/40'
+                              : 'text-[#3b82f6]'
                     }`}>{item.value}</span>
                   ) : (
                     item.active && <img src={KARTOONS_ICONS.check} alt="selected" className="h-3.5 w-3.5 shrink-0 object-contain" />

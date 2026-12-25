@@ -349,10 +349,12 @@ async function discoverBollywood(query, { adminMode, signal }) {
     const tv = { endpoint: '/3/discover/tv', params: { ...commonBase, with_origin_country: 'IN' }, skip: kind === 'movie' };
     if (useDateWindow) {
       const [start, end] = fourMonthWindow(window);
+      const today = todayUtc();
+      const capEnd = end > today ? today : end;
       movie.params['primary_release_date.gte'] = start;
-      movie.params['primary_release_date.lte'] = end;
+      movie.params['primary_release_date.lte'] = capEnd;
       tv.params['first_air_date.gte'] = start;
-      tv.params['first_air_date.lte'] = end;
+      tv.params['first_air_date.lte'] = capEnd;
     }
 
     const baseResult = await fetchMovieTvPages(pages, movie, tv, signal);
@@ -361,7 +363,10 @@ async function discoverBollywood(query, { adminMode, signal }) {
     // Extra parallel batches inside the SAME 4-month window:
     // 1) Returning Indian series with a new season/episode (air_date), excluding daily soaps/reality/news/talk
     // 2) South Indian movies (ta|te|ml|kn) so regional releases are never drowned out by Hindi/TV volume
+    // 3) Newest-by-date Indian movies & TV so brand-new releases always surface on top (never buried by older hype)
     const [start, end] = fourMonthWindow(window);
+    const today = todayUtc();
+    const capEnd = end > today ? today : end;
     const extras = await Promise.all([
       kind === 'movie' ? null : tmdbTryGet('/3/discover/tv', {
         language: 'en-US',
@@ -370,7 +375,7 @@ async function discoverBollywood(query, { adminMode, signal }) {
         without_genres: '10763,10764,10766,10767',
         sort_by: 'popularity.desc',
         'air_date.gte': start,
-        'air_date.lte': end,
+        'air_date.lte': capEnd,
         page: 1
       }, { signal }).then((data) => ({ type: 'tv', data })),
       kind === 'series' ? null : tmdbTryGet('/3/discover/movie', {
@@ -379,7 +384,7 @@ async function discoverBollywood(query, { adminMode, signal }) {
         with_original_language: 'ta|te|ml|kn',
         sort_by: 'popularity.desc',
         'primary_release_date.gte': start,
-        'primary_release_date.lte': end,
+        'primary_release_date.lte': capEnd,
         page: 1
       }, { signal }).then((data) => ({ type: 'movie', data })),
       kind === 'series' ? null : tmdbTryGet('/3/discover/movie', {
@@ -388,8 +393,18 @@ async function discoverBollywood(query, { adminMode, signal }) {
         with_original_language: 'ta|te|ml|kn',
         sort_by: 'popularity.desc',
         'primary_release_date.gte': start,
-        'primary_release_date.lte': end,
+        'primary_release_date.lte': capEnd,
         page: 2
+      }, { signal }).then((data) => ({ type: 'movie', data })),
+      kind === 'series' ? null : tmdbTryGet('/3/discover/movie', {
+        language: 'en-US',
+        include_adult: String(adminMode !== 0),
+        with_original_language: 'hi|ta|te|ml|kn|bn|mr|pa|gu|ur',
+        sort_by: 'primary_release_date.desc',
+        'vote_count.gte': '1',
+        'primary_release_date.gte': start,
+        'primary_release_date.lte': capEnd,
+        page: 1
       }, { signal }).then((data) => ({ type: 'movie', data }))
     ].filter(Boolean));
 
@@ -407,8 +422,22 @@ async function discoverBollywood(query, { adminMode, signal }) {
     return baseResult;
   };
   const tidy = (list) => {
-    const unique = withoutAnimeItems(uniqueBollywoodItems(list));
-    return kind === 'all' ? mixByRatio(unique) : unique;
+    const today = todayUtc();
+    const releasedOnly = list.filter((it) => {
+      const d = str(it?.release_date || it?.first_air_date).trim();
+      return !d || d <= today;
+    });
+    const unique = withoutAnimeItems(uniqueBollywoodItems(releasedOnly));
+    if (kind === 'all') return mixByRatio(unique, { sortBy: 'recency' });
+    const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
+    return unique.sort((a, b) => {
+      const da = Date.parse(str(a?.release_date || a?.first_air_date)) || 0;
+      const db = Date.parse(str(b?.release_date || b?.first_air_date)) || 0;
+      const ba = Math.floor(da / TWO_WEEKS_MS);
+      const bb = Math.floor(db / TWO_WEEKS_MS);
+      if (bb !== ba) return bb - ba;
+      return num(b.popularity) - num(a.popularity);
+    });
   };
 
   let items = [];

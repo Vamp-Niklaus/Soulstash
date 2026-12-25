@@ -1,14 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { GridSkeleton } from '../../components/ui/Skeletons/index.js';
 import { toast } from '../../utils/toast.js';
 import { formatListName } from '../../utils/collectionSource.js';
+import { copyStarredListToCollection } from '../../utils/copyCollection.js';
 import { FavoriteListButton } from '../../components/ui/Misc/FavoriteListButton.jsx';
 import { CollectionDetailPane } from '../../components/ui/Misc/CollectionDetailPane.jsx';
 import { ShareButton } from '../../components/ui/ShareButton.jsx';
 import { SmartPosterTile } from '../../components/ui/BookDummyPoster.jsx';
-import { useLiveCollections } from '../../hooks/index.js';
+import { useAuthSession, useLiveCollections } from '../../hooks/index.js';
 import { imageUrl, mediaRoute } from '../../utils/formatters.js';
 import { LETTERBOXD_LIVE } from '../../api/letterboxd/env.js';
 import { getScrapedFilms, openListLive } from '../../api/letterboxd/service.js';
@@ -94,7 +95,10 @@ export function LetterboxdListPage() {
   const [liveSettled, setLiveSettled] = useState(() => Boolean(cachedList?.films?.length));
   const [liveError, setLiveError] = useState('');
   const [busySlug, setBusySlug] = useState('');
+  const [copying, setCopying] = useState(false);
   const [syncRecord, setSyncRecord] = useState(null);
+  const queryClient = useQueryClient();
+  const auth = useAuthSession();
   const [filters, setFilters] = useState({
     contentType: 'all',
     anime: 'yes',
@@ -372,6 +376,46 @@ export function LetterboxdListPage() {
     }
   }
 
+  async function handleCopyList() {
+    if (!auth?.isLoggedIn) {
+      toast('Sign in to make an editable copy');
+      return;
+    }
+    if (copying) return;
+    setCopying(true);
+    toast(`Copying "${displayTitle}"…`);
+    try {
+      const entry = {
+        ...favoriteEntry,
+        movies: syncedCollection?.movies || undefined
+      };
+      const res = await copyStarredListToCollection({
+        entry,
+        existingCollections: userCollections || [],
+        queryClient
+      });
+      toast(`Created "${res.name}" (${res.added} titles)`);
+      navigate(`/user/${auth.username}/collections/${encodeURIComponent(res.name)}`);
+    } catch (err) {
+      toast(err?.message || 'Could not copy list', 'error');
+    } finally {
+      setCopying(false);
+    }
+  }
+
+  const copyBtn = auth?.isLoggedIn ? (
+    <button
+      type="button"
+      disabled={copying}
+      onClick={handleCopyList}
+      className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.08] px-3 py-1.5 text-xs font-medium text-white hover:bg-white/[0.15] disabled:opacity-50"
+      title="Make an editable copy in My Collections"
+    >
+      <i className="fas fa-copy text-[11px]" />
+      <span>{copying ? 'Copying…' : 'Copy'}</span>
+    </button>
+  ) : null;
+
   if (syncedCollection) {
     return (
       <CollectionDetailPane
@@ -384,7 +428,7 @@ export function LetterboxdListPage() {
         showPublishControls={false}
         onBackToCollections={() => navigate(-1)}
         onOpenItem={openSyncedItem}
-        headerActions={<FavoriteListButton entry={favoriteEntry} />}
+        headerActions={<div className="flex items-center gap-2">{copyBtn}<FavoriteListButton entry={favoriteEntry} /></div>}
       />
     );
   }
@@ -399,6 +443,7 @@ export function LetterboxdListPage() {
         <h1 className="min-w-0 flex-1 text-2xl font-semibold text-white">{displayTitle}</h1>
         <div className="flex shrink-0 flex-col items-end gap-1 pt-1">
           <div className="flex items-center gap-2">
+            {copyBtn}
             <FavoriteListButton entry={favoriteEntry} />
             <ShareButton />
             <span className="text-sm text-white/45">Letterboxd</span>

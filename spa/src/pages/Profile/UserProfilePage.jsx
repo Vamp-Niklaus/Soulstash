@@ -355,7 +355,8 @@ export function UserProfilePage() {
   const watchlist = collections.find((collection) => collection.name === 'Watchlist');
   const customCollections = collections.filter((collection) => !['Watched', 'Watchlist'].includes(collection.name));
   const showFavorites = isOwner || favoritePeople.length;
-  const showFavoriteLists = isOwner || (user.favoriteListsPublic === true && favoriteLists.length > 0);
+  // Owner's starred/imported lists now live inside the "My Collections" tab under the Starred filter.
+  const showFavoriteLists = !isOwner && user.favoriteListsPublic === true && favoriteLists.length > 0;
 
   return (
     <div className="space-y-7">
