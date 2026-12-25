@@ -113,6 +113,7 @@ public class HeadlessExtractor {
     private Callback activeCallback;
     private Runnable timeoutRunnable;
     private Runnable injectRunnable;
+    private Runnable streamFinishRunnable;
 
     private final List<JSObject> capturedStreams = new ArrayList<>();
     private final List<JSObject> capturedSubtitles = new ArrayList<>();
@@ -1020,8 +1021,11 @@ public class HeadlessExtractor {
                         };
                         mainHandler.postDelayed(vbFallbackRunnable, 8000);
                     }
-                } else if (activeProvider.contains("vidrift")) {
-                    // embed.vidrift.net returns 403 Forbidden to top-level document loads;
+                } else if (activeProvider.contains("vidrift")
+                    || activeProvider.contains("vidly")
+                    || activeProvider.contains("filmu")
+                    || activeProvider.contains("framextv")) {
+                    // VidRift returns 403 Forbidden and Vidly redirects to /embed-only on top-level document loads;
                     // load inside a real <iframe> so Chromium sends Sec-Fetch-Dest: iframe + valid Referer.
                     jobUsedWebView = true;
                     String safeSrc = activeUrl.replace("'", "%27").replace("\"", "%22").replace("<", "").replace(">", "");
@@ -1322,6 +1326,10 @@ public class HeadlessExtractor {
             mainHandler.removeCallbacks(injectRunnable);
             injectRunnable = null;
         }
+        if (streamFinishRunnable != null) {
+            mainHandler.removeCallbacks(streamFinishRunnable);
+            streamFinishRunnable = null;
+        }
         boolean wasActive = active;
         int prevGen = activeGen;
         String prevProv = activeProvider;
@@ -1356,6 +1364,10 @@ public class HeadlessExtractor {
         if (injectRunnable != null) {
             mainHandler.removeCallbacks(injectRunnable);
             injectRunnable = null;
+        }
+        if (streamFinishRunnable != null) {
+            mainHandler.removeCallbacks(streamFinishRunnable);
+            streamFinishRunnable = null;
         }
         Callback cb = activeCallback;
         String finishedProvider = activeProvider;
@@ -1502,7 +1514,7 @@ public class HeadlessExtractor {
             + "}"
             + "var init=scan(0);"
             + "SoulstashExtractor.onLog('dfs_start:candidates='+init);"
-            + "if(!init){ setTimeout(function(){ var n2=scan(0); SoulstashExtractor.onLog('dfs_retry_scan:'+n2); if(!n2){ SoulstashExtractor.onDone('dfs_no_buttons'); return; } step(); }, 1800); return; }"
+            + "if(!init){ setTimeout(function(){ var n2=scan(0); SoulstashExtractor.onLog('dfs_retry_scan:'+n2); if(!n2){ SoulstashExtractor.onLog('dfs_waiting_network'); return; } step(); }, 1800); return; }"
             + "function step(){"
             + "  if(clicks>=MAX_CLICKS || !stack.length){ SoulstashExtractor.onLog('dfs_done:clicks='+clicks); SoulstashExtractor.onDone('dfs_done'); return; }"
             + "  var node=stack.pop();"
@@ -1719,6 +1731,17 @@ public class HeadlessExtractor {
         }
         if (added) {
             emitLive("stream", activeProvider, "stream:" + (TextUtils.isEmpty(serverLabel) ? proto : serverLabel) + (TextUtils.isEmpty(language) ? "" : (" [" + language + "]")) + " " + shorten(url, 80));
+            // For non-VidBolt iframe providers (Vidly, Filmu, FrameXTV, VidRift, etc.),
+            // finish cleanly 3.5s after the first real stream arrives instead of waiting for full timeout!
+            if (active && !activeProvider.contains("vidbolt") && streamFinishRunnable == null && !"dash".equals(proto)) {
+                final int gen = activeGen;
+                streamFinishRunnable = () -> {
+                    if (active && activeGen == gen && !capturedStreams.isEmpty()) {
+                        finishJob(gen, true, "stream_captured");
+                    }
+                };
+                mainHandler.postDelayed(streamFinishRunnable, 3500L);
+            }
         }
     }
 
@@ -1776,11 +1799,18 @@ public class HeadlessExtractor {
         @JavascriptInterface
         public void onDone(String note) {
             final int gen = activeGen;
+            // If we already captured streams, finish quickly after a short tail;
+            // if none arrived yet (e.g. Cineverse just clicked HDPlay4u iframe), keep sniffing up to 5s!
+            final long delayMs = capturedStreams.isEmpty() ? 5000L : 800L;
             mainHandler.postDelayed(() -> {
                 if (active && activeGen == gen) {
+                    if (capturedStreams.isEmpty() && !"timeout".equals(note) && (System.currentTimeMillis() - startedAt) < 12000L) {
+                        // Still within timeout window and waiting on async iframe/API sniff
+                        return;
+                    }
                     finishJob(gen, !capturedStreams.isEmpty(), note);
                 }
-            }, 500);
+            }, delayMs);
         }
     }
 }

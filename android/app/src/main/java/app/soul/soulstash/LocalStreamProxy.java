@@ -258,6 +258,8 @@ public class LocalStreamProxy {
                 lowerMime.contains("mpegurl")
                 || lowerTarget.contains(".m3u8")
                 || lowerTarget.contains("master.txt")
+                || lowerTarget.contains("streamrip.fun/m/")
+                || lowerTarget.contains("framextv.app/api/proxy")
             );
 
             if (looksPlaylist) {

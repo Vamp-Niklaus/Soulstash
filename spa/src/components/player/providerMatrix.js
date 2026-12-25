@@ -110,14 +110,15 @@ export const PROVIDER_MATRIX = {
     label: 'Vidly',
     priority: 88,
     embedHosts: ['vidly.pro'],
-    manifestPatterns: [/api\.rousav\.tech\/p\/.*\/(master|video|playlist)/i, /\.m3u8/i],
+    manifestPatterns: [/api\.rousav\.tech\/p\/.*\/(master|video|playlist)/i, /proxy\.streamrip\.fun\/m\//i, /\.m3u8/i],
     subtitlePatterns: [/simp\.rousav\.tech\/.*\/subs\/.*\.vtt/i, /api\.rousav\.tech\/.*\/subs\//i, /\.vtt/i, /\.srt/i],
     serverApiPatterns: [/vidly\.pro\/api\/sources/i, /vidly\.pro\/api\/thumbs/i],
     requiredHeaders: { referer: 'https://vidly.pro/', origin: 'https://vidly.pro' },
     protocol: 'hls',
     telemetryDialect: 'vidly_event',
     knownServers: [
-      { id: 'rousav-main', label: 'Rousav', priority: 100, matchPattern: /api\.rousav\.tech/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } }
+      { id: 'rousav-main', label: 'Rousav', priority: 100, matchPattern: /api\.rousav\.tech/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'streamrip-main', label: 'StreamRip', priority: 95, matchPattern: /proxy\.streamrip\.fun/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } }
     ],
     externalSubtitles: [],
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }
@@ -128,7 +129,7 @@ export const PROVIDER_MATRIX = {
     label: 'Filmu',
     priority: 86,
     embedHosts: ['embed.filmu.in', 'vidly.pro', 'vidfast.vc'],
-    manifestPatterns: [/api\.rousav\.tech\/p\/.*\/(master|video|playlist)/i, /moon\.goldenkite\.top\/vd/i, /\.m3u8/i],
+    manifestPatterns: [/api\.rousav\.tech\/p\/.*\/(master|video|playlist)/i, /moon\.goldenkite\.top\/vd/i, /proxy\.streamrip\.fun\/m\//i, /\.m3u8/i],
     subtitlePatterns: [/simp\.rousav\.tech\/.*\/subs\/.*\.vtt/i, /api\.rousav\.tech\/.*\/subs\//i, /\.vtt/i, /\.srt/i],
     serverApiPatterns: [/vidly\.pro\/api\/sources/i, /vidly\.pro\/api\/thumbs/i],
     requiredHeaders: { referer: 'https://vidly.pro/', origin: 'https://vidly.pro' },
@@ -136,6 +137,7 @@ export const PROVIDER_MATRIX = {
     telemetryDialect: 'vidly_event',
     knownServers: [
       { id: 'rousav-main', label: 'Rousav', priority: 100, matchPattern: /api\.rousav\.tech/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'streamrip-main', label: 'StreamRip', priority: 95, matchPattern: /proxy\.streamrip\.fun/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
       { id: 'goldenkite', label: 'GoldenKite', priority: 70, matchPattern: /moon\.goldenkite\.top/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
     ],
     externalSubtitles: [],
@@ -422,14 +424,15 @@ export const PROVIDER_MATRIX = {
     label: 'FrameXTV',
     priority: 50,
     embedHosts: ['framextv.cc', 'framextv.app', 'vidly.pro'],
-    manifestPatterns: [/api\.rousav\.tech\/p\/.*\/(master|video|playlist)/i, /\.m3u8/i],
+    manifestPatterns: [/api\.rousav\.tech\/p\/.*\/(master|video|playlist)/i, /edge\d*\.framextv\.app\/api\/proxy/i, /\.m3u8/i],
     subtitlePatterns: [/simp\.rousav\.tech\/.*\/subs\/.*\.vtt/i, /\.vtt/i, /\.srt/i],
     serverApiPatterns: [/vidly\.pro\/api\/sources/i],
     requiredHeaders: { referer: 'https://vidly.pro/', origin: 'https://vidly.pro' },
     protocol: 'hls',
     telemetryDialect: 'vidly_event',
     knownServers: [
-      { id: 'rousav-main', label: 'Rousav', priority: 95, matchPattern: /api\.rousav\.tech/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } }
+      { id: 'rousav-main', label: 'Rousav', priority: 95, matchPattern: /api\.rousav\.tech/i, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } },
+      { id: 'framex-proxy', label: 'FrameX', priority: 90, matchPattern: /framextv\.app\/api\/proxy/i, protocol: 'hls', supports: { quality: true, audio: false, subtitle: true } }
     ],
     externalSubtitles: [],
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }
