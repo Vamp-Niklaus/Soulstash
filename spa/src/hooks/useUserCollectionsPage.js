@@ -3,9 +3,15 @@
  * Keep this file as an API adapter for the page component; feature logic lives
  * beside its domain in ./collections.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { apiFetch, getToken } from '../api/client.js';
+import { LETTERBOXD_LIVE } from '../api/letterboxd/env.js';
+import { formatListName } from '../utils/collectionSource.js';
+import { copyStarredListToCollection } from '../utils/copyCollection.js';
 import { createEmptyCollectionDraft } from '../utils/formatters.js';
+import { toast } from '../utils/toast.js';
 import { useLiveCollections, useSessionState } from './index.js';
 import { useCollectionMenu, getCollectionMenuPosition } from './collections/useCollectionMenu.js';
 import { useCollectionMutations } from './collections/useCollectionMutations.js';
@@ -17,6 +23,7 @@ export function useUserCollectionsPage() {
   const { username = '' } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
+  const queryClient = useQueryClient();
   const { collections, loading } = useLiveCollections();
   const stateKeyBase = `collections-page:${location.pathname}`;
   const [query, setQuery] = useSessionState(`${stateKeyBase}:query`, '');
@@ -34,12 +41,79 @@ export function useUserCollectionsPage() {
   const [editDraft, setEditDraft] = useState(createEmptyCollectionDraft);
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editTargetId, setEditTargetId] = useState('');
+  const [copyingStarredKey, setCopyingStarredKey] = useState('');
 
   useEffect(() => { document.title = 'My Collections'; }, []);
 
+  const hasToken = Boolean(getToken());
+  const { data: favListsPayload } = useQuery({
+    queryKey: ['favorite-lists'],
+    queryFn: () => apiFetch('/api/user/favorite-lists'),
+    enabled: hasToken
+  });
+  const starredLists = useMemo(() => {
+    const raw = Array.isArray(favListsPayload?.lists) ? favListsPayload.lists : [];
+    return raw
+      .filter((list) => LETTERBOXD_LIVE || list?.source !== 'letterboxd')
+      .map((list) => ({
+        ...list,
+        _id: `starred:${list.key}`,
+        name: formatListName(list.name || list.listSlug || 'Imported List'),
+        isStarred: true,
+        movieCount: Number(list.expectedCount || list.movieCount || 0),
+        posters: Array.isArray(list.posters) ? list.posters : (list.poster ? [list.poster] : [])
+      }));
+  }, [favListsPayload?.lists]);
+
+  const filteredStarredLists = useMemo(() => {
+    if (visibilityFilter === 'public' || visibilityFilter === 'private') return [];
+    const nq = query.trim().toLowerCase();
+    if (!nq) return starredLists;
+    return starredLists.filter((item) => String(item.name || '').toLowerCase().includes(nq));
+  }, [starredLists, query, visibilityFilter]);
+
+  const removeStarredMutation = useMutation({
+    mutationFn: (key) => apiFetch('/api/user/favorite-lists/remove', {
+      method: 'POST',
+      body: JSON.stringify({ key })
+    }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['favorite-lists'] });
+      queryClient.invalidateQueries({ queryKey: ['profile'] });
+      toast('Removed from starred collections');
+    },
+    onError: (err) => toast(err?.message || 'Could not remove starred collection', 'error')
+  });
+
+  const handleCopyStarredList = async (entry) => {
+    if (!entry || copyingStarredKey) return;
+    setCopyingStarredKey(entry.key || entry._id);
+    toast(`Copying "${entry.name}"…`);
+    try {
+      const res = await copyStarredListToCollection({
+        entry,
+        existingCollections: collections,
+        queryClient
+      });
+      toast(`Created "${res.name}" (${res.added} titles)`);
+      const navOpts = typeof window !== 'undefined' && window.innerWidth < 1024 ? { state: { mobileDetail: true } } : undefined;
+      navigate(`/user/${username}/collections/${encodeURIComponent(res.name)}`, navOpts);
+    } catch (err) {
+      toast(err?.message || 'Could not copy collection', 'error');
+    } finally {
+      setCopyingStarredKey('');
+    }
+  };
+
   const layout = useCollectionsResponsiveLayout(selectedCollectionName);
   const menu = useCollectionMenu();
-  const pageState = useCollectionPageState({ collections, query, visibilityFilter, selectedCollectionName, setSelectedCollectionName });
+  const pageState = useCollectionPageState({
+    collections,
+    query,
+    visibilityFilter: visibilityFilter === 'starred' ? '__none__' : visibilityFilter,
+    selectedCollectionName,
+    setSelectedCollectionName
+  });
   const mutations = useCollectionMutations();
   const actions = useCollectionPageActions({
     collections,
@@ -62,6 +136,9 @@ export function useUserCollectionsPage() {
 
   return {
     username, navigate, loading, collections,
+    starredLists, filteredStarredLists,
+    copyingStarredKey, handleCopyStarredList,
+    handleRemoveStarredList: (key) => removeStarredMutation.mutate(key),
     ...layout,
     query, setQuery, visibilityFilter, setVisibilityFilter,
     selectedCollectionName, setSelectedCollectionName,

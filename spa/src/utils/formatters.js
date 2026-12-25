@@ -513,6 +513,16 @@ export function filteredCollectionMovies(collection, filters, watchedIds) {
   });
 
   // 2. Sort
+  const swapRecentOld = collection?.isSyncedLetterboxd === true || collection?.swapRecentOld === true;
+  if (swapRecentOld && (filters.sortBy === 'oldest' || !['rating-desc', 'rating-asc', 'title-asc', 'title-desc', 'year-desc', 'year-asc'].includes(filters.sortBy))) {
+    const withPos = filtered.map((item, idx) => ({
+      item,
+      pos: Number.isFinite(Number(item?.letterboxdPosition)) ? Number(item.letterboxdPosition) : idx + 1
+    }));
+    withPos.sort((a, b) => (filters.sortBy === 'oldest' ? b.pos - a.pos : a.pos - b.pos));
+    return withPos.map((entry) => entry.item);
+  }
+
   return filtered.sort((a, b) => {
     if (filters.sortBy === 'oldest') {
         const addedA = new Date(a?.addedAt || a?.updatedAt || a?.release_date || 0).getTime();
@@ -732,32 +742,45 @@ export function buildLegacyPlayerSources({ mediaType, tmdbId, seasonNumber, epis
   const input = { mediaType, tmdbId, seasonNumber, episodeNumber, imdbId, title, youtubeTrailerKey, isTrailer };
   const type = String(mediaType || '').toLowerCase();
   const isMovie = type === 'movie';
-  const s = seasonNumber || 1;
-  const e = episodeNumber || 1;
+  const s = Number(seasonNumber || 1) || 1;
+  const e = Number(episodeNumber || 1) || 1;
   const id = Number(tmdbId || 0);
+  const cleanImdb = String(imdbId || '').trim();
+  const pad2 = (n) => String(Math.max(1, Number(n) || 1)).padStart(2, '0');
+  const hdplay4uUrl = /^tt\d+$/i.test(cleanImdb)
+    ? (isMovie
+        ? `https://hdplay4u.net/watch/${cleanImdb}`
+        : `https://hdplay4u.net/series/${cleanImdb}/s-${pad2(s)}/ep-${pad2(e)}`)
+    : '';
 
-  if (isTrailer) {
+  if (!id) {
+    if (!isTrailer) return [];
     const ytUrl = youtubeTrailerKey
       ? `https://www.youtube-nocookie.com/embed/${youtubeTrailerKey}?autoplay=1&rel=0`
       : title
       ? `https://www.youtube-nocookie.com/embed?listType=search&list=${encodeURIComponent(`${title} trailer`)}&autoplay=1`
       : '';
-    return ytUrl ? [
-      {
-        id: 'youtube',
-        key: 'youtube',
-        label: 'Trailer',
-        url: ytUrl,
-        urls: [ytUrl],
-        embeddable: true,
-        fallback: true
-      }
-    ] : [];
+    return ytUrl ? [{
+      id: 'youtube',
+      key: 'youtube',
+      label: 'Trailer',
+      url: ytUrl,
+      urls: [ytUrl],
+      embeddable: true,
+      fallback: true
+    }] : [];
   }
-
-  if (!id) return [];
   
   return [
+    ...(hdplay4uUrl ? [{
+      id: 'hdplay4u',
+      key: 'hdplay4u',
+      label: 'HDPlay4u',
+      url: hdplay4uUrl,
+      urls: [hdplay4uUrl],
+      embeddable: true,
+      direct: true
+    }] : []),
     {
       id: 'vidlink',
       key: 'vidlink',
@@ -985,6 +1008,7 @@ export function createPlayerRequest({
       tmdbId: resolvedTmdbId,
       seasonNumber: resolvedSeasonNumber,
       episodeNumber: typeof resolvedEpisodeNumber === 'number' ? resolvedEpisodeNumber : parseInt(resolvedEpisodeNumber) || 1,
+      imdbId: imdbId || '',
       title: title || seriesTitle || originalTitle || '',
       youtubeTrailerKey,
       isTrailer: Boolean(isTrailer)
@@ -1143,8 +1167,11 @@ export function isUnreleasedTitle(content) {
   const relDate = new Date(year, month, day);
   if (isNaN(relDate.getTime())) return false;
 
+  // Movies: 1-day future grace window; Series: 4-day future grace window (assume may already be released)
+  const isSeries = Boolean(content?.first_air_date && !content?.release_date);
+  const graceDays = isSeries ? 4 : 1;
   const now = new Date();
-  const threshold = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 23, 59, 59, 999);
+  const threshold = new Date(now.getFullYear(), now.getMonth(), now.getDate() + graceDays, 23, 59, 59, 999);
   return relDate.getTime() > threshold.getTime();
 }
 

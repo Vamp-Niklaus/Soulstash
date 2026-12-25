@@ -157,6 +157,50 @@ function OwnerCollectionsLayout() {
             aria-orientation="vertical"
           >
             {(() => {
+              const starredItem = (page.starredLists || []).find((item) => String(item._id) === page.openCollectionMenuId);
+              if (starredItem) {
+                return (
+                  <>
+                    <button
+                      type="button"
+                      className="flex w-full items-center gap-2 rounded-sm px-3 py-2 text-left text-sm text-white hover:bg-[#252833] focus:bg-[#252833]"
+                      onClick={() => {
+                        if (starredItem.path) navigate(starredItem.path, { state: { card: starredItem } });
+                        page.setOpenCollectionMenuId('');
+                      }}
+                      role="menuitem"
+                    >
+                      <i className="fas fa-arrow-right text-[12px]"></i>
+                      <span>Open</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(page.copyingStarredKey)}
+                      className="flex w-full items-center gap-2 rounded-sm px-3 py-2 text-left text-sm text-amber-300 hover:bg-[#252833] focus:bg-[#252833] disabled:opacity-50"
+                      onClick={() => {
+                        page.setOpenCollectionMenuId('');
+                        page.handleCopyStarredList(starredItem);
+                      }}
+                      role="menuitem"
+                    >
+                      <i className="fas fa-copy text-[12px]"></i>
+                      <span>Make a copy to edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="flex w-full items-center gap-2 rounded-sm px-3 py-2 text-left text-sm text-red-400 hover:bg-[#252833] focus:bg-[#252833]"
+                      onClick={() => {
+                        page.handleRemoveStarredList(starredItem.key);
+                        page.setOpenCollectionMenuId('');
+                      }}
+                      role="menuitem"
+                    >
+                      <i className="fas fa-star text-[12px]"></i>
+                      <span>Remove from Starred</span>
+                    </button>
+                  </>
+                );
+              }
               const menuCollection = page.filteredCollections.find((item) => String(item._id || item.name) === page.openCollectionMenuId) 
                 || page.collections.find((item) => String(item._id || item.name) === page.openCollectionMenuId);
               if (!menuCollection) return null;

@@ -336,28 +336,108 @@ async function discoverBollywood(query, { adminMode, signal }) {
   const limit = Math.min(positiveInt(query.get('limit'), 20), 100);
   const targetCount = targetCountFor(query, page, limit);
 
-  const fetchBatch = (pages, useDateWindow, window) => {
-    const common = {
+  const fetchBatch = async (pages, useDateWindow, window) => {
+    const commonBase = {
       language: 'en-US',
       include_adult: String(adminMode !== 0),
-      with_origin_country: 'IN',
-      with_original_language: 'hi|ta|te|ml|kn|bn|mr|pa',
+      with_original_language: 'hi|ta|te|ml|kn|bn|mr|pa|gu|ur',
       sort_by: 'popularity.desc'
     };
-    const movie = { endpoint: '/3/discover/movie', params: { ...common }, skip: kind === 'series' };
-    const tv = { endpoint: '/3/discover/tv', params: { ...common }, skip: kind === 'movie' };
+    // Movies: omit restrictive with_origin_country='IN' so Indian/regional films missing origin_country appear.
+    const movie = { endpoint: '/3/discover/movie', params: { ...commonBase }, skip: kind === 'series' };
+    // TV premieres: match first_air_date inside window.
+    const tv = { endpoint: '/3/discover/tv', params: { ...commonBase, with_origin_country: 'IN' }, skip: kind === 'movie' };
     if (useDateWindow) {
       const [start, end] = fourMonthWindow(window);
+      const today = todayUtc();
+      const capEnd = end > today ? today : end;
       movie.params['primary_release_date.gte'] = start;
-      movie.params['primary_release_date.lte'] = end;
+      movie.params['primary_release_date.lte'] = capEnd;
       tv.params['first_air_date.gte'] = start;
-      tv.params['first_air_date.lte'] = end;
+      tv.params['first_air_date.lte'] = capEnd;
     }
-    return fetchMovieTvPages(pages, movie, tv, signal);
+
+    const baseResult = await fetchMovieTvPages(pages, movie, tv, signal);
+    if (!useDateWindow) return baseResult;
+
+    // Extra parallel batches inside the SAME 4-month window:
+    // 1) Returning Indian series with a new season/episode (air_date), excluding daily soaps/reality/news/talk
+    // 2) South Indian movies (ta|te|ml|kn) so regional releases are never drowned out by Hindi/TV volume
+    // 3) Newest-by-date Indian movies & TV so brand-new releases always surface on top (never buried by older hype)
+    const [start, end] = fourMonthWindow(window);
+    const today = todayUtc();
+    const capEnd = end > today ? today : end;
+    const extras = await Promise.all([
+      kind === 'movie' ? null : tmdbTryGet('/3/discover/tv', {
+        language: 'en-US',
+        include_adult: String(adminMode !== 0),
+        with_original_language: 'hi|ta|te|ml|kn|bn|mr|pa|gu|ur',
+        without_genres: '10763,10764,10766,10767',
+        sort_by: 'popularity.desc',
+        'air_date.gte': start,
+        'air_date.lte': capEnd,
+        page: 1
+      }, { signal }).then((data) => ({ type: 'tv', data })),
+      kind === 'series' ? null : tmdbTryGet('/3/discover/movie', {
+        language: 'en-US',
+        include_adult: String(adminMode !== 0),
+        with_original_language: 'ta|te|ml|kn',
+        sort_by: 'popularity.desc',
+        'primary_release_date.gte': start,
+        'primary_release_date.lte': capEnd,
+        page: 1
+      }, { signal }).then((data) => ({ type: 'movie', data })),
+      kind === 'series' ? null : tmdbTryGet('/3/discover/movie', {
+        language: 'en-US',
+        include_adult: String(adminMode !== 0),
+        with_original_language: 'ta|te|ml|kn',
+        sort_by: 'popularity.desc',
+        'primary_release_date.gte': start,
+        'primary_release_date.lte': capEnd,
+        page: 2
+      }, { signal }).then((data) => ({ type: 'movie', data })),
+      kind === 'series' ? null : tmdbTryGet('/3/discover/movie', {
+        language: 'en-US',
+        include_adult: String(adminMode !== 0),
+        with_original_language: 'hi|ta|te|ml|kn|bn|mr|pa|gu|ur',
+        sort_by: 'primary_release_date.desc',
+        'vote_count.gte': '1',
+        'primary_release_date.gte': start,
+        'primary_release_date.lte': capEnd,
+        page: 1
+      }, { signal }).then((data) => ({ type: 'movie', data }))
+    ].filter(Boolean));
+
+    for (const { type, data } of extras) {
+      if (!data?.results?.length) continue;
+      baseResult.success = true;
+      const targetMap = type === 'movie' ? baseResult.moviePages : baseResult.tvPages;
+      const existing = targetMap.get(1);
+      if (existing?.results) {
+        existing.results = [...existing.results, ...data.results];
+      } else {
+        targetMap.set(1, data);
+      }
+    }
+    return baseResult;
   };
   const tidy = (list) => {
-    const unique = withoutAnimeItems(uniqueBollywoodItems(list));
-    return kind === 'all' ? mixByRatio(unique) : unique;
+    const today = todayUtc();
+    const releasedOnly = list.filter((it) => {
+      const d = str(it?.release_date || it?.first_air_date).trim();
+      return !d || d <= today;
+    });
+    const unique = withoutAnimeItems(uniqueBollywoodItems(releasedOnly));
+    if (kind === 'all') return mixByRatio(unique, { sortBy: 'recency' });
+    const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
+    return unique.sort((a, b) => {
+      const da = Date.parse(str(a?.release_date || a?.first_air_date)) || 0;
+      const db = Date.parse(str(b?.release_date || b?.first_air_date)) || 0;
+      const ba = Math.floor(da / TWO_WEEKS_MS);
+      const bb = Math.floor(db / TWO_WEEKS_MS);
+      if (bb !== ba) return bb - ba;
+      return num(b.popularity) - num(a.popularity);
+    });
   };
 
   let items = [];
@@ -995,6 +1075,7 @@ function yearFromDate(dateStr) {
 function normalizeMediaItem(item, mediaType) {
   const isMovie = mediaType === 'movie';
   const releaseDate = str(isMovie ? item.release_date : item.first_air_date);
+  const voteAvg = item.vote_average ?? null;
   return {
     id: item.id,
     type: mediaType,
@@ -1009,7 +1090,8 @@ function normalizeMediaItem(item, mediaType) {
     originCountry: item.origin_country ?? null,
     genre_ids: item.genre_ids ?? null,
     voteCount: item.vote_count ?? null,
-    voteAverage: item.vote_average ?? null,
+    voteAverage: voteAvg,
+    vote_average: voteAvg,
     popularity: item.popularity ?? null
   };
 }
@@ -1020,18 +1102,20 @@ function computeSearchScore(item, query, yearQuery) {
   const title = item.title.toLowerCase();
   const original = item.originalTitle.toLowerCase();
 
-  if (title === q || original === q) {
-    score += 200;
-  } else if (title.includes(q) || original.includes(q)) {
-    score += 100;
-  } else if ([...title.split(/\s+/), ...original.split(/\s+/)].some((word) => word && word.includes(q))) {
-    score += 40;
+  if (q) {
+    if (title === q || original === q) {
+      score += 200;
+    } else if (title.includes(q) || original.includes(q)) {
+      score += 100;
+    } else if ([...title.split(/\s+/), ...original.split(/\s+/)].some((word) => word && word.includes(q))) {
+      score += 40;
+    }
   }
 
   if (!item.title) score -= 50;
   if (!str(item.poster_path)) score -= 30;
   if (yearQuery > 0 && yearFromDate(item.release_date) === yearQuery) score += 70;
-  if (INDIAN_LANGUAGES.has(str(item.originalLanguage))) score += 15;
+  if (searchItemIsIndian(item)) score += 45;
   score += Math.min(num(item.voteCount) / 200, 20);
   score += num(item.voteAverage);
   return score;
@@ -1079,45 +1163,73 @@ export async function searchContent(query, { adminMode, signal }) {
   let searchType = (query.get('type') || '').trim().toLowerCase();
   const limit = Math.min(positiveInt(query.get('limit'), 20), 100);
   const page = positiveInt(query.get('page'), 1);
-  if ([...q].length < 2) return { query: q, results: [], page, hasMore: false };
+  const isNumericId = /^\d{1,10}$/.test(q);
+  if (!isNumericId && [...q].length < 2) return { query: q, results: [], page, hasMore: false };
   if (searchType === 'person') searchType = 'cast';
 
-  const yearMatch = q.match(/\b(19\d{2}|20\d{2})\b/);
+  const yearMatch = !isNumericId ? q.match(/\b(19\d{2}|20\d{2})\b/) : null;
   const yearQuery = yearMatch ? Number(yearMatch[0]) : 0;
   const alteredQuery = yearMatch ? q.replace(yearMatch[0], '').trim() : q;
+  const baseQuery = (yearQuery > 0 && [...alteredQuery].length >= 2) ? alteredQuery : q;
 
   const startPage = (page - 1) * 2 + 1;
   const tmdbPages = [startPage, startPage + 1];
   const requests = [];
   const wantsContent = searchType === '' || searchType === 'content' || searchType === 'all';
-  if (wantsContent) {
+  if (wantsContent && !isNumericId) {
     for (const p of tmdbPages) {
       requests.push({ mediaType: 'movie', query: q, page: p }, { mediaType: 'tv', query: q, page: p });
     }
-    if (yearQuery > 0 && [...alteredQuery].length >= 2 && page === 1) {
-      requests.push(
-        { mediaType: 'movie', query: alteredQuery, page: 1, year: yearQuery },
-        { mediaType: 'tv', query: alteredQuery, page: 1, year: yearQuery }
-      );
+    if (page === 1) {
+      // Extra client-side Indian-region batches so Indian movies/series rank reliably on top
+      for (const p of [1, 2, 3]) {
+        requests.push(
+          { mediaType: 'movie', query: baseQuery, page: p, region: 'IN' },
+          { mediaType: 'tv', query: baseQuery, page: p, region: 'IN' }
+        );
+      }
+      if (yearQuery > 0 && [...alteredQuery].length >= 2) {
+        requests.push(
+          { mediaType: 'movie', query: alteredQuery, page: 1, year: yearQuery },
+          { mediaType: 'tv', query: alteredQuery, page: 1, year: yearQuery }
+        );
+      }
     }
   }
   if (searchType === 'cast' || searchType === 'all') {
     for (const p of tmdbPages) requests.push({ mediaType: 'person', query: q, page: p });
   }
 
-  const responses = await Promise.all(requests.map((request) =>
-    tmdbTryGet(`/3/search/${request.mediaType}`, {
-      query: request.query,
-      include_adult: String(adminMode !== 0 || request.mediaType === 'person'),
-      language: 'en-US',
-      page: request.page,
-      year: request.year
-    }, { signal }).then((data) => ({ mediaType: request.mediaType, data: data || {} }))
-  ));
+  // If the user typed a pure number, also look up TMDB Movie & TV directly by ID (non-adult only unless admin)
+  const directIdPromise = (wantsContent && isNumericId && page === 1)
+    ? Promise.all([
+        tmdbTryGet(`/3/movie/${q}`, { language: 'en-US' }, { signal }).then((d) => (d?.id ? { ...d, media_type: 'movie' } : null)),
+        tmdbTryGet(`/3/tv/${q}`, { language: 'en-US' }, { signal }).then((d) => (d?.id ? { ...d, media_type: 'tv' } : null))
+      ])
+    : Promise.resolve([]);
+
+  const [responses, directIdItems] = await Promise.all([
+    Promise.all(requests.map((request) =>
+      tmdbTryGet(`/3/search/${request.mediaType}`, {
+        query: request.query,
+        include_adult: String(adminMode !== 0 || request.mediaType === 'person'),
+        language: 'en-US',
+        page: request.page,
+        year: request.year,
+        region: request.region
+      }, { signal }).then((data) => ({ mediaType: request.mediaType, data: data || {} }))
+    )),
+    directIdPromise
+  ]);
 
   let maxPages = 1;
   const media = [];
   const people = [];
+  for (const d of directIdItems) {
+    if (d && (adminMode !== 0 || d.adult !== true)) {
+      media.push({ ...d, _directIdMatch: true });
+    }
+  }
   for (const { mediaType, data } of responses) {
     maxPages = Math.max(maxPages, Math.trunc(num(data.total_pages)));
     for (const item of Array.isArray(data.results) ? data.results : []) {
@@ -1136,15 +1248,22 @@ export async function searchContent(query, { adminMode, signal }) {
   if (searchType === 'cast') {
     finalResults = personResults.slice(0, limit);
   } else if (wantsContent) {
-    const lowerQuery = q.toLowerCase();
-    const scoreQuery = yearQuery > 0 ? alteredQuery : q;
+    const scoreQuery = yearQuery > 0 && [...alteredQuery].length >= 2 ? alteredQuery : q;
+    const lowerScoreQuery = scoreQuery.toLowerCase();
+    const seen = new Set();
     const scored = [];
     for (const raw of media) {
       if (!isItemVisible(raw, adminMode)) continue;
+      const dedupeKey = `${raw.media_type}:${raw.id}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
       const item = normalizeMediaItem(raw, raw.media_type);
-      const rawScore = computeSearchScore(item, scoreQuery, yearQuery);
-      if (!item.title.toLowerCase().startsWith(lowerQuery) &&
-        !item.originalTitle.toLowerCase().startsWith(lowerQuery) &&
+      const rawScore = raw._directIdMatch
+        ? 1000 + num(item.voteAverage) + num(item.popularity) / 100
+        : computeSearchScore(item, scoreQuery, yearQuery);
+      if (!raw._directIdMatch &&
+        !item.title.toLowerCase().startsWith(lowerScoreQuery) &&
+        !item.originalTitle.toLowerCase().startsWith(lowerScoreQuery) &&
         rawScore <= 25) continue;
       item.batch = page;
       item.score = rawScore - (page - 1) * 1000;
@@ -1161,5 +1280,5 @@ export async function searchContent(query, { adminMode, signal }) {
     }
   }
 
-  return { query: q, results: finalResults, page, hasMore: tmdbPages[1] < maxPages };
+  return { query: q, results: finalResults, page, hasMore: !isNumericId && tmdbPages[1] < maxPages };
 }

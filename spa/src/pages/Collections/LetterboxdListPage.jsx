@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { GridSkeleton } from '../../components/ui/Skeletons/index.js';
 import { toast } from '../../utils/toast.js';
 import { formatListName } from '../../utils/collectionSource.js';
+import { copyStarredListToCollection } from '../../utils/copyCollection.js';
 import { FavoriteListButton } from '../../components/ui/Misc/FavoriteListButton.jsx';
 import { ShareButton } from '../../components/ui/ShareButton.jsx';
+import { useAuthSession, useLiveCollections } from '../../hooks/index.js';
 import { imageUrl, mediaRoute } from '../../utils/formatters.js';
 import { LETTERBOXD_LIVE } from '../../api/letterboxd/env.js';
 import { getScrapedFilms, openListLive } from '../../api/letterboxd/service.js';
@@ -277,12 +279,52 @@ export function LetterboxdListPage() {
     }
   }
 
+  const queryClient = useQueryClient();
+  const auth = useAuthSession();
+  const { collections: userCollections } = useLiveCollections();
+  const [copying, setCopying] = useState(false);
+
+  async function handleCopyList() {
+    if (!auth?.isLoggedIn) {
+      toast('Sign in to make an editable copy');
+      return;
+    }
+    if (copying) return;
+    setCopying(true);
+    toast(`Copying "${formatListName(header?.name || seed?.name || 'Letterboxd list')}"…`);
+    try {
+      const res = await copyStarredListToCollection({
+        entry: { ...seed, name: header?.name || seed?.name, owner, listSlug, source: 'letterboxd', username: 'letterboxd' },
+        existingCollections: userCollections || [],
+        queryClient
+      });
+      toast(`Created "${res.name}" (${res.added} titles)`);
+      navigate(`/user/${auth.username}/collections/${encodeURIComponent(res.name)}`);
+    } catch (err) {
+      toast(err?.message || 'Could not copy list', 'error');
+    } finally {
+      setCopying(false);
+    }
+  }
+
   return (
     <section className="content-section space-y-4">
       <div className="flex items-start justify-between gap-3">
         <h1 className="min-w-0 flex-1 text-2xl font-semibold text-white">{formatListName(header?.name || seed?.name || 'Letterboxd list')}</h1>
         <div className="flex shrink-0 flex-col items-end gap-1 pt-1">
           <div className="flex items-center gap-2">
+            {auth?.isLoggedIn ? (
+              <button
+                type="button"
+                disabled={copying}
+                onClick={handleCopyList}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.08] px-3 py-1.5 text-xs font-medium text-white hover:bg-white/[0.15] disabled:opacity-50"
+                title="Make an editable copy in My Collections"
+              >
+                <i className="fas fa-copy text-[11px]" />
+                <span>{copying ? 'Copying…' : 'Copy'}</span>
+              </button>
+            ) : null}
             <FavoriteListButton entry={{ ...seed, name: header?.name || seed?.name, owner, listSlug, source: 'letterboxd', username: 'letterboxd', expectedCount: shownCount }} />
             <ShareButton />
             <span className="text-sm text-white/45">Letterboxd</span>

@@ -115,7 +115,7 @@ export function DetailPage({ type }) {
         createPlayerRequest({
           mediaType: type,
           tmdbId,
-          imdbId: content?.imdb_id,
+          imdbId: content?.imdb_id || content?.external_ids?.imdb_id,
           title: `${titleVal} - ${trailer?.name || 'Trailer'}`,
           originalTitle,
           originalName,
@@ -163,6 +163,7 @@ export function DetailPage({ type }) {
           poster_path: posterVal,
           backdrop_path: backdropVal,
           image: posterVal,
+          runtime: Number(content?.runtime || 0) || null,
           resumeTime: customResumeTime
         })
       );
@@ -190,7 +191,7 @@ export function DetailPage({ type }) {
           kartoonsEpisodeId: lastWatched?.kartoons_episode_id || '',
           kartoonsSlug: lastWatched?.kartoons_slug || kartoonsSlug || '',
           isKartoons: Boolean(lastWatched?.kartoons_slug || kartoonsSlug),
-          imdbId: content?.imdb_id,
+          imdbId: content?.imdb_id || content?.external_ids?.imdb_id,
           title: `${titleVal} S${targetSeason}E${targetEp}`,
           originalTitle,
           originalName,
@@ -234,9 +235,10 @@ export function DetailPage({ type }) {
     const backdropVal = content?.backdrop_path || content?.backdrop || '';
     const titleVal = content?.title || content?.name || 'Unknown title';
 
-    // Episode not aired yet: play its trailer (episode videos, then season, then series).
+    // Episode not aired yet: assume episodes within 4 days in the future may already be released
+    // and try VidBolt/real servers by default; only strictly beyond 4 days default to Trailer.
     const airTs = Date.parse(episode?.air_date || '');
-    if (Number.isFinite(airTs) && airTs > Date.now() + 36 * 60 * 60 * 1000) {
+    if (Number.isFinite(airTs) && airTs > Date.now() + 4 * 24 * 60 * 60 * 1000) {
       const existingTrailer = findTrailerVideo(content);
       const openEpisodeTrailer = (trailer) => page.setPlayerRequest(
         createPlayerRequest({
@@ -244,7 +246,7 @@ export function DetailPage({ type }) {
           tmdbId: content?.id || id,
           seasonNumber: episode.season_number,
           episodeNumber: episode.episode_number,
-          imdbId: content?.imdb_id,
+          imdbId: content?.imdb_id || content?.external_ids?.imdb_id,
           title: `${titleVal} S${episode.season_number}E${episode.episode_number} - ${trailer?.name || 'Trailer'}`,
           originalTitle,
           originalName,
@@ -293,7 +295,7 @@ export function DetailPage({ type }) {
         kartoonsEpisodeId: episode.kartoons_episode_id || episode.kartoonsEpisodeId || '',
         kartoonsSlug: episode.kartoons_slug || episode.kartoonsSlug || kartoonsSlug || '',
         isKartoons: Boolean(episode.kartoons_slug || episode.kartoonsSlug || kartoonsSlug),
-        imdbId: content?.imdb_id,
+        imdbId: content?.imdb_id || content?.external_ids?.imdb_id,
         title: `${titleVal} S${episode.season_number}E${episode.episode_number}`,
         originalTitle,
         originalName,

@@ -1457,9 +1457,38 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     });
   }, [sources, effectiveAnilistId]);
 
-  const availableHindi = useMemo(() => displayedSources.filter((s) => s.group === 'hindi'), [displayedSources]);
-  const availableDubbed = useMemo(() => displayedSources.filter((s) => s.group === 'dubbed'), [displayedSources]);
-  const availableSubbed = useMemo(() => displayedSources.filter((s) => s.group === 'subbed'), [displayedSources]);
+  const { availableHindi, availableOthers, availableDubbed, availableSubbed } = useMemo(() => {
+    const isPrimary = (s) => /^(kartoon|h[1-5]\b|vidbolt|vidout|vidrift|vidlink|vidnest|hdplay4u|vidfast|vidsrc[_ -]?pm|youtube)/i.test(`${s?.id || ''} ${s?.key || ''} ${s?.label || ''}`);
+    const isAnimeId = (s) => /\((sub|dub|hindi)\)|anilist|mal|gogo|vidhawk|tryembed|multinime/i.test(`${s?.id || ''} ${s?.key || ''} ${s?.label || ''}`);
+    const hindi = [];
+    const others = [];
+    const dubbed = [];
+    const subbed = [];
+    for (const s of displayedSources) {
+      if (s.group === 'dubbed') { dubbed.push(s); continue; }
+      if (s.group === 'hindi') { hindi.push(s); continue; }
+      if (isAnimeId(s)) { subbed.push(s); continue; }
+      if (isPrimary(s)) hindi.push(s);
+      else others.push(s);
+    }
+    const priRank = (s) => {
+      const k = `${s?.id || ''} ${s?.label || ''}`.toLowerCase();
+      if (k.includes('kartoon')) return 0;
+      if (/^h[1-5]\b/.test(k)) return 1;
+      if (k.includes('vidbolt')) return 2;
+      if (k.includes('vidout')) return 3;
+      if (k.includes('vidrift')) return 4;
+      if (k.includes('vidlink')) return 5;
+      if (k.includes('vidnest')) return 6;
+      if (k.includes('hdplay4u')) return 7;
+      if (k.includes('vidfast')) return 8;
+      if (k.includes('vidsrc')) return 9;
+      if (k.includes('youtube')) return 99;
+      return 50;
+    };
+    hindi.sort((a, b) => priRank(a) - priRank(b));
+    return { availableHindi: hindi, availableOthers: others, availableDubbed: dubbed, availableSubbed: subbed };
+  }, [displayedSources]);
 
   const handleIframeError = useCallback((failedUrl) => {
     if (!failedUrl) return;
@@ -2643,19 +2672,25 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-4 grid gap-6 filter-scrollbar">
             {availableHindi.length > 0 && (
               <section>
-                <h3 className="mb-2 text-xs font-semibold uppercase tracking-widest text-white/50">Hindi</h3>
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-widest text-white/50">Hindi / Primary</h3>
                 <ul className="grid gap-1.5">{availableHindi.map(renderSourceDrawerItem)}</ul>
+              </section>
+            )}
+            {availableOthers.length > 0 && (
+              <section>
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-widest text-white/50">Others</h3>
+                <ul className="grid gap-1.5">{availableOthers.map(renderSourceDrawerItem)}</ul>
               </section>
             )}
             {effectiveAnilistId && availableDubbed.length > 0 && (
               <section>
-                <h3 className="mb-2 text-xs font-semibold uppercase tracking-widest text-white/50">Dubbed</h3>
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-widest text-white/50">Anime · Dubbed</h3>
                 <ul className="grid gap-1.5">{availableDubbed.map(renderSourceDrawerItem)}</ul>
               </section>
             )}
             {availableSubbed.length > 0 && (
               <section>
-                <h3 className="mb-2 text-xs font-semibold uppercase tracking-widest text-white/50">Subbed / Original</h3>
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-widest text-white/50">Anime · Subbed</h3>
                 <ul className="grid gap-1.5">{availableSubbed.map(renderSourceDrawerItem)}</ul>
               </section>
             )}

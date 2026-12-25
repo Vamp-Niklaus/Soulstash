@@ -1,7 +1,8 @@
 export const SOURCE_GROUPS = [
-  { id: 'hindi', label: 'Hindi' },
-  { id: 'dubbed', label: 'Dubbed' },
-  { id: 'subbed', label: 'Subbed / Original' }
+  { id: 'hindi', label: 'Hindi / Primary' },
+  { id: 'other', label: 'Others' },
+  { id: 'dubbed', label: 'Anime · Dubbed' },
+  { id: 'subbed', label: 'Anime · Subbed' }
 ];
 
 export const HINDI_ORDER = [
@@ -13,8 +14,22 @@ export const HINDI_ORDER = [
   'H5',
   'VidBolt',
   'VIDOUT',
-  'VidNest Anime (Hindi)',
-  'VidNest AnimePahe (Hindi)'
+  'VidRift',
+  'VidLink',
+  'VidNest',
+  'HDPlay4u',
+  'vidfast',
+  'VidSrc PM',
+  'YouTube'
+];
+
+export const OTHER_ORDER = [
+  'Vidly',
+  'FrameXTV',
+  'Cineverse',
+  'Filmu',
+  'AutoEmbed',
+  '2Embed'
 ];
 
 export const DUBBED_ORDER = [
@@ -26,23 +41,14 @@ export const DUBBED_ORDER = [
 ];
 
 export const SUBBED_ORDER = [
+  'VidBolt Anime (Sub)',
+  'VidBolt Anime MAL (Sub)',
   'VidNest Anime (Sub)',
   'VidNest AnimePahe (Sub)',
   'VidHawk (Sub)',
   'Gogo Server (Sub)',
   'TryEmbed (Sub)',
-  'Vidstreaming',
-  'VidRift',
-  'VidLink',
-  'Vidly',
-  'FrameXTV',
-  'Cineverse',
-  'Filmu',
-  'vidfast',
-  'VidSrc PM',
-  'AutoEmbed',
-  '2Embed',
-  'YouTube'
+  'Vidstreaming'
 ];
 
 export function sourceKeyText(source = {}) {
@@ -76,44 +82,57 @@ export function isForbiddenSource(source = {}) {
 }
 
 /**
- * Categorize source into exactly one of three groups:
- * - 'hindi'
- * - 'dubbed' (every source whose label contains "(Dub)")
- * - 'subbed' (everything else)
+ * Categorize source into one of four clean groups (never mixing anime sub/dub with regular sources):
+ * - 'hindi' (Primary: Kartoon, H1..H5, VidBolt, VIDOUT, VidRift, VidLink, VidNest, HDPlay4u, vidfast, VidSrc PM, YouTube)
+ * - 'other' (Remaining general sources: Vidly, FrameXTV, Cineverse, Filmu, AutoEmbed, 2Embed)
+ * - 'dubbed' (Anime Dubbed: Gogo Dub, VidNest Anime Dub, VidHawk Dub, TryEmbed Dub)
+ * - 'subbed' (Anime Subbed: VidBolt Anime Sub/MAL, Gogo Sub, VidNest Anime Sub, VidHawk Sub, TryEmbed Sub, Vidstreaming)
  */
 export function getSourceGroup(source = {}) {
   const label = String(source.label || '').trim();
   const lowerLabel = label.toLowerCase();
   const id = String(source.id || '').trim().toLowerCase();
   const key = String(source.key || '').trim().toLowerCase();
+  const raw = `${id} ${key} ${lowerLabel}`;
 
-  // YouTube always belongs to Subbed / Original
-  if (id === 'youtube' || key === 'youtube' || lowerLabel === 'youtube' || lowerLabel.includes('youtube')) {
+  // Anime Dubbed (AniList/MAL only)
+  if (lowerLabel.includes('(dub)') || /-(dub|dubbo)$/.test(id)) {
+    return 'dubbed';
+  }
+
+  // Anime Subbed / AniList / MAL sources
+  if (
+    /^(vidbolt-ani|vidnest-ani|vidnest-pahe|vidhawk|gogo|tryembed|vidstreaming|multinime)/.test(id) ||
+    /^(vidbolt-ani|vidnest-ani|vidnest-pahe|vidhawk|gogo|tryembed|vidstreaming|multinime)/.test(key) ||
+    /\/anime\//i.test(String(source.url || '')) ||
+    (lowerLabel.includes('(sub)') && !lowerLabel.includes('hindi'))
+  ) {
     return 'subbed';
   }
 
-  // 1. Hindi group
+  // Primary / Hindi group (top priority; YouTube at the bottom of primary)
   if (
     /^(h[1-5])$/i.test(id) ||
     /^(h[1-5])$/i.test(label) ||
     /^(smwh|rpmshre|upnshr|strmp2|flls)$/i.test(key) ||
-    lowerLabel.includes('kartoon') ||
-    id.includes('kartoon') ||
-    key.includes('kartoon') ||
+    raw.includes('kartoon') ||
     lowerLabel === 'vidbolt' ||
     lowerLabel === 'vidout' ||
+    lowerLabel === 'vidrift' ||
+    lowerLabel === 'vidlink' ||
+    lowerLabel === 'vidnest' ||
+    lowerLabel === 'hdplay4u' ||
+    lowerLabel === 'vidfast' ||
+    lowerLabel === 'vidsrc pm' ||
+    lowerLabel === 'youtube' ||
+    lowerLabel === 'trailer' ||
     lowerLabel.includes('hindi')
   ) {
     return 'hindi';
   }
 
-  // 2. Dubbed group: every source whose label contains "(Dub)"
-  if (label.includes('(Dub)') || lowerLabel.includes('(dub)')) {
-    return 'dubbed';
-  }
-
-  // 3. Subbed / Original: everything else
-  return 'subbed';
+  // Remaining general servers (Vidly, FrameXTV, Cineverse, Filmu, AutoEmbed, 2Embed, etc.)
+  return 'other';
 }
 
 function getGroupItemRank(label = '', orderList = []) {
@@ -126,6 +145,7 @@ function getGroupItemRank(label = '', orderList = []) {
 export function sortSourcesInGroup(sources = [], groupKey = 'hindi') {
   let orderList = [];
   if (groupKey === 'hindi') orderList = HINDI_ORDER;
+  else if (groupKey === 'other') orderList = OTHER_ORDER;
   else if (groupKey === 'dubbed') orderList = DUBBED_ORDER;
   else orderList = SUBBED_ORDER;
 
@@ -146,10 +166,13 @@ export const HINDI_SOURCE_SLOTS = [
   { id: 'h3', key: 'upnshr', match: (s) => sourceKeyText(s).includes('upnshr') || s.key === 'upnshr' || s.id === 'h3' || sourceKeyText(s) === 'h3', label: 'H3' },
   { id: 'h4', key: 'strmp2', match: (s) => sourceKeyText(s).includes('strmp2') || s.key === 'strmp2' || s.id === 'h4' || sourceKeyText(s) === 'h4', label: 'H4' },
   { id: 'h5', key: 'flls', match: (s) => sourceKeyText(s).includes('flls') || s.key === 'flls' || s.id === 'h5' || sourceKeyText(s) === 'h5', label: 'H5' },
-  { id: 'vidbolt', match: (s) => sourceKeyText(s).includes('vidbolt'), label: 'VidBolt' },
+  { id: 'vidbolt', match: (s) => sourceKeyText(s).includes('vidbolt') && !/vidbolt-ani/i.test(String(s.id || s.key || '')) && !/\/anime\//i.test(String(s.url || '')), label: 'VidBolt' },
+  { id: 'vidbolt-ani-sub', key: 'vidbolt-ani-sub', match: (s) => String(s.id || s.key || '') === 'vidbolt-ani-sub' || /vidbolt\.[^/]+\/anime\/\d+/i.test(String(s.url || '')), label: 'VidBolt Anime (AniList)' },
+  { id: 'vidbolt-ani-mal', key: 'vidbolt-ani-mal', match: (s) => String(s.id || s.key || '') === 'vidbolt-ani-mal' || /vidbolt\.[^/]+\/anime\/mal\//i.test(String(s.url || '')), label: 'VidBolt Anime (MAL)' },
   { id: 'vidout', match: (s) => sourceKeyText(s).includes('vidout'), label: 'VIDOUT' },
   { id: 'vidnest-ani-hindi', match: (s) => sourceKeyText(s).includes('vidnest') && /ani.*hindi|hindi.*ani/i.test(sourceKeyText(s)), label: 'VidNest Anime (Hindi)' },
-  { id: 'vidnest-pahe-hindi', match: (s) => (sourceKeyText(s).includes('pahe') || sourceKeyText(s).includes('animepahe')) && sourceKeyText(s).includes('hindi'), label: 'VidNest AnimePahe (Hindi)' }
+  { id: 'vidnest-pahe-hindi', match: (s) => (sourceKeyText(s).includes('pahe') || sourceKeyText(s).includes('animepahe')) && sourceKeyText(s).includes('hindi'), label: 'VidNest AnimePahe (Hindi)' },
+  { id: 'vidnest', match: (s) => sourceKeyText(s).includes('vidnest') && !/ani|pahe/i.test(sourceKeyText(s)) && !/\/anime/i.test(String(s.url || '')), label: 'VidNest' }
 ];
 
 export const DUBBED_SOURCE_SLOTS = [
@@ -167,6 +190,7 @@ export const SUBBED_SOURCE_SLOTS = [
   { id: 'gogo-server-sub', match: (s) => (sourceKeyText(s).includes('gogo') || sourceKeyText(s).includes('gogoanime')) && !sourceKeyText(s).includes('dub'), label: 'Gogo Server (Sub)' },
   { id: 'tryembed-sub', match: (s) => sourceKeyText(s).includes('tryembed') && !sourceKeyText(s).includes('dub'), label: 'TryEmbed (Sub)' },
   { id: 'vidstreaming', match: (s) => sourceKeyText(s).includes('vidstreaming'), label: 'Vidstreaming' },
+  { id: 'hdplay4u', match: (s) => sourceKeyText(s).includes('hdplay4u'), label: 'HDPlay4u' },
   { id: 'vidrift', match: (s) => sourceKeyText(s).includes('vidrift'), label: 'VidRift' },
   { id: 'vidlink', match: (s) => sourceKeyText(s).includes('vidlink'), label: 'VidLink' },
   { id: 'vidly', match: (s) => sourceKeyText(s).includes('vidly'), label: 'Vidly' },
@@ -240,17 +264,21 @@ export function findPlayableSourceByKey(playableSources = [], targetKey = '') {
 export function buildAnimeSourcesList(anilistId, malId, ep = 1) {
   const aid = Number(anilistId);
   if (!aid) return [];
-  const resolvedMalId = Number(malId || aid);
-  const episodeNum = ep || 1;
+  const resolvedMalId = Number(malId) > 0 ? Number(malId) : null;
+  const episodeNum = Math.max(1, Number(ep) || 1);
   return [
+    { id: 'vidbolt-ani-sub', key: 'vidbolt-ani-sub', label: 'VidBolt Anime (Sub)', url: `https://vidbolt.st/anime/${aid}/${episodeNum}`, embeddable: true },
+    ...(resolvedMalId ? [{ id: 'vidbolt-ani-mal', key: 'vidbolt-ani-mal', label: 'VidBolt Anime MAL (Sub)', url: `https://vidbolt.st/anime/mal/${resolvedMalId}/${episodeNum}`, embeddable: true }] : []),
     { id: 'vidnest-ani-sub', key: 'vidnest-ani-sub', label: 'VidNest Anime (Sub)', url: `https://vidnest.fun/anime/${aid}/${episodeNum}/sub`, embeddable: true },
     { id: 'vidnest-ani-dub', key: 'vidnest-ani-dub', label: 'VidNest Anime (Dub)', url: `https://vidnest.fun/anime/${aid}/${episodeNum}/dub`, embeddable: true },
     { id: 'vidnest-ani-hindi', key: 'vidnest-ani-hindi', label: 'VidNest Anime (Hindi)', url: `https://vidnest.fun/anime/${aid}/${episodeNum}/hindi`, embeddable: true },
     { id: 'vidnest-pahe-sub', key: 'vidnest-pahe-sub', label: 'VidNest AnimePahe (Sub)', url: `https://vidnest.fun/animepahe/${aid}/${episodeNum}/sub`, embeddable: true },
     { id: 'vidnest-pahe-dub', key: 'vidnest-pahe-dub', label: 'VidNest AnimePahe (Dub)', url: `https://vidnest.fun/animepahe/${aid}/${episodeNum}/dub`, embeddable: true },
     { id: 'vidnest-pahe-hindi', key: 'vidnest-pahe-hindi', label: 'VidNest AnimePahe (Hindi)', url: `https://vidnest.fun/animepahe/${aid}/${episodeNum}/hindi`, embeddable: true },
-    { id: 'gogo-server-sub', key: 'gogo-server-sub', label: 'Gogo Server (Sub)', url: `https://gogoanime.me.uk/newplayer.php?mal_id=${resolvedMalId}&ep=${episodeNum}&category=sub`, embeddable: true },
-    { id: 'gogo-server-dub', key: 'gogo-server-dub', label: 'Gogo Server (Dub)', url: `https://gogoanime.me.uk/newplayer.php?mal_id=${resolvedMalId}&ep=${episodeNum}&category=dub`, embeddable: true },
+    ...(resolvedMalId ? [
+      { id: 'gogo-server-sub', key: 'gogo-server-sub', label: 'Gogo Server (Sub)', url: `https://gogoanime.me.uk/newplayer.php?mal_id=${resolvedMalId}&ep=${episodeNum}&category=sub`, embeddable: true },
+      { id: 'gogo-server-dub', key: 'gogo-server-dub', label: 'Gogo Server (Dub)', url: `https://gogoanime.me.uk/newplayer.php?mal_id=${resolvedMalId}&ep=${episodeNum}&category=dub`, embeddable: true }
+    ] : []),
     { id: 'vidhawk-sub', key: 'vidhawk-sub', label: 'VidHawk (Sub)', url: `https://vidhawk.buzz/embed/ani/${aid}/${episodeNum}/sub`, embeddable: true },
     { id: 'vidhawk-dub', key: 'vidhawk-dub', label: 'VidHawk (Dub)', url: `https://vidhawk.buzz/embed/ani/${aid}/${episodeNum}/dub`, embeddable: true },
     { id: 'tryembed-sub', key: 'tryembed-sub', label: 'TryEmbed (Sub)', url: `https://tryembed.us.cc/embed/anime/${aid}/${episodeNum}/sub`, embeddable: true },
@@ -326,13 +354,27 @@ export function buildPlayerSourceSlots(
     };
   };
 
-  const hindiSources = HINDI_SOURCE_SLOTS.map((slot) => processSlot(slot, 'hindi'));
-  const dubbedSources = DUBBED_SOURCE_SLOTS.map((slot) => processSlot(slot, 'dubbed'));
-  const subbedSources = SUBBED_SOURCE_SLOTS.map((slot) => processSlot(slot, 'subbed'));
+  const allSlots = [
+    ...HINDI_SOURCE_SLOTS.map((slot) => processSlot(slot, getSourceGroup(slot))),
+    ...DUBBED_SOURCE_SLOTS.map((slot) => processSlot(slot, 'dubbed')),
+    ...SUBBED_SOURCE_SLOTS.map((slot) => processSlot(slot, getSourceGroup(slot)))
+  ];
+  const hindiSources = allSlots.filter((s) => s.group === 'hindi');
+  const otherSources = allSlots.filter((s) => s.group === 'other');
+  const dubbedSources = allSlots.filter((s) => s.group === 'dubbed');
+  const subbedSources = allSlots.filter((s) => s.group === 'subbed');
 
-  // Remaining unused sources in pool
+  // Remaining unused sources in pool (deduplicate extra YouTube links so only 1 YouTube entry ever appears)
+  const hasYoutubeSlot = hindiSources.some((s) => s.id === 'youtube' && s.url);
   const extraSources = pool
-    .filter((_, index) => !used.has(index))
+    .filter((source, index) => {
+      if (used.has(index)) return false;
+      const kt = sourceKeyText(source);
+      if (hasYoutubeSlot && (kt.includes('youtube') || kt.includes('youtu.be') || source.id === 'youtube' || source.key === 'youtube')) {
+        return false;
+      }
+      return true;
+    })
     .map((source) => {
       const url = firstPlayableUrl(source);
       const isMissing = !url;
@@ -358,13 +400,15 @@ export function buildPlayerSourceSlots(
 
   extraSources.forEach((source) => {
     if (source.group === 'hindi') hindiSources.push(source);
+    else if (source.group === 'other') otherSources.push(source);
     else if (source.group === 'dubbed') dubbedSources.push(source);
     else subbedSources.push(source);
   });
 
   const sortedHindi = sortSourcesInGroup(hindiSources, 'hindi');
+  const sortedOther = sortSourcesInGroup(otherSources, 'other');
   const sortedDubbed = sortSourcesInGroup(dubbedSources, 'dubbed');
   const sortedSubbed = sortSourcesInGroup(subbedSources, 'subbed');
 
-  return [...sortedHindi, ...sortedDubbed, ...sortedSubbed];
+  return [...sortedHindi, ...sortedOther, ...sortedDubbed, ...sortedSubbed];
 }

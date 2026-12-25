@@ -59,6 +59,7 @@ export function CollectionsSidebar({
   }, []);
 
   const showCollectionsResultsCount = !!page.query.trim() || page.visibilityFilter !== 'all';
+  const totalShown = page.filteredCollections.length + (page.filteredStarredLists?.length || 0);
 
   return (
     <aside className="w-full overflow-hidden rounded-[28px] bg-[linear-gradient(180deg,rgba(19,19,19,0.88),rgba(12,12,12,0.94))] shadow-[0_22px_58px_rgba(0,0,0,0.28)] backdrop-blur-[10px]">
@@ -68,7 +69,7 @@ export function CollectionsSidebar({
             <h2 className="text-xl font-semibold text-white mt-1">My Collections</h2>
             {showCollectionsResultsCount ? (
               <p className="mt-1 text-[11px] font-medium uppercase tracking-[0.14em] text-[#8f8f8f]">
-                {page.filteredCollections.length} results
+                {totalShown} results
               </p>
             ) : null}
           </div>
@@ -105,8 +106,8 @@ export function CollectionsSidebar({
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 w-full">
-          {['all', 'public', 'private'].map((filter) => (
+        <div className="grid grid-cols-4 gap-1.5 w-full">
+          {['all', 'public', 'private', 'starred'].map((filter) => (
             <button
               key={filter}
               type="button"
@@ -239,7 +240,83 @@ export function CollectionsSidebar({
               })()}
             </div>
           ))}
-          {!page.loading && !page.filteredCollections.length ? (
+          {(page.filteredStarredLists || []).length ? (
+            <>
+              <div className="px-3 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-300/75">
+                Starred · Imported (read-only)
+              </div>
+              {page.filteredStarredLists.map((starred) => {
+                const sid = String(starred._id);
+                const thumb = starred.posters?.[0] || starred.poster || FALLBACK_AVATAR;
+                return (
+                  <div
+                    key={sid}
+                    tabIndex={0}
+                    className="relative flex items-center gap-2 p-3 rounded-[24px] cursor-pointer border border-transparent bg-transparent hover:bg-white/[0.04] transition-all duration-300 outline-none focus:bg-white/[0.08] focus:ring-2 focus:ring-white"
+                    onClick={() => starred.path && page.navigate(starred.path, { state: { card: starred } })}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && starred.path) {
+                        event.preventDefault();
+                        page.navigate(starred.path, { state: { card: starred } });
+                      }
+                    }}
+                  >
+                    <span className="flex h-9 w-5 items-center justify-center text-amber-400 flex-shrink-0" title="Starred imported collection (read-only)">
+                      <i className="fas fa-star text-[11px]" />
+                    </span>
+                    <div className="w-[48px] h-[48px] rounded-[16px] overflow-hidden flex-shrink-0 bg-white/5">
+                      <img
+                        src={thumb}
+                        alt={starred.name}
+                        className="w-full h-full object-cover"
+                        onError={(event) => { event.currentTarget.src = FALLBACK_AVATAR; }}
+                      />
+                    </div>
+                    <div className="flex-1 text-left min-w-0">
+                      <div className="flex flex-col gap-1">
+                        <h3 className="text-white font-medium"><MarqueeText text={starred.name} maxChars={24} /></h3>
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300 border border-amber-500/25">
+                            Starred
+                          </span>
+                          <p className="text-[#919191] text-xs truncate">
+                            {starred.movieCount ? `${starred.movieCount} items` : (starred.source === 'letterboxd' ? 'Letterboxd' : 'Imported')}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <button
+                        type="button"
+                        className="flex h-8 w-8 items-center justify-center text-[#a7a7a7] hover:text-white transition-colors focus:bg-white/[0.08] focus:ring-2 focus:ring-white focus:outline-none rounded-full"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (starred.path) page.navigate(starred.path, { state: { card: starred } });
+                        }}
+                        aria-label={`Open ${starred.name}`}
+                      >
+                        <i className="fas fa-arrow-right text-[12px]" />
+                      </button>
+                      <button
+                        type="button"
+                        className="flex h-8 w-8 items-center justify-center text-[#a7a7a7] hover:text-white transition-colors focus:bg-white/[0.08] focus:ring-2 focus:ring-white focus:outline-none rounded-full"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          page.setCollectionMenuPosition(page.getCollectionMenuPosition(rect));
+                          page.setOpenCollectionMenuId((current) => (current === sid ? '' : sid));
+                        }}
+                        aria-label={`More actions for ${starred.name}`}
+                      >
+                        <i className="fas fa-ellipsis-h text-[12px]" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </>
+          ) : null}
+          {!page.loading && !totalShown ? (
             <div className="text-center text-gray-500 px-4 py-12">No collections found.</div>
           ) : null}
         </div>

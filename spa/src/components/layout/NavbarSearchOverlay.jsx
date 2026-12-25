@@ -234,13 +234,15 @@ export function NavbarSearchOverlay({
                   const image = item.media_type === 'User'
                     ? (item.avatar || item.poster_path)
                     : (item.poster_path || item.posterUrl || item.image || item.kartoons?.image || item.profile_path);
+                  const rawRating = Number(item.vote_average ?? item.voteAverage ?? item.rating ?? 0);
+                  const ratingLabel = Number.isFinite(rawRating) && rawRating > 0 ? rawRating.toFixed(1) : '';
                   const meta = item.media_type === 'User'
                     ? (item.fullName || item.bio || 'Soulstash user')
                     : item.media_type === 'Collection'
                       ? `${item.publisher || item.username || 'Soulstash'}${typeof item.itemCount === 'number' ? ` · ${item.itemCount} ${item.itemCount === 1 ? 'title' : 'titles'}` : ''}`
                       : item.media_type === 'Person'
                       ? 'Cast'
-                      : `${item.media_type === 'Series' || item.media_type === 'tv' ? 'Series' : 'Movie'}${yearFrom(item) ? ` | ${yearFrom(item)}` : ''}`;
+                      : `${item.media_type === 'Series' || item.media_type === 'tv' ? 'Series' : 'Movie'}${yearFrom(item) ? ` | ${yearFrom(item)}` : ''}${ratingLabel ? ` | ★ ${ratingLabel}` : ''}`;
                   return (
                     <div
                       key={`${item.media_type}-${item.id || item.username || index}`}
