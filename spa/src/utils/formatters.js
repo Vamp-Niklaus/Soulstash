@@ -1167,8 +1167,11 @@ export function isUnreleasedTitle(content) {
   const relDate = new Date(year, month, day);
   if (isNaN(relDate.getTime())) return false;
 
+  // Movies: 1-day future grace window; Series: 4-day future grace window (assume may already be released)
+  const isSeries = Boolean(content?.first_air_date && !content?.release_date);
+  const graceDays = isSeries ? 4 : 1;
   const now = new Date();
-  const threshold = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 23, 59, 59, 999);
+  const threshold = new Date(now.getFullYear(), now.getMonth(), now.getDate() + graceDays, 23, 59, 59, 999);
   return relDate.getTime() > threshold.getTime();
 }
 

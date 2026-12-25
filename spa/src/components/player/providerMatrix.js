@@ -170,7 +170,7 @@ export const PROVIDER_MATRIX = {
     manifestPatterns: [/moon\.goldenkite\.top\/vd/i, /sun\d*\.warmsquare\.top/i, /\.m3u8/i],
     subtitlePatterns: [/\.vtt/i, /\.srt/i],
     serverApiPatterns: [/vidfast\.(pro|vc)\/api\//i],
-    requiredHeaders: { referer: 'https://vidfast.vc/', origin: 'https://vidfast.vc' },
+    requiredHeaders: { referer: 'https://vidfast.pro/', origin: 'https://vidfast.pro' },
     protocol: 'hls',
     telemetryDialect: 'player_event',
     knownServers: [

@@ -1538,15 +1538,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       const isKartoon = /kartoon/i.test(s.id || s.key || s.label || '');
       if (!effectiveAnilistId && !isKartoon) {
         if (/\((Sub|Dub|Hindi)\)/i.test(s.label || '')) return false;
-        if (/^(vidbolt-ani|vidnest|gogo|vidhawk|tryembed|multinime|vidstreaming)/i.test(s.id || s.key || '')) return false;
+        if (/^(vidbolt-ani|vidnest-ani|vidnest-pahe|gogo|vidhawk|tryembed|multinime|vidstreaming)/i.test(s.id || s.key || '')) return false;
         if (/\/anime\//i.test(s.url || '')) return false;
-        if (s.group === 'dubbed') return false;
+        if (s.group === 'dubbed' || s.group === 'subbed') return false;
       }
       return true;
     });
   }, [sources, effectiveAnilistId]);
 
   const availableHindi = useMemo(() => displayedSources.filter((s) => s.group === 'hindi'), [displayedSources]);
+  const availableOther = useMemo(() => displayedSources.filter((s) => s.group === 'other'), [displayedSources]);
   const availableDubbed = useMemo(() => displayedSources.filter((s) => s.group === 'dubbed'), [displayedSources]);
   const availableSubbed = useMemo(() => displayedSources.filter((s) => s.group === 'subbed'), [displayedSources]);
 
@@ -2189,12 +2190,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     }
   }, [activeUrl, request]);
 
-  // Grouped sources for the new Unified Sources button (Hindi / Dubbed / Subbed)
+  // Grouped sources for the Unified Sources button: Primary/Hindi -> Others -> Anime Dubbed -> Anime Subbed
   const unifiedSourceGroups = useMemo(() => ({
     hindi: availableHindi.filter((s) => s.url),
+    other: availableOther.filter((s) => s.url),
     dubbed: availableDubbed.filter((s) => s.url),
     subbed: availableSubbed.filter((s) => s.url)
-  }), [availableHindi, availableDubbed, availableSubbed]);
+  }), [availableHindi, availableOther, availableDubbed, availableSubbed]);
 
   // Merge active provider servers (top section) + other sources' servers ("Other" below),
   // excluding any server removed because it failed, and pairing each server with:
@@ -3657,9 +3659,36 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   handleDirectStuckRef.current?.(code ? `mp4-err-${code}` : 'mp4-error');
                 }}
                 onLoadedMetadata={(e) => {
+                  const v = e.currentTarget;
+                  const expectedMin = Number(request?.runtime || 0);
+                  if (request?.mediaType === 'movie' && expectedMin > 0 && !isCastActive && !isYouTubeActive && Number.isFinite(v.duration) && v.duration > 60) {
+                    const actualMin = Math.round(v.duration / 60);
+                    if (Math.abs(actualMin - expectedMin) > 15) {
+                      console.warn(`[Soulstash Player] Discarding wrong movie runtime: got ${actualMin}m, expected ${expectedMin}m`);
+                      hasPlayedOnceRef.current = false;
+                      manualSelectionPendingRef.current = false;
+                      showSwitchToast(`Wrong movie (${actualMin}m vs ${expectedMin}m) — switching…`, 3500);
+                      handleDirectStuckRef.current?.(`wrong-runtime-${actualMin}m`);
+                      return;
+                    }
+                  }
                   const resumeAt = resumeAfterRetryRef.current >= 1 ? resumeAfterRetryRef.current : initialResumeTime;
                   if (resumeAt >= 1) {
-                    try { e.currentTarget.currentTime = resumeAt; } catch (_) {}
+                    try { v.currentTime = resumeAt; } catch (_) {}
+                  }
+                }}
+                onDurationChange={(e) => {
+                  const v = e.currentTarget;
+                  const expectedMin = Number(request?.runtime || 0);
+                  if (request?.mediaType === 'movie' && expectedMin > 0 && !isCastActive && !isYouTubeActive && Number.isFinite(v.duration) && v.duration > 60) {
+                    const actualMin = Math.round(v.duration / 60);
+                    if (Math.abs(actualMin - expectedMin) > 15) {
+                      console.warn(`[Soulstash Player] Discarding wrong movie runtime (durationchange): got ${actualMin}m, expected ${expectedMin}m`);
+                      hasPlayedOnceRef.current = false;
+                      manualSelectionPendingRef.current = false;
+                      showSwitchToast(`Wrong movie (${actualMin}m vs ${expectedMin}m) — switching…`, 3500);
+                      handleDirectStuckRef.current?.(`wrong-runtime-${actualMin}m`);
+                    }
                   }
                 }}
                 onTimeUpdate={(e) => {

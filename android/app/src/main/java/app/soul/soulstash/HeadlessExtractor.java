@@ -1024,8 +1024,10 @@ public class HeadlessExtractor {
                 } else if (activeProvider.contains("vidrift")
                     || activeProvider.contains("vidly")
                     || activeProvider.contains("filmu")
-                    || activeProvider.contains("framextv")) {
-                    // VidRift returns 403 Forbidden and Vidly redirects to /embed-only on top-level document loads;
+                    || activeProvider.contains("framextv")
+                    || activeProvider.contains("vidfast")
+                    || activeProvider.contains("vidsrc_pm")) {
+                    // VidRift returns 403, Vidly redirects to /embed-only, and VidFast/VidSrcPM require iframe headers;
                     // load inside a real <iframe> so Chromium sends Sec-Fetch-Dest: iframe + valid Referer.
                     jobUsedWebView = true;
                     String safeSrc = activeUrl.replace("'", "%27").replace("\"", "%22").replace("<", "").replace(">", "");

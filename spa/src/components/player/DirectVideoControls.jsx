@@ -478,6 +478,14 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
         setMenu(null);
         return true;
       }
+      // If still searching/buffering with no playable media loaded yet (or casting),
+      // let Back immediately close the player instead of getting trapped hiding buttons.
+      const curDuration = el()?.duration || 0;
+      const curTime = el()?.currentTime || 0;
+      const noMediaYet = !isCasting && (!Number.isFinite(curDuration) || curDuration <= 0) && curTime < 0.25 && Boolean(statusText);
+      if (isCasting || noMediaYet) {
+        return false;
+      }
       if (shown) {
         if (overlayRef.current?.contains(document.activeElement)) {
           try { document.activeElement.blur(); } catch (_) {}
@@ -502,7 +510,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       window.removeEventListener('soulstash:player-back', onPlayerBack, true);
       window.removeEventListener('soulstash:native-back', onPlayerBack, true);
     };
-  }, [menu, shown]);
+  }, [menu, shown, isCasting, statusText]);
 
   const el = () => videoRef.current;
 
@@ -1103,10 +1111,15 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       items: (() => {
         if (!sourceGroups) return [];
         const sections = [
-          ['hindi', 'Hindi'],
-          ['dubbed', 'Dubbed'],
-          ['subbed', 'Subbed / Original']
+          ['hindi', 'Hindi / Primary'],
+          ['other', 'Others'],
+          ['dubbed', 'Anime · Dubbed'],
+          ['subbed', 'Anime · Subbed']
         ];
+        // Exactly ONE active highlight: the source owning the currently playing server,
+        // falling back to activeSourceUrl — never highlight two sources blue at once!
+        const activeSrvObj = (servers || []).find((s) => s.id === activeServerId);
+        const activeHighlightUrl = activeSrvObj?.sourceUrl || activeSourceUrl || '';
         const out = [];
         for (const [key, titleText] of sections) {
           const list = Array.isArray(sourceGroups[key]) ? sourceGroups[key] : [];
@@ -1127,21 +1140,20 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
             );
             const statusText = st?.state === 'loading' ? '…'
               : st?.state === 'retrying' ? `↻${st.attempts || 1}`
-                : st?.state === 'done' ? (st.count > 0 ? `${st.count}` : 'ok')
+                : st?.state === 'done' ? (st.count > 0 ? `${st.count}` : '—')
                   : st?.state === 'failed' ? '!'
                     : undefined;
+            const isActiveRow = Boolean(activeHighlightUrl && src.url === activeHighlightUrl);
             out.push({
               id: `src-${key}-${src.url}`,
               label: src.label || 'Source',
               value: statusText,
-              statusState: st?.state || 'idle',
-              active: src.url === activeSourceUrl || Boolean(
-                activeProviderId && resolvedPid && resolvedPid.toLowerCase() === activeProviderId.toLowerCase()
-              ),
+              statusState: st?.state === 'done' && st?.count === 0 ? 'empty' : (st?.state || 'idle'),
+              active: isActiveRow,
               fav: Boolean(favSource && favSource === favKey),
               onToggleFav: () => toggleFavSource(favKey),
               onRetry: (st?.state === 'failed' && onRetrySource) ? () => onRetrySource(src) : null,
-              onSelect: () => { if (src.url !== activeSourceUrl) onSelectSource?.(src, key); }
+              onSelect: () => { if (!isActiveRow) onSelectSource?.(src, key); }
             });
           }
         }

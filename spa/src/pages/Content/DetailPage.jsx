@@ -163,6 +163,7 @@ export function DetailPage({ type }) {
           poster_path: posterVal,
           backdrop_path: backdropVal,
           image: posterVal,
+          runtime: Number(content?.runtime || 0) || null,
           resumeTime: customResumeTime
         })
       );
@@ -234,9 +235,10 @@ export function DetailPage({ type }) {
     const backdropVal = content?.backdrop_path || content?.backdrop || '';
     const titleVal = content?.title || content?.name || 'Unknown title';
 
-    // Episode not aired yet: play its trailer (episode videos, then season, then series).
+    // Episode not aired yet: assume episodes within 4 days in the future may already be released
+    // and try VidBolt/real servers by default; only strictly beyond 4 days default to Trailer.
     const airTs = Date.parse(episode?.air_date || '');
-    if (Number.isFinite(airTs) && airTs > Date.now() + 36 * 60 * 60 * 1000) {
+    if (Number.isFinite(airTs) && airTs > Date.now() + 4 * 24 * 60 * 60 * 1000) {
       const existingTrailer = findTrailerVideo(content);
       const openEpisodeTrailer = (trailer) => page.setPlayerRequest(
         createPlayerRequest({
