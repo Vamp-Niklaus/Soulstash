@@ -742,32 +742,45 @@ export function buildLegacyPlayerSources({ mediaType, tmdbId, seasonNumber, epis
   const input = { mediaType, tmdbId, seasonNumber, episodeNumber, imdbId, title, youtubeTrailerKey, isTrailer };
   const type = String(mediaType || '').toLowerCase();
   const isMovie = type === 'movie';
-  const s = seasonNumber || 1;
-  const e = episodeNumber || 1;
+  const s = Number(seasonNumber || 1) || 1;
+  const e = Number(episodeNumber || 1) || 1;
   const id = Number(tmdbId || 0);
+  const cleanImdb = String(imdbId || '').trim();
+  const pad2 = (n) => String(Math.max(1, Number(n) || 1)).padStart(2, '0');
+  const hdplay4uUrl = /^tt\d+$/i.test(cleanImdb)
+    ? (isMovie
+        ? `https://hdplay4u.net/watch/${cleanImdb}`
+        : `https://hdplay4u.net/series/${cleanImdb}/s-${pad2(s)}/ep-${pad2(e)}`)
+    : '';
 
-  if (isTrailer) {
+  if (!id) {
+    if (!isTrailer) return [];
     const ytUrl = youtubeTrailerKey
       ? `https://www.youtube-nocookie.com/embed/${youtubeTrailerKey}?autoplay=1&rel=0`
       : title
       ? `https://www.youtube-nocookie.com/embed?listType=search&list=${encodeURIComponent(`${title} trailer`)}&autoplay=1`
       : '';
-    return ytUrl ? [
-      {
-        id: 'youtube',
-        key: 'youtube',
-        label: 'Trailer',
-        url: ytUrl,
-        urls: [ytUrl],
-        embeddable: true,
-        fallback: true
-      }
-    ] : [];
+    return ytUrl ? [{
+      id: 'youtube',
+      key: 'youtube',
+      label: 'Trailer',
+      url: ytUrl,
+      urls: [ytUrl],
+      embeddable: true,
+      fallback: true
+    }] : [];
   }
-
-  if (!id) return [];
   
   return [
+    ...(hdplay4uUrl ? [{
+      id: 'hdplay4u',
+      key: 'hdplay4u',
+      label: 'HDPlay4u',
+      url: hdplay4uUrl,
+      urls: [hdplay4uUrl],
+      embeddable: true,
+      direct: true
+    }] : []),
     {
       id: 'vidlink',
       key: 'vidlink',
@@ -995,6 +1008,7 @@ export function createPlayerRequest({
       tmdbId: resolvedTmdbId,
       seasonNumber: resolvedSeasonNumber,
       episodeNumber: typeof resolvedEpisodeNumber === 'number' ? resolvedEpisodeNumber : parseInt(resolvedEpisodeNumber) || 1,
+      imdbId: imdbId || '',
       title: title || seriesTitle || originalTitle || '',
       youtubeTrailerKey,
       isTrailer: Boolean(isTrailer)

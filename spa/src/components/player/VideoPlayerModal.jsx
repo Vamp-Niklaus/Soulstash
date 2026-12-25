@@ -1463,7 +1463,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const { data: sourcePayload, isLoading: sourceLoading, error: sourceError, isFetching } = useQuery({
     queryKey: ['playerSources', request.mediaType, request.tmdbId, request.seasonNumber, request.episodeNumber, request.imdbId],
     queryFn: () => apiFetch(`/api/player/sources?${queryParams.toString()}`),
-    enabled: !!request.tmdbId && !isPureKartoons && !request?.isTrailer,
+    enabled: !!request.tmdbId && !isPureKartoons,
     retry: (failureCount, error) => {
       if (error?.status === 503 && failureCount < 30) return true;
       return false;
@@ -1533,9 +1533,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // 2. If no AniList ID, hide anime sources with (Sub), (Dub), (Hindi) in label (preserve Kartoon sources!)
   // 3. Hide entire dubbed section if no AniList ID
   const displayedSources = useMemo(() => {
-    if (request?.isTrailer) {
-      return sources.filter((s) => s.id === 'youtube' || s.key === 'youtube' || s.label === 'Trailer');
-    }
     return sources.filter((s) => {
       if (!s.url && !s.pending) return false;
       const isKartoon = /kartoon/i.test(s.id || s.key || s.label || '');
@@ -1605,12 +1602,18 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     const playable = displayedSources.filter((s) => s.url && !failedUrls.has(s.url));
     if (!playable.length) return undefined;
 
-    // Unreleased trailer mode: select YouTube trailer source immediately
+    // Unreleased trailer mode: default to YouTube trailer initially,
+    // while keeping ALL real sources selectable if the user switches manually!
     if (request?.isTrailer) {
-      const ytSource = playable.find((s) => s.id === 'youtube') || playable[0];
-      if (ytSource && activeUrl !== ytSource.url) {
-        setActiveUrl(ytSource.url);
-        setVerifiedUrls((prev) => new Set(prev).add(ytSource.url));
+      if (hasManualSourceSelection && activeUrl && !failedUrls.has(activeUrl)) {
+        return undefined;
+      }
+      if (!activeUrl) {
+        const ytSource = playable.find((s) => s.id === 'youtube') || playable[0];
+        if (ytSource) {
+          setActiveUrl(ytSource.url);
+          setVerifiedUrls((prev) => new Set(prev).add(ytSource.url));
+        }
       }
       return undefined;
     }

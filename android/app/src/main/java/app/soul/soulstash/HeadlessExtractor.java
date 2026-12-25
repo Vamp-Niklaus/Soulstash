@@ -1020,6 +1020,16 @@ public class HeadlessExtractor {
                         };
                         mainHandler.postDelayed(vbFallbackRunnable, 8000);
                     }
+                } else if (activeProvider.contains("vidrift")) {
+                    // embed.vidrift.net returns 403 Forbidden to top-level document loads;
+                    // load inside a real <iframe> so Chromium sends Sec-Fetch-Dest: iframe + valid Referer.
+                    jobUsedWebView = true;
+                    String safeSrc = activeUrl.replace("'", "%27").replace("\"", "%22").replace("<", "").replace(">", "");
+                    String frameHtml = "<!doctype html><html><head><meta charset='utf-8'></head>"
+                        + "<body style='margin:0;background:#0a0a0d;overflow:hidden'>"
+                        + "<iframe src='" + safeSrc + "' allow='autoplay *; encrypted-media *; picture-in-picture *' "
+                        + "style='width:100vw;height:100vh;border:0;display:block'></iframe></body></html>";
+                    webView.loadDataWithBaseURL("https://soulstash.onrender.com/", frameHtml, "text/html", "utf-8", null);
                 } else {
                     jobUsedWebView = true;
                     webView.loadUrl(activeUrl);
@@ -1464,7 +1474,7 @@ public class HeadlessExtractor {
         return "function runDfsClicker(){"
             + "if(window.__ssDfsRunning) return; window.__ssDfsRunning=1;"
             + "var clicked=new WeakSet(); var stack=[]; var clicks=0; var MAX_CLICKS=10; var MAX_DEPTH=2;"
-            + "var ALLOW=/server|source|provider|mirror|cloud|quality & server|setting|gear|cog|host|stream|switch|orion|atlas|comet|quantum|vega|stray|bigbang|alpha|beta|gamma|omega|titan|lyra|nova|nexus|zephyr|cinematic|theatrical|miami|reno|vegas|chicago|nashville|boise/i;"
+            + "var ALLOW=/server|source|provider|mirror|cloud|quality & server|setting|gear|cog|host|stream|switch|orion|atlas|comet|quantum|vega|stray|bigbang|alpha|beta|gamma|omega|titan|lyra|nova|nexus|zephyr|cinematic|theatrical|miami|reno|vegas|chicago|nashville|boise|vidora|vidprime|hdplay|silverwave|variant/i;"
             + "var DENY=/close|dismiss|cancel|back|exit|share|download|cast|airplay|pip|picture|fullscreen|mute|volume|unmute|seek|rewind|forward|skip|pause|play\\b|sponsor|donate|discord|telegram|twitter|reddit|login|sign|report|ad\\b|cookie|accept|all settings|audio default|subtitles off|^(auto|1080p|720p|480p|360p|4k)$/i;"
             + "function isVisible(el){"
             + "  try{ var r=el.getBoundingClientRect(); if(r.width<14||r.height<14) return false;"

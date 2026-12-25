@@ -110,7 +110,7 @@ public class LocalStreamProxy {
         HttpURLConnection conn = null;
         try (Socket s = client;
              BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
-             OutputStream rawOut = new BufferedOutputStream(s.getOutputStream(), 32768)) {
+             OutputStream rawOut = new BufferedOutputStream(s.getOutputStream(), 65536)) {
 
             String requestLine = in.readLine();
             if (requestLine == null || requestLine.isEmpty()) return;
@@ -180,6 +180,7 @@ public class LocalStreamProxy {
             for (int hop = 0; hop < 6; hop++) {
                 conn = (HttpURLConnection) new URL(currentUrl).openConnection();
                 conn.setInstanceFollowRedirects(false);
+                conn.setUseCaches(false);
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(25000);
                 conn.setRequestMethod(upstreamMethod);
@@ -300,7 +301,7 @@ public class LocalStreamProxy {
 
             InputStream inStream = (status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream();
             if (inStream != null) {
-                byte[] buffer = new byte[32768];
+                byte[] buffer = new byte[65536];
                 int read;
                 while ((read = inStream.read(buffer)) != -1) {
                     rawOut.write(buffer, 0, read);

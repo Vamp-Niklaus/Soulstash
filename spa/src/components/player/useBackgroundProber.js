@@ -154,7 +154,7 @@ function priorityTier(job, isAnime, activeUrl) {
   if (isAnime) {
     if (job.providerId === 'gogo' || job.providerId === 'vidbolt') return 0;
   } else {
-    if (job.providerId === 'vidbolt' || job.providerId === 'vidsrc_pm') return 0;
+    if (job.providerId === 'vidbolt' || job.providerId === 'hdplay4u' || job.providerId === 'vidsrc_pm' || job.providerId === 'vidrift' || job.providerId === 'cineverse' || job.providerId === 'vidout') return 0;
   }
   return 1;
 }

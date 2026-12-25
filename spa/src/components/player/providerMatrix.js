@@ -62,6 +62,24 @@ export const PROVIDER_MATRIX = {
     capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }
   },
 
+  hdplay4u: {
+    id: 'hdplay4u',
+    label: 'HDPlay4u',
+    priority: 92,
+    embedHosts: ['hdplay4u.net', 'hdplay4u'],
+    manifestPatterns: [/\.m3u8/i, /master\.txt/i],
+    subtitlePatterns: [/\.vtt/i, /\.srt/i],
+    serverApiPatterns: [/hdplay4u\.net\/api\//i],
+    requiredHeaders: { referer: 'https://hdplay4u.net/', origin: 'https://hdplay4u.net' },
+    protocol: 'hls',
+    telemetryDialect: 'none',
+    knownServers: [
+      { id: 'hdplay4u-main', label: 'HDPlay4u', priority: 92, protocol: 'hls', supports: { quality: true, audio: true, subtitle: true } }
+    ],
+    externalSubtitles: [],
+    capabilities: { play: true, pause: true, seek: true, quality: true, audio: true, subtitle: true, speed: true, aspect: true, servers: true }
+  },
+
   vidrift: {
     id: 'vidrift',
     label: 'VidRift',
