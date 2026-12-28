@@ -487,7 +487,13 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
         return false;
       }
       if (shown) {
-        if (overlayRef.current?.contains(document.activeElement)) {
+        // Guard against hidden/faded HUD accidentally swallowing Back when buttons are not visible
+        const hudEl = overlayRef.current;
+        const opacity = hudEl ? Number.parseFloat(window.getComputedStyle(hudEl).opacity || '1') : 1;
+        if (opacity <= 0.05) {
+          return false;
+        }
+        if (hudEl?.contains(document.activeElement)) {
           try { document.activeElement.blur(); } catch (_) {}
         }
         setVisible(false);
@@ -568,6 +574,32 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     const v = el();
     if (v) seekVideo(v, delta);
   };
+
+  const previewVideoRef = useRef(null);
+  const previewSeekTimerRef = useRef(0);
+  const previewTargetTime = scrub !== null ? scrub : (hoverSeek ? hoverSeek.time : null);
+  const activeVideoSrc = el()?.currentSrc || el()?.src || '';
+  const canVideoPreview = Boolean(
+    activeVideoSrc
+    && !isCasting
+    && !/^blob:/i.test(activeVideoSrc)
+    && /^https?:\/\//i.test(activeVideoSrc)
+    && !/\.m3u8(\?|$)/i.test(activeVideoSrc)
+  );
+  useEffect(() => {
+    if (!canVideoPreview || previewTargetTime === null) return undefined;
+    window.clearTimeout(previewSeekTimerRef.current);
+    previewSeekTimerRef.current = window.setTimeout(() => {
+      const pv = previewVideoRef.current;
+      if (!pv || !Number.isFinite(previewTargetTime)) return;
+      try {
+        if (Math.abs((pv.currentTime || 0) - previewTargetTime) > 0.35) {
+          pv.currentTime = Math.max(0, previewTargetTime);
+        }
+      } catch (_) {}
+    }, 90);
+    return () => window.clearTimeout(previewSeekTimerRef.current);
+  }, [canVideoPreview, previewTargetTime]);
 
   const commitSeek = (explicitTarget = null) => {
     window.clearTimeout(scrubTimer.current);
@@ -1719,14 +1751,26 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
         >
           {(scrub !== null || hoverSeek) && (
             <div
-              className="pointer-events-none absolute bottom-full mb-2 -translate-x-1/2 rounded-[6px] bg-black/85 px-2 py-1 text-[11px] font-medium text-white shadow"
+              className="pointer-events-none absolute bottom-full mb-2 -translate-x-1/2 flex flex-col items-center gap-1 rounded-[8px] bg-black/90 p-1 text-[11px] font-medium text-white shadow-lg ring-1 ring-white/15"
               style={{
                 left: scrub !== null && uiSnap.duration > 0
-                  ? `${Math.max(0, Math.min(100, (scrub / uiSnap.duration) * 100))}%`
-                  : `${hoverSeek?.leftPx || 0}px`
+                  ? `${Math.max(10, Math.min(90, (scrub / uiSnap.duration) * 100))}%`
+                  : `${Math.max(40, Math.min((seekWrapRef.current?.clientWidth || 300) - 40, hoverSeek?.leftPx || 0))}px`
               }}
             >
-              {formatTime(scrub !== null ? scrub : hoverSeek?.time || 0)}
+              {canVideoPreview && (
+                <video
+                  ref={previewVideoRef}
+                  src={activeVideoSrc}
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="h-[72px] w-[128px] rounded-[5px] bg-black object-cover"
+                />
+              )}
+              <span className="px-1.5 pb-0.5 tabular-nums">
+                {formatTime(scrub !== null ? scrub : hoverSeek?.time || 0)}
+              </span>
             </div>
           )}
           {(() => {

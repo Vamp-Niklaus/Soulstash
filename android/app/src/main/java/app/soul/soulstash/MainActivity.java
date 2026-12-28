@@ -118,11 +118,18 @@ public class MainActivity extends BridgeActivity {
         applySystemBars();
         watchDeviceRotation();
 
-        // Back button - navigate web history instead of closing app
+        // Back button - exit native fullscreen first, then ask SPA player, then web history.
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                WebView webView = bridge.getWebView();
+                if (customView != null) {
+                    WebView wv = bridge != null ? bridge.getWebView() : null;
+                    if (wv != null && wv.getWebChromeClient() != null) {
+                        wv.getWebChromeClient().onHideCustomView();
+                    }
+                    return;
+                }
+                WebView webView = bridge != null ? bridge.getWebView() : null;
                 if (webView != null) {
                     webView.evaluateJavascript(
                         "(function(){var event=new CustomEvent('soulstash:native-back',{cancelable:true});return window.dispatchEvent(event);})()",
@@ -133,12 +140,14 @@ public class MainActivity extends BridgeActivity {
                             } else {
                                 setEnabled(false);
                                 getOnBackPressedDispatcher().onBackPressed();
+                                setEnabled(true);
                             }
                         }
                     );
                 } else {
                     setEnabled(false);
                     getOnBackPressedDispatcher().onBackPressed();
+                    setEnabled(true);
                 }
             }
         });
@@ -147,26 +156,30 @@ public class MainActivity extends BridgeActivity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
+            if (customView != null) {
+                WebView wv = this.bridge != null ? this.bridge.getWebView() : null;
+                if (wv != null && wv.getWebChromeClient() != null) {
+                    runOnUiThread(() -> wv.getWebChromeClient().onHideCustomView());
+                }
+                return true;
+            }
             if (this.bridge != null && this.bridge.getWebView() != null) {
-                this.bridge.getWebView().post(new Runnable() {
-                    @Override
-                    public void run() {
-                        bridge.getWebView().evaluateJavascript(
-                            "(function(){var event=new CustomEvent('soulstash:native-back',{cancelable:true});return window.dispatchEvent(event);})()",
-                            handled -> {
-                                if ("false".equals(handled)) {
-                                    // Event was consumed/handled by SPA player back handler
-                                    return;
-                                }
-                                if (bridge.getWebView().canGoBack()) {
-                                    bridge.getWebView().goBack();
-                                } else {
-                                    getOnBackPressedDispatcher().onBackPressed();
-                                }
+                this.bridge.getWebView().post(() ->
+                    bridge.getWebView().evaluateJavascript(
+                        "(function(){var event=new CustomEvent('soulstash:native-back',{cancelable:true});return window.dispatchEvent(event);})()",
+                        handled -> {
+                            if ("false".equals(handled)) {
+                                // Event was consumed/handled by SPA player back handler
+                                return;
                             }
-                        );
-                    }
-                });
+                            if (bridge.getWebView().canGoBack()) {
+                                bridge.getWebView().goBack();
+                            } else {
+                                finish();
+                            }
+                        }
+                    )
+                );
                 return true;
             }
         }

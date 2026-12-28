@@ -1033,7 +1033,24 @@ public class HeadlessExtractor {
                     // and VidFast/VidSrcPM/HDPlay4u require iframe headers;
                     // load inside a real <iframe> so Chromium sends Sec-Fetch-Dest: iframe + valid Referer.
                     jobUsedWebView = true;
-                    String safeSrc = activeUrl.replace("'", "%27").replace("\"", "%22").replace("<", "").replace(">", "");
+                    String iframeSrc = activeUrl;
+                    if (activeProvider.contains("hdplay4u")) {
+                        // HDPlay4u requires embed=1 and defaults autoplay=false; without autoplay=1&muted=1
+                        // player.js never calls hls.loadSource() inside a headless WebView.
+                        String sep = iframeSrc.contains("?") ? "&" : "?";
+                        if (!iframeSrc.contains("embed=")) {
+                            iframeSrc += sep + "embed=1";
+                            sep = "&";
+                        }
+                        if (!iframeSrc.contains("autoplay=")) {
+                            iframeSrc += sep + "autoplay=1";
+                            sep = "&";
+                        }
+                        if (!iframeSrc.contains("muted=")) {
+                            iframeSrc += sep + "muted=1";
+                        }
+                    }
+                    String safeSrc = iframeSrc.replace("'", "%27").replace("\"", "%22").replace("<", "").replace(">", "");
                     String frameHtml = "<!doctype html><html><head><meta charset='utf-8'></head>"
                         + "<body style='margin:0;background:#0a0a0d;overflow:hidden'>"
                         + "<iframe src='" + safeSrc + "' allow='autoplay *; encrypted-media *; picture-in-picture *' "
@@ -1580,6 +1597,54 @@ public class HeadlessExtractor {
             + "    for(var k=0;k<keys.length;k++){ collectUrls(obj[keys[k]], srv, lg, ql, depth+1); }"
             + "  }"
             + "}";
+
+        if (provider.contains("hdplay4u")) {
+            return "(function(){" + commonWait + buildDfsClickerJs()
+                + "var tries=0; var done=false;"
+                + "function tryUnseal(v){"
+                + "  var s=String(v||''); if(!s) return '';"
+                + "  if(/^https?:\\/\\//i.test(s)) return s;"
+                + "  if(typeof window.__PA_UNSEAL__==='function'){ try{ var u=String(window.__PA_UNSEAL__(s)||''); if(/^https?:\\/\\//i.test(u)) return u; }catch(e){} }"
+                + "  return '';"
+                + "}"
+                + "function poll(){"
+                + "  if(done||tries++>14) return;"
+                + "  try{"
+                + "    var p=window.__PA_PLAY__;"
+                + "    if(p&&p.item){"
+                + "      var vu=tryUnseal(p.item.video_url);"
+                + "      if(vu&&/\\.m3u8|\\.mp4|\\.mpd/i.test(vu)){"
+                + "        SoulstashExtractor.onStream(vu,'HDPlay4u','','');"
+                + "        done=true; return;"
+                + "      }"
+                + "    }"
+                + "    if(p&&Array.isArray(p.streams)){"
+                + "      for(var i=0;i<p.streams.length;i++){"
+                + "        var st=p.streams[i];"
+                + "        var mu=tryUnseal(st&&(st.m3u8_url||st.url||st.src));"
+                + "        if(mu&&/\\.m3u8|\\.mp4|\\.mpd/i.test(mu)){"
+                + "          SoulstashExtractor.onStream(mu,'HDPlay4u','','');"
+                + "          done=true; return;"
+                + "        }"
+                + "      }"
+                + "    }"
+                + "    var vids=document.querySelectorAll('video');"
+                + "    for(var j=0;j<vids.length;j++){"
+                + "      var cs=vids[j].currentSrc||vids[j].src||'';"
+                + "      if(/^https?:\\/\\//i.test(cs)&&/\\.m3u8|\\.mp4|\\.mpd/i.test(cs)){"
+                + "        SoulstashExtractor.onStream(cs,'HDPlay4u','','');"
+                + "        done=true; return;"
+                + "      }"
+                + "      try{ vids[j].muted=true; vids[j].play&&vids[j].play().catch(function(){}); }catch(e){}"
+                + "    }"
+                + "    var btn=document.querySelector('.pa-play,.play-btn,[aria-label*=\"Play\" i],button[class*=\"play\" i]');"
+                + "    if(btn&&tries===2){ try{ btn.click(); }catch(e){} }"
+                + "  }catch(e){ SoulstashExtractor.onLog('hdplay4u_poll_err:'+e.message); }"
+                + "  setTimeout(poll,700);"
+                + "}"
+                + "setTimeout(poll,500);"
+                + "})();";
+        }
 
         if (provider.contains("vidrift")) {
             return "(function(){" + commonWait + buildDfsClickerJs()

@@ -1551,9 +1551,65 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // 1. Hide disabled / unhealthy sources with no stream url
   // 2. If no AniList ID, hide anime sources with (Sub), (Dub), (Hindi) in label (preserve Kartoon sources!)
   // 3. Hide entire dubbed section if no AniList ID
+  // Check hdplay4u availability via Go backend proxy (CORS-safe, works on web + Android)
+  const requestImdbId = String(request?.imdbId || request?.imdb_id || '').trim().toLowerCase();
+  const requestMediaType = String(request?.mediaType || '').trim().toLowerCase();
+  const requestSeason = Number(request?.seasonNumber || 0) || 0;
+  const requestEpisode = Number(request?.episodeNumber || 0) || 0;
+  const hdplay4uCheckKey = `${requestImdbId}:${requestMediaType}:${requestSeason}:${requestEpisode}`;
+  const [hdplay4uCheck, setHdplay4uCheck] = useState(() => ({
+    key: '',
+    status: 'idle' // 'idle' | 'pending' | 'available' | 'unavailable'
+  }));
+  useEffect(() => {
+    if (!/^tt\d{5,12}$/.test(requestImdbId)) {
+      setHdplay4uCheck({ key: hdplay4uCheckKey, status: 'unavailable' });
+      return undefined;
+    }
+    let cancelled = false;
+    setHdplay4uCheck({ key: hdplay4uCheckKey, status: 'pending' });
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        setHdplay4uCheck((prev) => (prev.key === hdplay4uCheckKey && prev.status === 'pending'
+          ? { key: hdplay4uCheckKey, status: 'unavailable' }
+          : prev));
+      }
+    }, 3500);
+    const params = new URLSearchParams({ imdbId: requestImdbId });
+    if (requestMediaType) params.set('mediaType', requestMediaType);
+    if (requestSeason > 0) params.set('season', String(requestSeason));
+    if (requestEpisode > 0) params.set('episode', String(requestEpisode));
+    apiFetch(`/api/player/hdplay4u-check?${params.toString()}`)
+      .then((data) => {
+        if (cancelled) return;
+        window.clearTimeout(timer);
+        setHdplay4uCheck({
+          key: hdplay4uCheckKey,
+          status: data?.available === true ? 'available' : 'unavailable'
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        window.clearTimeout(timer);
+        setHdplay4uCheck({ key: hdplay4uCheckKey, status: 'unavailable' });
+      });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [hdplay4uCheckKey, requestImdbId, requestMediaType, requestSeason, requestEpisode]);
+
   const displayedSources = useMemo(() => {
+    const hdplay4uUnavailable = hdplay4uCheck.key === hdplay4uCheckKey && hdplay4uCheck.status === 'unavailable';
+    const hdplay4uPending = hdplay4uCheck.key === hdplay4uCheckKey && hdplay4uCheck.status === 'pending';
     return sources.filter((s) => {
       if (!s.url && !s.pending) return false;
+      // Never show or select HDPlay4u when backend confirmed the movie/episode does not exist
+      // (HDPlay4u silently redirects missing episodes like Dexter S1E1 to S2E9?cont=1!).
+      if (hdplay4uUnavailable || hdplay4uPending) {
+        const lower = `${s.id || ''} ${s.key || ''} ${s.label || ''} ${s.url || ''}`.toLowerCase();
+        if (lower.includes('hdplay4u')) return false;
+      }
       const isKartoon = /kartoon/i.test(s.id || s.key || s.label || '');
       if (!effectiveAnilistId && !isKartoon) {
         if (/\((Sub|Dub|Hindi)\)/i.test(s.label || '')) return false;
@@ -1563,7 +1619,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       }
       return true;
     });
-  }, [sources, effectiveAnilistId]);
+  }, [sources, effectiveAnilistId, hdplay4uCheck, hdplay4uCheckKey]);
 
   const availableHindi = useMemo(() => displayedSources.filter((s) => s.group === 'hindi'), [displayedSources]);
   const availableOther = useMemo(() => displayedSources.filter((s) => s.group === 'other'), [displayedSources]);
@@ -1604,54 +1660,6 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     const lowerLabel = String(s.label || s.name || '').toLowerCase();
     return lowerKey.includes('kartoon') || lowerLabel.includes('kartoon');
   };
-
-  // On website (non-APK), check hdplay4u availability via Go backend proxy (CORS-safe)
-  const requestImdbId = String(request?.imdbId || request?.imdb_id || '').trim().toLowerCase();
-  const requestMediaType = String(request?.mediaType || '').trim().toLowerCase();
-  const requestSeason = Number(request?.seasonNumber || 0) || 0;
-  const requestEpisode = Number(request?.episodeNumber || 0) || 0;
-  const hdplay4uCheckKey = `${requestImdbId}:${requestMediaType}:${requestSeason}:${requestEpisode}`;
-  const [hdplay4uCheck, setHdplay4uCheck] = useState(() => ({
-    key: '',
-    status: 'idle' // 'idle' | 'pending' | 'available' | 'unavailable'
-  }));
-  useEffect(() => {
-    if (isNativeApk() || !/^tt\d{5,12}$/.test(requestImdbId)) {
-      setHdplay4uCheck({ key: hdplay4uCheckKey, status: 'unavailable' });
-      return undefined;
-    }
-    let cancelled = false;
-    setHdplay4uCheck({ key: hdplay4uCheckKey, status: 'pending' });
-    const timer = window.setTimeout(() => {
-      if (!cancelled) {
-        setHdplay4uCheck((prev) => (prev.key === hdplay4uCheckKey && prev.status === 'pending'
-          ? { key: hdplay4uCheckKey, status: 'unavailable' }
-          : prev));
-      }
-    }, 3000);
-    const params = new URLSearchParams({ imdbId: requestImdbId });
-    if (requestMediaType) params.set('mediaType', requestMediaType);
-    if (requestSeason > 0) params.set('season', String(requestSeason));
-    if (requestEpisode > 0) params.set('episode', String(requestEpisode));
-    apiFetch(`/api/player/hdplay4u-check?${params.toString()}`)
-      .then((data) => {
-        if (cancelled) return;
-        window.clearTimeout(timer);
-        setHdplay4uCheck({
-          key: hdplay4uCheckKey,
-          status: data?.available === true ? 'available' : 'unavailable'
-        });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        window.clearTimeout(timer);
-        setHdplay4uCheck({ key: hdplay4uCheckKey, status: 'unavailable' });
-      });
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [hdplay4uCheckKey, requestImdbId, requestMediaType, requestSeason, requestEpisode]);
 
   const isHdplay4uSource = (s) => {
     if (!s) return false;
