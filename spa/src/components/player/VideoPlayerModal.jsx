@@ -1607,43 +1607,51 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
 
   // On website (non-APK), check hdplay4u availability via Go backend proxy (CORS-safe)
   const requestImdbId = String(request?.imdbId || request?.imdb_id || '').trim().toLowerCase();
+  const requestMediaType = String(request?.mediaType || '').trim().toLowerCase();
+  const requestSeason = Number(request?.seasonNumber || 0) || 0;
+  const requestEpisode = Number(request?.episodeNumber || 0) || 0;
+  const hdplay4uCheckKey = `${requestImdbId}:${requestMediaType}:${requestSeason}:${requestEpisode}`;
   const [hdplay4uCheck, setHdplay4uCheck] = useState(() => ({
-    imdbId: '',
+    key: '',
     status: 'idle' // 'idle' | 'pending' | 'available' | 'unavailable'
   }));
   useEffect(() => {
     if (isNativeApk() || !/^tt\d{5,12}$/.test(requestImdbId)) {
-      setHdplay4uCheck({ imdbId: requestImdbId, status: 'unavailable' });
+      setHdplay4uCheck({ key: hdplay4uCheckKey, status: 'unavailable' });
       return undefined;
     }
     let cancelled = false;
-    setHdplay4uCheck({ imdbId: requestImdbId, status: 'pending' });
+    setHdplay4uCheck({ key: hdplay4uCheckKey, status: 'pending' });
     const timer = window.setTimeout(() => {
       if (!cancelled) {
-        setHdplay4uCheck((prev) => (prev.imdbId === requestImdbId && prev.status === 'pending'
-          ? { imdbId: requestImdbId, status: 'unavailable' }
+        setHdplay4uCheck((prev) => (prev.key === hdplay4uCheckKey && prev.status === 'pending'
+          ? { key: hdplay4uCheckKey, status: 'unavailable' }
           : prev));
       }
     }, 3000);
-    apiFetch(`/api/player/hdplay4u-check?imdbId=${encodeURIComponent(requestImdbId)}`)
+    const params = new URLSearchParams({ imdbId: requestImdbId });
+    if (requestMediaType) params.set('mediaType', requestMediaType);
+    if (requestSeason > 0) params.set('season', String(requestSeason));
+    if (requestEpisode > 0) params.set('episode', String(requestEpisode));
+    apiFetch(`/api/player/hdplay4u-check?${params.toString()}`)
       .then((data) => {
         if (cancelled) return;
         window.clearTimeout(timer);
         setHdplay4uCheck({
-          imdbId: requestImdbId,
+          key: hdplay4uCheckKey,
           status: data?.available === true ? 'available' : 'unavailable'
         });
       })
       .catch(() => {
         if (cancelled) return;
         window.clearTimeout(timer);
-        setHdplay4uCheck({ imdbId: requestImdbId, status: 'unavailable' });
+        setHdplay4uCheck({ key: hdplay4uCheckKey, status: 'unavailable' });
       });
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [requestImdbId]);
+  }, [hdplay4uCheckKey, requestImdbId, requestMediaType, requestSeason, requestEpisode]);
 
   const isHdplay4uSource = (s) => {
     if (!s) return false;
@@ -1789,10 +1797,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     if (!isNativeApk()) {
       const hdplay4uSource = playable.find(isHdplay4uSource);
       if (hdplay4uSource && !failedUrls.has(hdplay4uSource.url)) {
-        if (hdplay4uCheck.imdbId === requestImdbId && hdplay4uCheck.status === 'pending') {
+        if (hdplay4uCheck.key === hdplay4uCheckKey && hdplay4uCheck.status === 'pending') {
           return undefined;
         }
-        if (hdplay4uCheck.imdbId === requestImdbId && hdplay4uCheck.status === 'available') {
+        if (hdplay4uCheck.key === hdplay4uCheckKey && hdplay4uCheck.status === 'available') {
           setActiveUrl(hdplay4uSource.url);
           setVerifiedUrls((prev) => new Set(prev).add(hdplay4uSource.url));
           setStartupStatusMsg(`Trying ${hdplay4uSource.label || 'HDPlay4u'}…`);
@@ -1881,7 +1889,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     isFetching,
     request,
     hdplay4uCheck,
-    requestImdbId
+    hdplay4uCheckKey
   ]);
 
   const preferredDefault = useMemo(() => {
