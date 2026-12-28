@@ -1027,9 +1027,10 @@ public class HeadlessExtractor {
                     || activeProvider.contains("filmu")
                     || activeProvider.contains("framextv")
                     || activeProvider.contains("vidfast")
-                    || activeProvider.contains("vidsrc_pm")) {
+                    || activeProvider.contains("vidsrc_pm")
+                    || activeProvider.contains("hdplay4u")) {
                     // VidRift returns 403, VidOut redirects top-level to google.com, Vidly redirects to /embed-only,
-                    // and VidFast/VidSrcPM require iframe headers;
+                    // and VidFast/VidSrcPM/HDPlay4u require iframe headers;
                     // load inside a real <iframe> so Chromium sends Sec-Fetch-Dest: iframe + valid Referer.
                     jobUsedWebView = true;
                     String safeSrc = activeUrl.replace("'", "%27").replace("\"", "%22").replace("<", "").replace(">", "");

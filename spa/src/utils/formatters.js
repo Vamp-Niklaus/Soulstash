@@ -749,8 +749,8 @@ export function buildLegacyPlayerSources({ mediaType, tmdbId, seasonNumber, epis
   const pad2 = (n) => String(Math.max(1, Number(n) || 1)).padStart(2, '0');
   const hdplay4uUrl = /^tt\d+$/i.test(cleanImdb)
     ? (isMovie
-        ? `https://hdplay4u.net/watch/${cleanImdb}`
-        : `https://hdplay4u.net/series/${cleanImdb}/s-${pad2(s)}/ep-${pad2(e)}`)
+        ? `https://hdplay4u.net/watch/${cleanImdb}?embed=1`
+        : `https://hdplay4u.net/series/${cleanImdb}/s-${pad2(s)}/ep-${pad2(e)}?embed=1`)
     : '';
 
   if (!id) {

@@ -1605,6 +1605,55 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     return lowerKey.includes('kartoon') || lowerLabel.includes('kartoon');
   };
 
+  // On website (non-APK), check hdplay4u availability via Go backend proxy (CORS-safe)
+  const requestImdbId = String(request?.imdbId || '').trim().toLowerCase();
+  const [hdplay4uCheck, setHdplay4uCheck] = useState(() => ({
+    imdbId: '',
+    status: 'idle' // 'idle' | 'pending' | 'available' | 'unavailable'
+  }));
+  useEffect(() => {
+    if (isNativeApk() || !/^tt\d{5,12}$/.test(requestImdbId)) {
+      setHdplay4uCheck({ imdbId: requestImdbId, status: 'unavailable' });
+      return undefined;
+    }
+    let cancelled = false;
+    setHdplay4uCheck({ imdbId: requestImdbId, status: 'pending' });
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        setHdplay4uCheck((prev) => (prev.imdbId === requestImdbId && prev.status === 'pending'
+          ? { imdbId: requestImdbId, status: 'unavailable' }
+          : prev));
+      }
+    }, 1800);
+    apiFetch(`/api/player/hdplay4u-check?imdbId=${encodeURIComponent(requestImdbId)}`)
+      .then((res) => (res?.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        window.clearTimeout(timer);
+        setHdplay4uCheck({
+          imdbId: requestImdbId,
+          status: data?.available === true ? 'available' : 'unavailable'
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        window.clearTimeout(timer);
+        setHdplay4uCheck({ imdbId: requestImdbId, status: 'unavailable' });
+      });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [requestImdbId]);
+
+  const isHdplay4uSource = (s) => {
+    if (!s) return false;
+    const lowerKey = String(s.key || s.id || '').toLowerCase();
+    const lowerLabel = String(s.label || s.name || '').toLowerCase();
+    const url = String(s.url || '').toLowerCase();
+    return lowerKey.includes('hdplay4u') || lowerLabel.includes('hdplay4u') || url.includes('hdplay4u');
+  };
+
   const isVidboltSource = (s) => {
     if (!s) return false;
     const lowerKey = String(s.key || s.id || '').toLowerCase();
@@ -1737,6 +1786,22 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       return undefined;
     }
 
+    // On website (non-APK), try HDPlay4u iframe (?embed=1) first before VidBolt ONLY if backend check confirmed it exists.
+    if (!isNativeApk()) {
+      const hdplay4uSource = playable.find(isHdplay4uSource);
+      if (hdplay4uSource && !failedUrls.has(hdplay4uSource.url)) {
+        if (hdplay4uCheck.imdbId === requestImdbId && hdplay4uCheck.status === 'pending') {
+          return undefined;
+        }
+        if (hdplay4uCheck.imdbId === requestImdbId && hdplay4uCheck.status === 'available') {
+          setActiveUrl(hdplay4uSource.url);
+          setVerifiedUrls((prev) => new Set(prev).add(hdplay4uSource.url));
+          setStartupStatusMsg(`Trying ${hdplay4uSource.label || 'HDPlay4u'}…`);
+          return undefined;
+        }
+      }
+    }
+
     const vidboltSource = playable.find(isVidboltSource);
     if (vidboltSource && !failedUrls.has(vidboltSource.url)) {
       setActiveUrl(vidboltSource.url);
@@ -1815,7 +1880,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     backendGraceOver,
     sourceLoading,
     isFetching,
-    request
+    request,
+    hdplay4uCheck,
+    requestImdbId
   ]);
 
   const preferredDefault = useMemo(() => {

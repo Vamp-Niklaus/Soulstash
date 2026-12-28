@@ -98,6 +98,7 @@ func (h *ContentHandler) RegisterRoutes(r chi.Router) {
 		// Player sources & embed
 		cr.Get("/player/sources", h.GetPlayerSources)
 		cr.Get("/player/fallback", h.GetPlayerFallback)
+		cr.Get("/player/hdplay4u-check", h.CheckHDPlay4u)
 		cr.Get("/scrape-embed", h.ScrapeEmbed)
 	})
 }

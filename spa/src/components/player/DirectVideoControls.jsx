@@ -482,7 +482,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       // let Back immediately close the player instead of getting trapped hiding buttons.
       const curDuration = el()?.duration || 0;
       const curTime = el()?.currentTime || 0;
-      const noMediaYet = !isCasting && (!Number.isFinite(curDuration) || curDuration <= 0) && curTime < 0.25 && Boolean(statusText);
+      const noMediaYet = !isCasting && (!Number.isFinite(curDuration) || curDuration <= 0) && curTime < 0.25;
       if (isCasting || noMediaYet) {
         return false;
       }
@@ -569,9 +569,9 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     if (v) seekVideo(v, delta);
   };
 
-  const commitSeek = () => {
+  const commitSeek = (explicitTarget = null) => {
     window.clearTimeout(scrubTimer.current);
-    const target = scrubRef.current;
+    const target = explicitTarget !== null && Number.isFinite(explicitTarget) ? explicitTarget : scrubRef.current;
     if (target === null) return;
     scrubRef.current = null;
     setScrub(null);
@@ -581,6 +581,13 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     }
     const v = el();
     if (v) seekTo(v, target, hlsRef?.current);
+  };
+  const seekTimeFromClientX = (clientX) => {
+    const rect = seekWrapRef.current?.getBoundingClientRect();
+    const dur = uiSnap.duration || 0;
+    if (!rect || !rect.width || !dur) return null;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    return ratio * dur;
   };
   const previewSeek = (value) => {
     const n = Number(value) || 0;
@@ -1700,7 +1707,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
         <div
           ref={seekWrapRef}
           data-direct-row="2"
-          className="group relative mb-2 flex h-5 items-center cursor-pointer"
+          className="group relative mb-2 flex h-6 items-center cursor-pointer touch-none"
           onMouseMove={(e) => {
             const rect = seekWrapRef.current?.getBoundingClientRect();
             const dur = uiSnap.duration || 0;
@@ -1710,12 +1717,16 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           }}
           onMouseLeave={() => setHoverSeek(null)}
         >
-          {hoverSeek && (
+          {(scrub !== null || hoverSeek) && (
             <div
-              className="pointer-events-none absolute bottom-full mb-2 -translate-x-1/2 rounded-[6px] bg-black/80 px-2 py-1 text-[11px] text-white"
-              style={{ left: `${hoverSeek.leftPx}px` }}
+              className="pointer-events-none absolute bottom-full mb-2 -translate-x-1/2 rounded-[6px] bg-black/85 px-2 py-1 text-[11px] font-medium text-white shadow"
+              style={{
+                left: scrub !== null && uiSnap.duration > 0
+                  ? `${Math.max(0, Math.min(100, (scrub / uiSnap.duration) * 100))}%`
+                  : `${hoverSeek?.leftPx || 0}px`
+              }}
             >
-              {formatTime(hoverSeek.time)}
+              {formatTime(scrub !== null ? scrub : hoverSeek?.time || 0)}
             </div>
           )}
           {(() => {
@@ -1741,13 +1752,36 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
                   step={0.1}
                   value={Math.min(shownTime, dur || 1)}
                   onChange={(e) => handleSeekChange(e.target.value)}
-                  onPointerDown={() => { draggingSeekRef.current = true; }}
-                  onPointerUp={endSeekDrag}
-                  onPointerCancel={endSeekDrag}
-                  onMouseUp={() => { draggingSeekRef.current = false; }}
-                  onBlur={commitSeek}
+                  onPointerDown={(e) => {
+                    draggingSeekRef.current = true;
+                    try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch (_) {}
+                    const target = seekTimeFromClientX(e.clientX);
+                    if (target !== null) {
+                      scrubRef.current = target;
+                      setScrub(target);
+                    }
+                  }}
+                  onPointerMove={(e) => {
+                    if (!draggingSeekRef.current) return;
+                    const target = seekTimeFromClientX(e.clientX);
+                    if (target !== null) {
+                      scrubRef.current = target;
+                      setScrub(target);
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    draggingSeekRef.current = false;
+                    setWakeTick((t) => t + 1);
+                    const target = seekTimeFromClientX(e.clientX);
+                    commitSeek(target);
+                  }}
+                  onPointerCancel={() => {
+                    draggingSeekRef.current = false;
+                    commitSeek();
+                  }}
+                  onBlur={() => commitSeek()}
                   disabled={!dur}
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0 touch-none"
                 />
               </>
             );

@@ -12,12 +12,12 @@ export const HINDI_ORDER = [
   'H3',
   'H4',
   'H5',
+  'HDPlay4u',
   'VidBolt',
   'VIDOUT',
   'VidRift',
   'VidLink',
   'VidNest',
-  'HDPlay4u',
   'vidfast',
   'VidSrc PM',
   'YouTube'
