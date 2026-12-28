@@ -1606,7 +1606,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   };
 
   // On website (non-APK), check hdplay4u availability via Go backend proxy (CORS-safe)
-  const requestImdbId = String(request?.imdbId || '').trim().toLowerCase();
+  const requestImdbId = String(request?.imdbId || request?.imdb_id || '').trim().toLowerCase();
   const [hdplay4uCheck, setHdplay4uCheck] = useState(() => ({
     imdbId: '',
     status: 'idle' // 'idle' | 'pending' | 'available' | 'unavailable'
@@ -1624,9 +1624,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
           ? { imdbId: requestImdbId, status: 'unavailable' }
           : prev));
       }
-    }, 1800);
+    }, 3000);
     apiFetch(`/api/player/hdplay4u-check?imdbId=${encodeURIComponent(requestImdbId)}`)
-      .then((res) => (res?.ok ? res.json() : null))
       .then((data) => {
         if (cancelled) return;
         window.clearTimeout(timer);
