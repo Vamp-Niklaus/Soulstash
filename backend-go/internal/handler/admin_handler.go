@@ -54,6 +54,7 @@ func (h *AdminHandler) RegisterRoutes(r chi.Router) {
 	// Unprotected client batch log & silent player telemetry posts
 	r.Post("/trafficLogs", h.PostTrafficLogs)
 	r.Post("/player-telemetry", h.PostPlayerTelemetry)
+	r.With(middleware.OptionalAuth(h.jwtSecret)).Post("/developer-logs", h.PostDeveloperLog)
 
 	// Protected admin routes
 	r.Group(func(admin chi.Router) {
@@ -86,8 +87,7 @@ func (h *AdminHandler) RegisterRoutes(r chi.Router) {
 		admin.Get("/tmdb-collections/status", h.GetTMDBCollectionStatus)
 		admin.Post("/tmdb-collections/mark", h.MarkTMDBCollections)
 
-		// Developer Mode stream sniffer logs (admin + APK only)
-		admin.Post("/developer-logs", h.PostDeveloperLog)
+		// Developer Mode stream sniffer logs (admin read/delete; POST accepts all APK builds via OptionalAuth above)
 		admin.Get("/developer-logs", h.GetDeveloperLogs)
 		admin.Get("/developer-logs/{id}", h.GetDeveloperLogByID)
 		admin.Delete("/developer-logs/{id}", h.DeleteDeveloperLog)
