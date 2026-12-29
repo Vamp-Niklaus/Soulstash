@@ -153,4 +153,37 @@ public class DevSnifferPlugin extends Plugin {
         }
         call.resolve(new JSObject().put("visible", visible));
     }
+
+    @PluginMethod
+    public void startTorrentStream(PluginCall call) {
+        String magnetUri = call.getString("magnetUri", "");
+        int fileIdx = call.getInt("fileIdx", -1);
+        MainActivity activity = (MainActivity) getActivity();
+        if (activity == null || magnetUri == null || magnetUri.isEmpty()) {
+            call.reject("Missing magnet URI");
+            return;
+        }
+        JSObject result = activity.getLocalTorrentProxy().startStream(magnetUri, fileIdx);
+        if (result.optBoolean("ok", false)) call.resolve(result);
+        else call.reject(result.optString("error", "Torrent start failed"));
+    }
+
+    @PluginMethod
+    public void stopTorrentStream(PluginCall call) {
+        MainActivity activity = (MainActivity) getActivity();
+        if (activity != null) {
+            activity.getLocalTorrentProxy().stopCurrentStream();
+        }
+        call.resolve(new JSObject().put("ok", true));
+    }
+
+    @PluginMethod
+    public void getTorrentStats(PluginCall call) {
+        MainActivity activity = (MainActivity) getActivity();
+        if (activity == null) {
+            call.resolve(new JSObject().put("active", false).put("state", "idle"));
+            return;
+        }
+        call.resolve(activity.getLocalTorrentProxy().getStats());
+    }
 }

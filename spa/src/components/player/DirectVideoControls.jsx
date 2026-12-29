@@ -200,7 +200,7 @@ function parseThumbVttCues(text, baseUrl) {
   return cues;
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, activeProviderId = '', onSelectServer = null, sourceGroups = null, torrentItems = [], sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], thumbsVttUrl = '', youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '', onCastStopped = null }) {
+export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, activeProviderId = '', onSelectServer = null, sourceGroups = null, torrentItems = [], onSelectTorrent = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], thumbsVttUrl = '', youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '', onCastStopped = null }) {
   const castState = useCastState();
   const isCasting = Boolean(castState.connected);
   const [castOpen, setCastOpen] = useState(false);
@@ -1421,10 +1421,11 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           }
         }
         if (Array.isArray(torrentItems) && torrentItems.length > 0) {
-          out.push({ type: 'header', id: 'src-hdr-torrent', label: 'Torrent (Fallback · External App)' });
+          out.push({ type: 'header', id: 'src-hdr-torrent', label: isNative ? 'Torrent (In-App P2P Fallback)' : 'Torrent (Fallback · External App)' });
           for (const tr of torrentItems.slice(0, 12)) {
             const healthy = Boolean(tr?.flags?.passedAllFlags);
             const metaParts = [
+              tr.container || '',
               `S:${tr.seeders}`,
               tr.sizeText,
               tr.shortLangs
@@ -1435,9 +1436,13 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
               value: metaParts,
               statusState: healthy ? 'done' : (tr.seeders === 0 ? 'failed' : 'retrying'),
               isUnstable: !healthy,
-              active: false,
+              active: activeServerId === `torrent-${tr.id}`,
               onSelect: () => {
                 if (!tr.magnetUrl) return;
+                if (onSelectTorrent) {
+                  onSelectTorrent(tr);
+                  return;
+                }
                 try {
                   navigator.clipboard?.writeText?.(tr.magnetUrl).catch(() => {});
                 } catch {}

@@ -141,6 +141,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const preferredQualityRef = useRef(0);
   const manualQualityLockRef = useRef(false);
   const [torrentStreams, setTorrentStreams] = useState([]);
+  const [activeTorrentId, setActiveTorrentId] = useState('');
+  const activeTorrentUrlRef = useRef('');
+  const autoTorrentTriedRef = useRef(false);
+  const torrentStatsTimerRef = useRef(0);
   const [prodWaitTimedOut, setProdWaitTimedOut] = useState(false);
   const startupTriedUrlsRef = useRef(new Set());
   const workingUrlsRef = useRef(new Set());
@@ -223,6 +227,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     refreshedServerIdsRef.current = new Set();
     setPreferredAudioLang(resolveDefaultAudioLang(request?.originalLanguage));
     setTorrentStreams([]);
+    setActiveTorrentId('');
+    activeTorrentUrlRef.current = '';
+    autoTorrentTriedRef.current = false;
+    window.clearInterval(torrentStatsTimerRef.current);
+    if (Capacitor.isNativePlatform() && DevSniffer?.stopTorrentStream) {
+      DevSniffer.stopTorrentStream().catch(() => {});
+    }
     cancelFallbackCountdown();
     setBrokenServerIds(new Set());
     setStartupStatusMsg('');
@@ -2432,7 +2443,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     return String(sel?.providerId || providerAdapter.providerId || '').toLowerCase();
   }, [mergedUnifiedServers, activeServerId, providerAdapter.providerId]);
 
-  // Fetch scored Torrentio fallback streams (last-resort P2P magnet pool with health flags)
+  // Fetch scored Torrentio fallback streams (last-resort P2P pool with health flags)
   useEffect(() => {
     if (!requestImdbId || !/^tt\d{5,12}$/i.test(requestImdbId) || request?.isTrailer) {
       setTorrentStreams([]);
@@ -2451,6 +2462,103 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     });
     return () => { cancelled = true; };
   }, [requestImdbId, request?.isTrailer, request?.mediaType, request?.seasonNumber, request?.episodeNumber, request?.originalLanguage, preferredAudioLang]);
+
+  const stopInAppTorrent = useCallback(() => {
+    window.clearInterval(torrentStatsTimerRef.current);
+    torrentStatsTimerRef.current = 0;
+    if (activeTorrentUrlRef.current || activeTorrentId) {
+      activeTorrentUrlRef.current = '';
+      setActiveTorrentId('');
+      if (Capacitor.isNativePlatform() && DevSniffer?.stopTorrentStream) {
+        DevSniffer.stopTorrentStream().catch(() => {});
+      }
+    }
+  }, [activeTorrentId]);
+
+  const startInAppTorrent = useCallback(async (tr) => {
+    if (!tr?.magnetUrl) return;
+    if (!Capacitor.isNativePlatform() || !DevSniffer?.startTorrentStream) {
+      try { navigator.clipboard?.writeText?.(tr.magnetUrl).catch(() => {}); } catch {}
+      const a = document.createElement('a');
+      a.href = tr.magnetUrl;
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast('Opening magnet link (copied)');
+      return;
+    }
+    cancelFallbackCountdown();
+    window.clearInterval(torrentStatsTimerRef.current);
+    manualSelectionPendingRef.current = true;
+    setActiveTorrentId(tr.id);
+    setActiveServerId(`torrent-${tr.id}`);
+    setUnifiedError('');
+    setSwitchStatus(`Torrent: connecting to peers (${tr.resolution}${tr.container ? ` ${tr.container}` : ''})…`);
+    try {
+      const res = await DevSniffer.startTorrentStream({
+        magnetUri: tr.magnetUrl,
+        fileIdx: Number.isInteger(tr.fileIdx) ? tr.fileIdx : -1
+      });
+      if (!res?.ok || !res?.streamUrl) {
+        throw new Error(res?.error || 'Could not start torrent stream');
+      }
+      activeTorrentUrlRef.current = res.streamUrl;
+      setUnifiedOverrideUrl(res.streamUrl);
+      torrentStatsTimerRef.current = window.setInterval(async () => {
+        try {
+          const st = await DevSniffer.getTorrentStats();
+          if (!st?.active) {
+            window.clearInterval(torrentStatsTimerRef.current);
+            return;
+          }
+          if (st.error) {
+            setSwitchStatus(`Torrent error: ${st.error}`);
+            return;
+          }
+          const mbps = ((Number(st.downloadBps) || 0) / (1024 * 1024)).toFixed(1);
+          const pct = Number(st.progress || 0).toFixed(1);
+          if (!hasPlayedOnceRef.current) {
+            setSwitchStatus(`Torrent: ${st.peers || 0} peers · ${mbps} MB/s · ${pct}%`);
+          }
+        } catch {}
+      }, 1200);
+    } catch (err) {
+      setActiveTorrentId('');
+      activeTorrentUrlRef.current = '';
+      setSwitchStatus('');
+      toast(err?.message || 'Torrent failed to start', 'error');
+    }
+  }, [cancelFallbackCountdown]);
+
+  // Stop embedded torrent engine immediately on unmount
+  useEffect(() => () => {
+    window.clearInterval(torrentStatsTimerRef.current);
+    if (Capacitor.isNativePlatform() && DevSniffer?.stopTorrentStream) {
+      DevSniffer.stopTorrentStream().catch(() => {});
+    }
+  }, []);
+
+  // Stop embedded torrent if user switches back to a normal HTTP/HLS stream
+  useEffect(() => {
+    if (activeTorrentUrlRef.current && unifiedOverrideUrl && unifiedOverrideUrl !== activeTorrentUrlRef.current) {
+      stopInAppTorrent();
+    }
+  }, [unifiedOverrideUrl, stopInAppTorrent]);
+
+  // Minimal last-resort auto-fallback: ONLY start torrent automatically when NOTHING worked initially!
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || !DevSniffer?.startTorrentStream) return;
+    if (!prodWaitTimedOut || hasPlayedOnceRef.current || unifiedOverrideUrl || autoTorrentTriedRef.current) return;
+    if (!Array.isArray(torrentStreams) || torrentStreams.length === 0) return;
+    const best = torrentStreams.find((t) => t.seeders > 0 && t.isWebViewCompatible && t.flags?.hasMinSeeders)
+      || torrentStreams.find((t) => t.seeders > 0 && t.isWebViewCompatible)
+      || torrentStreams.find((t) => t.seeders > 0);
+    if (!best) return;
+    autoTorrentTriedRef.current = true;
+    setProdWaitTimedOut(false);
+    startInAppTorrent(best);
+  }, [prodWaitTimedOut, unifiedOverrideUrl, torrentStreams, startInAppTorrent]);
 
   // Seamless auto-upgrade: if a strictly higher quality variant arrives later for the SAME server + SAME language,
   // upgrade without switching servers or disturbing playback (HLS switches at next segment boundary; MP4 preserves time).
@@ -2640,8 +2748,43 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         }
       }
     }
+    // Sync available Torrentio languages into the Audio menu (only shown as P2P fallback when torrents are loaded)
+    if (Array.isArray(torrentStreams) && torrentStreams.length > 0 && (activeTorrentId || !hasPlayedOnceRef.current || prodWaitTimedOut)) {
+      const langNames = { hi: 'Hindi', en: 'English', ta: 'Tamil', te: 'Telugu', ml: 'Malayalam', kn: 'Kannada', ja: 'Japanese', multi: 'Multi Audio' };
+      const bestByLang = new Map();
+      for (const tr of torrentStreams) {
+        if (tr.seeders <= 0) continue;
+        const langs = tr.languages?.length ? tr.languages : ['orig'];
+        for (const lc of langs) {
+          if (!bestByLang.has(lc) || tr.score > bestByLang.get(lc).score) bestByLang.set(lc, tr);
+        }
+      }
+      for (const [lc, tr] of bestByLang.entries()) {
+        const k = `tor-lang:${lc}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({
+          code: lc,
+          name: langNames[lc] || lc.toUpperCase(),
+          quality: [tr.resolution, tr.container].filter(Boolean).join(' '),
+          sourceLabel: 'Torrent',
+          serverId: `torrent-${tr.id}`,
+          isCurrentServer: activeTorrentId === tr.id,
+          isUnstable: !tr.flags?.passedAllFlags,
+          active: activeTorrentId === tr.id,
+          onSelect: () => {
+            const distinctCount = bestByLang.size;
+            if (lc !== 'orig' && lc !== 'multi') {
+              setPreferredAudioLang(lc);
+              recordUserAudioChoice(lc, distinctCount);
+            }
+            startInAppTorrent(tr);
+          }
+        });
+      }
+    }
     return out;
-  }, [probedEntries, brokenServerIds, activeServerId, unifiedOverrideUrl, activeUrl, preferredAudioLang, pushDevUiEvent, preserveCurrentTime, showSwitchToast]);
+  }, [probedEntries, brokenServerIds, activeServerId, unifiedOverrideUrl, activeUrl, preferredAudioLang, pushDevUiEvent, preserveCurrentTime, showSwitchToast, torrentStreams, activeTorrentId, prodWaitTimedOut, startInAppTorrent]);
 
   const extraUnifiedQualities = useMemo(() => {
     const out = [];
@@ -2744,11 +2887,40 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         });
       }
     }
+    // Sync available Torrentio qualities into the Quality menu (only when active on torrent or nothing worked yet)
+    if (Array.isArray(torrentStreams) && torrentStreams.length > 0 && (activeTorrentId || !hasPlayedOnceRef.current || prodWaitTimedOut)) {
+      const bestByRes = new Map();
+      for (const tr of torrentStreams) {
+        if (tr.seeders <= 0) continue;
+        const k = tr.resolution || 'WEB';
+        if (!bestByRes.has(k) || tr.score > bestByRes.get(k).score) bestByRes.set(k, tr);
+      }
+      for (const [resLbl, tr] of bestByRes.entries()) {
+        const key = `tor-q:${resLbl}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+          id: key,
+          label: resLbl,
+          value: ['Torrent', tr.container, tr.sizeText].filter(Boolean).join(' · '),
+          serverLabel: 'Torrent',
+          isCurrentServer: activeTorrentId === tr.id,
+          isUnstable: !tr.flags?.passedAllFlags,
+          active: activeTorrentId === tr.id,
+          score: tr.resScore || 0,
+          onSelect: () => {
+            manualQualityLockRef.current = true;
+            if (directVideoRef.current) directVideoRef.current.__ssManualQuality = true;
+            startInAppTorrent(tr);
+          }
+        });
+      }
+    }
     return out.sort((a, b) => {
       if (a.isCurrentServer !== b.isCurrentServer) return a.isCurrentServer ? -1 : 1;
       return (b.score - a.score) || ((a.active ? -1 : 0) - (b.active ? -1 : 0));
     });
-  }, [probedEntries, brokenServerIds, activeServerId, unifiedOverrideUrl, activeUrl, preserveCurrentTime]);
+  }, [probedEntries, brokenServerIds, activeServerId, unifiedOverrideUrl, activeUrl, preserveCurrentTime, torrentStreams, activeTorrentId, prodWaitTimedOut, startInAppTorrent]);
 
   const handleSelectMatrixServer = useCallback((srvId) => {
     const srv = mergedUnifiedServers.find((s) => s.id === srvId);
@@ -3228,7 +3400,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       handleDirectStuckRef.current?.('wrong-runtime-cached');
       return undefined;
     }
-    const isDirectMp4 = (/\.mp4(\?|$)/i.test(url) && !url.includes('__soulstash_proxy__')) || url.includes('nr=1');
+    const isDirectMp4 = (/\.mp4(\?|$)/i.test(url) && !url.includes('__soulstash_proxy__')) || url.includes('nr=1') || url.includes('/torrent?');
     const isHls = !isDirectMp4 && (Boolean(unifiedOverrideUrl) || /\.m3u8(\?|$)/i.test(url) || url.includes('/playlist/') || url.includes('workers.dev') || hlsForcedUrl === url);
 
     setIsStreamLoading(true);
@@ -4215,6 +4387,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onSelectServer={handleSelectMatrixServer}
                 sourceGroups={unifiedSourceGroups}
                 torrentItems={torrentStreams}
+                onSelectTorrent={startInAppTorrent}
                 sourceStates={sourceStates}
                 onRetrySource={(src) => retrySource(src)}
                 activeSourceUrl={activeUrl}
@@ -4371,6 +4544,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   onSelectServer={handleSelectMatrixServer}
                   sourceGroups={unifiedSourceGroups}
                   torrentItems={torrentStreams}
+                  onSelectTorrent={startInAppTorrent}
                   sourceStates={sourceStates}
                   onRetrySource={(src) => retrySource(src)}
                   activeSourceUrl={activeUrl}

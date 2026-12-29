@@ -101,6 +101,38 @@ export function buildMagnetUri(infoHash, displayName = '', sources = []) {
   return `magnet:?${params.join('&')}`;
 }
 
+function parseCodecProfile(title, filename) {
+  const hay = `${title || ''} ${filename || ''}`.toLowerCase();
+  const isMp4 = /\.mp4\b/i.test(hay) || /\bmp4\b/i.test(hay);
+  const isWebm = /\.webm\b/i.test(hay);
+  const isMkv = /\.mkv\b/i.test(hay);
+  const isH264 = /\b(x264|h\.?264|avc)\b/i.test(hay);
+  const isHevc = /\b(x265|h\.?265|hevc|10bit)\b/i.test(hay);
+  const isAac = /\baac\b/i.test(hay);
+  const isUnsupportedAudio = /\b(dts|dts-hd|truehd|atmos|ac-?3|eac-?3|ddp?5\.1|dd\+5\.1|dd5\.1)\b/i.test(hay);
+
+  let codecPts = 0;
+  if (isMp4) codecPts += 700;
+  else if (isWebm) codecPts += 500;
+  else if (isMkv) codecPts -= 200;
+  if (isH264) codecPts += 400;
+  else if (isHevc) codecPts -= 150;
+  if (isAac) codecPts += 350;
+  if (isUnsupportedAudio && !isAac) codecPts -= 450;
+
+  const isWebViewCompatible = Boolean((isMp4 || isWebm) && !isUnsupportedAudio);
+  const container = isMp4 ? 'MP4' : (isWebm ? 'WEBM' : (isMkv ? 'MKV' : ''));
+  return {
+    container,
+    isMp4,
+    isH264,
+    isAac,
+    isUnsupportedAudio,
+    isWebViewCompatible,
+    codecPts
+  };
+}
+
 export function scoreTorrentioStream(raw, { preferredLang = '', originalLang = '' } = {}) {
   if (!raw?.infoHash) return null;
   const name = String(raw.name || '');
@@ -112,6 +144,7 @@ export function scoreTorrentioStream(raw, { preferredLang = '', originalLang = '
   const tracker = parseTracker(title);
   const res = parseResolution(name, title, filename);
   const languages = parseLanguages(title, filename);
+  const codec = parseCodecProfile(title, filename);
   const minSeedersRequired = minSeedersForSizeGB(sizeGB);
 
   const pref = String(preferredLang || '').toLowerCase();
@@ -156,7 +189,7 @@ export function scoreTorrentioStream(raw, { preferredLang = '', originalLang = '
   const hasPreferredLang = hasPrefMatch || hasHindiOrMulti || hasSouthIndian || hasJapanese || hasEnglish;
   const passedAllFlags = Boolean(hasMinSeeders && hasGoodQuality && isReasonableSize && hasPreferredLang);
 
-  const score = Math.round(langTierScore + resPts + seederPts + sizePts);
+  const score = Math.round(langTierScore + resPts + seederPts + sizePts + codec.codecPts);
   const fileIdx = Number.isInteger(raw.fileIdx) ? raw.fileIdx : 0;
   const shortLangs = languages.slice(0, 3).map((l) => (l === 'multi' ? 'MULTI' : l.toUpperCase())).join('/');
   const sizeText = sizeGB > 0 ? (sizeGB >= 1 ? `${sizeGB.toFixed(sizeGB >= 10 ? 0 : 1)}GB` : `${Math.round(sizeGB * 1024)}MB`) : '';
@@ -168,6 +201,11 @@ export function scoreTorrentioStream(raw, { preferredLang = '', originalLang = '
     title: firstLine,
     resolution: res.label,
     resScore: res.score,
+    container: codec.container,
+    isMp4: codec.isMp4,
+    isH264: codec.isH264,
+    isAac: codec.isAac,
+    isWebViewCompatible: codec.isWebViewCompatible,
     seeders,
     minSeedersRequired,
     sizeGB: Number(sizeGB.toFixed(2)),
@@ -182,6 +220,7 @@ export function scoreTorrentioStream(raw, { preferredLang = '', originalLang = '
       hasGoodQuality,
       isReasonableSize,
       hasPreferredLang,
+      isWebViewCompatible: codec.isWebViewCompatible,
       passedAllFlags
     }
   };

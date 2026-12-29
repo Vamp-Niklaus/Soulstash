@@ -82,6 +82,7 @@ public class MainActivity extends BridgeActivity {
     private final Set<String> seenDevUrls = new HashSet<>();
     private final Object dumpFileLock = new Object();
     private LocalStreamProxy localStreamProxy;
+    private LocalTorrentProxy localTorrentProxy;
     private HeadlessExtractor headlessExtractor;
     // Extra lazy-initialized worker slots for true parallel multi-source extraction (slots 1..2).
     // Slot 0 (headlessExtractor) remains dedicated to Strategy A / VidBolt on the bridge WebView.
@@ -536,7 +537,18 @@ public class MainActivity extends BridgeActivity {
         if (localStreamProxy != null) {
             localStreamProxy.stop();
         }
+        if (localTorrentProxy != null) {
+            localTorrentProxy.shutdown();
+            localTorrentProxy = null;
+        }
         super.onDestroy();
+    }
+
+    public synchronized LocalTorrentProxy getLocalTorrentProxy() {
+        if (localTorrentProxy == null) {
+            localTorrentProxy = new LocalTorrentProxy(this);
+        }
+        return localTorrentProxy;
     }
 
     public void setDevSnifferEnabled(boolean enabled) {

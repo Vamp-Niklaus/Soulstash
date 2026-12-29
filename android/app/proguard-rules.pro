@@ -26,3 +26,4 @@
 
 -keep class app.soul.soulstash.CastOptionsProvider { *; }
 -keep class com.google.android.gms.cast.** { *; }
+-keep class org.libtorrent4j.** { *; }
