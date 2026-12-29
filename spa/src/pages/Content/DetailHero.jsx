@@ -49,6 +49,7 @@ export function DetailHero({
   onToggleWatchlist,
   onOpenSaveModal,
   onPlay,
+  playLabel = 'Watch Now',
   isPlayerOpen,
   isUnreleased = false,
 }) {
@@ -238,22 +239,6 @@ export function DetailHero({
           <div className="absolute inset-0 h-full w-full bg-neutral-900" />
         )}
 
-        <button
-          type="button"
-          data-play-btn="true"
-          className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 flex h-14 w-14 items-center justify-center rounded-full bg-black/50 text-white transition-colors hover:bg-black/65 active:scale-95 active:bg-black/70 lg:h-16 lg:w-16 touch-manipulation ${isPlayerOpen ? 'pointer-events-none opacity-50' : ''}`}
-          aria-label={isUnreleased ? `Watch Trailer for ${title}` : `Play ${title}`}
-          onClick={isPlayerOpen ? undefined : onPlay}
-          disabled={isPlayerOpen}
-        >
-          <i className="fas fa-play translate-x-[1px] text-sm lg:text-base" />
-          {isUnreleased && (
-            <span className="absolute -bottom-6 text-[10px] font-bold tracking-wider text-amber-300 uppercase whitespace-nowrap bg-black/80 px-2 py-0.5 rounded-full border border-amber-400/30 shadow">
-              Trailer
-            </span>
-          )}
-        </button>
-
         <div className="detail-backdrop-fade absolute inset-x-0 bottom-0 h-[38%] sm:h-[44%] z-10" aria-hidden="true" />
       </div>
 
@@ -276,6 +261,9 @@ export function DetailHero({
           onToggleWatched={onToggleWatched}
           onToggleWatchlist={onToggleWatchlist}
           onOpenSaveModal={onOpenSaveModal}
+          onPlay={onPlay}
+          playLabel={playLabel}
+          isUnreleased={isUnreleased}
           onPosterClick={isPlayerOpen ? undefined : () => {
             setModalImageIndex(0);
             setViewerOpen(true);
@@ -299,6 +287,9 @@ export function DetailHero({
           onToggleWatched={onToggleWatched}
           onToggleWatchlist={onToggleWatchlist}
           onOpenSaveModal={onOpenSaveModal}
+          onPlay={onPlay}
+          playLabel={playLabel}
+          isUnreleased={isUnreleased}
           onPosterClick={isPlayerOpen ? undefined : () => {
             setModalImageIndex(0);
             setViewerOpen(true);
@@ -340,7 +331,7 @@ function lastStat(content, type, ageRatingLabel) {
 function MobileLayout({
   content, posterPath, title, type, meta, status, pendingAction,
   directorStat, countryLabel, languageName, ageRatingLabel,
-  onToggleWatched, onToggleWatchlist, onOpenSaveModal, onPosterClick, isPlayerOpen,
+  onToggleWatched, onToggleWatchlist, onOpenSaveModal, onPlay, playLabel, isUnreleased, onPosterClick, isPlayerOpen,
 }) {
   return (
     <div className="detail-hero-mobile-meta -mt-16 sm:-mt-20 lg:-mt-24 xl:hidden">
@@ -410,7 +401,20 @@ function MobileLayout({
             />
           </div>
         </div>
-        <SaveButton status={status} pendingAction={pendingAction} onClick={onOpenSaveModal} />
+        <div className="flex gap-2">
+          <div className="w-1/2">
+            <PlayActionButton
+              label={playLabel}
+              title={title}
+              isUnreleased={isUnreleased}
+              isPlayerOpen={isPlayerOpen}
+              onClick={onPlay}
+            />
+          </div>
+          <div className="w-1/2">
+            <SaveButton status={status} pendingAction={pendingAction} onClick={onOpenSaveModal} compact />
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -423,7 +427,7 @@ function MobileLayout({
 function DesktopLayout({
   content, posterPath, title, type, meta, status, pendingAction,
   directorStat, countryLabel, languageName, ageRatingLabel,
-  onToggleWatched, onToggleWatchlist, onOpenSaveModal, onPosterClick, isPlayerOpen,
+  onToggleWatched, onToggleWatchlist, onOpenSaveModal, onPlay, playLabel, isUnreleased, onPosterClick, isPlayerOpen,
 }) {
   return (
     <div className="hidden xl:block">
@@ -486,7 +490,20 @@ function DesktopLayout({
               />
             </div>
           </div>
-          <SaveButton status={status} pendingAction={pendingAction} onClick={onOpenSaveModal} />
+          <div className="flex h-[40px] gap-2.5">
+            <div className="w-1/2">
+              <PlayActionButton
+                label={playLabel}
+                title={title}
+                isUnreleased={isUnreleased}
+                isPlayerOpen={isPlayerOpen}
+                onClick={onPlay}
+              />
+            </div>
+            <div className="w-1/2">
+              <SaveButton status={status} pendingAction={pendingAction} onClick={onOpenSaveModal} compact />
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -494,28 +511,46 @@ function DesktopLayout({
 }
 
 // ---------------------------------------------------------------------------
-// Shared save-to-collection button
+// Shared Watch / Resume & Save-to-collection buttons
 // ---------------------------------------------------------------------------
 
-function SaveButton({ status, pendingAction, onClick }) {
+function PlayActionButton({ label = 'Watch Now', title = '', isUnreleased = false, isPlayerOpen = false, onClick }) {
+  return (
+    <button
+      type="button"
+      data-play-btn="true"
+      disabled={isPlayerOpen}
+      aria-label={isUnreleased ? `Watch Trailer for ${title}` : `${label} ${title}`}
+      onClick={isPlayerOpen ? undefined : onClick}
+      className={`flex h-[40px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-full border border-[#5b9bd5]/35 bg-[#1f4e79] px-3.5 sm:px-4 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#276094] active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#64FFDA] ${isPlayerOpen ? 'pointer-events-none opacity-60' : ''}`}
+    >
+      <i className="fas fa-play text-[11px]" aria-hidden="true" />
+      <span className="truncate">{label}</span>
+    </button>
+  );
+}
+
+function SaveButton({ status, pendingAction, onClick, compact = false }) {
   const isCustomPending = pendingAction && !['Watched', 'Watchlist'].includes(pendingAction);
   return (
     <button
       type="button"
       disabled={!!pendingAction}
-      className={`flex h-[40px] w-full items-center justify-center whitespace-nowrap rounded-full bg-white/10 px-6 text-white font-medium hover:bg-white/20 transition-colors ${pendingAction ? 'opacity-70 cursor-wait' : ''}`}
+      className={`flex h-[40px] w-full items-center justify-center whitespace-nowrap rounded-full bg-white/10 ${compact ? 'px-3 sm:px-4 text-sm' : 'px-6'} text-white font-medium hover:bg-white/20 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#64FFDA] ${pendingAction ? 'opacity-70 cursor-wait' : ''}`}
       onClick={onClick}
     >
       {isCustomPending ? (
-        <i className="fas fa-spinner fa-spin mr-2 text-[13px]" />
+        <i className="fas fa-spinner fa-spin mr-1.5 text-[13px]" />
       ) : (
-        <i className={`${status.customSaved ? 'fas' : 'far'} fa-bookmark mr-2 text-[13px]`} />
+        <i className={`${status.customSaved ? 'fas' : 'far'} fa-bookmark mr-1.5 text-[13px]`} />
       )}
-      {isCustomPending
-        ? 'Updating...'
-        : status.customSaved
-        ? 'Added to Collection'
-        : 'Add to Collection'}
+      <span className="truncate">
+        {isCustomPending
+          ? 'Updating...'
+          : status.customSaved
+          ? (compact ? 'In Collection' : 'Added to Collection')
+          : 'Add to Collection'}
+      </span>
     </button>
   );
 }
