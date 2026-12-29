@@ -577,15 +577,22 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
 
   const previewVideoRef = useRef(null);
   const previewSeekTimerRef = useRef(0);
+  const [previewReady, setPreviewReady] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const previewTargetTime = scrub !== null ? scrub : (hoverSeek ? hoverSeek.time : null);
   const activeVideoSrc = el()?.currentSrc || el()?.src || '';
   const canVideoPreview = Boolean(
     activeVideoSrc
+    && !previewFailed
     && !isCasting
     && !/^blob:/i.test(activeVideoSrc)
     && /^https?:\/\//i.test(activeVideoSrc)
     && !/\.m3u8(\?|$)/i.test(activeVideoSrc)
   );
+  useEffect(() => {
+    setPreviewReady(false);
+    setPreviewFailed(false);
+  }, [activeVideoSrc]);
   useEffect(() => {
     if (!canVideoPreview || previewTargetTime === null) return undefined;
     window.clearTimeout(previewSeekTimerRef.current);
@@ -1765,7 +1772,19 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
                   muted
                   playsInline
                   preload="metadata"
-                  className="h-[72px] w-[128px] rounded-[5px] bg-black object-cover"
+                  onLoadedData={(e) => {
+                    if (e.currentTarget.videoWidth > 0) setPreviewReady(true);
+                  }}
+                  onSeeked={(e) => {
+                    if (e.currentTarget.videoWidth > 0) setPreviewReady(true);
+                  }}
+                  onError={() => {
+                    setPreviewReady(false);
+                    setPreviewFailed(true);
+                  }}
+                  className={previewReady
+                    ? 'h-[72px] w-[128px] rounded-[5px] bg-black object-cover'
+                    : 'pointer-events-none absolute h-0 w-0 opacity-0'}
                 />
               )}
               <span className="px-1.5 pb-0.5 tabular-nums">

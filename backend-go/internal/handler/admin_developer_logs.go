@@ -76,8 +76,13 @@ func (h *AdminHandler) PostDeveloperLog(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusServiceUnavailable, "Database unavailable")
 		return
 	}
+	claims := middleware.GetUserFromContext(r.Context())
+	maxBytes := int64(512 << 10)
+	if claims != nil {
+		maxBytes = 5 << 20
+	}
 	var body developerLogPayload
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 5<<20)).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid developer log payload: "+err.Error())
 		return
 	}
@@ -87,7 +92,6 @@ func (h *AdminHandler) PostDeveloperLog(w http.ResponseWriter, r *http.Request) 
 		body.Provider = "unknown"
 	}
 
-	claims := middleware.GetUserFromContext(r.Context())
 	adminUsername := ""
 	if claims != nil {
 		adminUsername = claims.Username

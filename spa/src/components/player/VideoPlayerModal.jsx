@@ -1722,10 +1722,33 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       return undefined;
     }
 
+    // Hold auto-selection briefly while HDPlay4u backend check is pending so seriesLastStreams/VidBolt
+    // cannot hijack episodes where HDPlay4u actually exists (e.g. Dexter S2E1).
+    const hdplay4uStillChecking = /^tt\d{5,12}$/.test(requestImdbId)
+      && (hdplay4uCheck.key !== hdplay4uCheckKey || hdplay4uCheck.status === 'pending');
+    if (hdplay4uStillChecking && !activeUrl) {
+      return undefined;
+    }
+
+    // Prioritize HDPlay4u (?embed=1) first on both web and Android when backend confirmed the exact
+    // movie/episode exists (unless user explicitly starred another favorite or picked a per-episode stream).
+    const prefResult = resolvePreferredSource(request, playable);
+    const hdplay4uConfirmed = hdplay4uCheck.key === hdplay4uCheckKey && hdplay4uCheck.status === 'available';
+    const hdplay4uSource = hdplay4uConfirmed ? playable.find(isHdplay4uSource) : null;
+    const isExplicitEpisodePref = prefResult?.source && prefResult?.sourceOrigin === 'episode';
+    if (hdplay4uSource && !failedUrls.has(hdplay4uSource.url) && !favSourceKey && !isExplicitEpisodePref) {
+      if (activeUrl !== hdplay4uSource.url) {
+        console.info('[Soulstash Player] Selecting verified HDPlay4u stream:', hdplay4uSource.url);
+        setActiveUrl(hdplay4uSource.url);
+        setVerifiedUrls((prev) => new Set(prev).add(hdplay4uSource.url));
+        setStartupStatusMsg(`Trying ${hdplay4uSource.label || 'HDPlay4u'}…`);
+      }
+      return undefined;
+    }
+
     // Smart Stream Preference Resolution:
     // - Movies: per-movie remembered stream -> highest-rated movie stream
     // - Series: per-episode remembered stream -> series last-used stream (fresh ep) -> highest-rated series stream
-    const prefResult = resolvePreferredSource(request, playable);
     const waitedKind = isDelayedPreferenceKey(prefResult.waitingForKey);
     const shouldWaitForPreferred =
       !activeUrl &&
@@ -1801,22 +1824,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       return undefined;
     }
 
-    // On website (non-APK), try HDPlay4u iframe (?embed=1) first before VidBolt ONLY if backend check confirmed it exists.
-    if (!isNativeApk()) {
-      const hdplay4uSource = playable.find(isHdplay4uSource);
-      if (hdplay4uSource && !failedUrls.has(hdplay4uSource.url)) {
-        if (hdplay4uCheck.key === hdplay4uCheckKey && hdplay4uCheck.status === 'pending') {
-          return undefined;
-        }
-        if (hdplay4uCheck.key === hdplay4uCheckKey && hdplay4uCheck.status === 'available') {
-          setActiveUrl(hdplay4uSource.url);
-          setVerifiedUrls((prev) => new Set(prev).add(hdplay4uSource.url));
-          setStartupStatusMsg(`Trying ${hdplay4uSource.label || 'HDPlay4u'}…`);
-          return undefined;
-        }
-      }
-    }
-
+    // Keep favorite source check above fallback; HDPlay4u primary check already ran above.
     const vidboltSource = playable.find(isVidboltSource);
     if (vidboltSource && !failedUrls.has(vidboltSource.url)) {
       setActiveUrl(vidboltSource.url);

@@ -80,6 +80,10 @@ public class HeadlessExtractor {
         "https://vidbolt.st",
         "https://vidbolt.pro"
     ));
+    private static final Set<String> HDPLAY4U_ORIGINS = new HashSet<>(Arrays.asList(
+        "https://hdplay4u.net",
+        "https://www.hdplay4u.net"
+    ));
 
     private final Context context;
     private final WeakReference<Activity> activityRef;
@@ -90,6 +94,7 @@ public class HeadlessExtractor {
     private FrameLayout previewWrapper;
     private TextView previewBadge;
     private boolean docStartRegistered = false;
+    private boolean hd4uDocStartRegistered = false;
     private boolean bridgeVbRegistered = false;
     private boolean bridgeVbSupported = false;
     private volatile boolean vbFallbackStarted = false;
@@ -314,6 +319,7 @@ public class HeadlessExtractor {
         webView.addJavascriptInterface(new ExtractorBridge(), "SoulstashExtractor");
         registerHardMuteDocumentStart();
         registerVidBoltDocumentStartHooks();
+        registerHdplay4uDocumentStartHooks();
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -388,6 +394,7 @@ public class HeadlessExtractor {
                 logLine("wv_renderer_gone");
                 webView = null;
                 docStartRegistered = false;
+                hd4uDocStartRegistered = false;
                 return true;
             }
 
@@ -558,6 +565,112 @@ public class HeadlessExtractor {
         } catch (Exception e) {
             Log.w(TAG, "Failed registering doc-start script", e);
         }
+    }
+
+    /**
+     * Runs directly INSIDE the cross-origin hdplay4u.net iframe at document-start.
+     * Hooks Hls.prototype.loadSource, window.fetch, and polls window.__PA_PLAY__ / __PA_UNSEAL__
+     * so sealed HDPlay4u streams are captured immediately with zero cross-origin restriction.
+     */
+    private void registerHdplay4uDocumentStartHooks() {
+        if (hd4uDocStartRegistered || webView == null) return;
+        try {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+                || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                return;
+            }
+            WebViewCompat.addWebMessageListener(
+                webView,
+                "SoulstashHD4U",
+                HDPLAY4U_ORIGINS,
+                (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
+                    if (!active || message == null || message.getData() == null) return;
+                    if (!activeProvider.contains("hdplay4u")) return;
+                    handleHdplay4uBridgeMessage(message.getData());
+                }
+            );
+            String js = "(function(){"
+                + "if(window.__ssHd4uInstalled) return; window.__ssHd4uInstalled=1;"
+                + "function send(o){try{if(window.SoulstashHD4U)window.SoulstashHD4U.postMessage(JSON.stringify(o));}catch(e){}}"
+                + "var sent={};"
+                + "function emitStream(u,srv){"
+                + "  var s=String(u||''); if(!s||!/^https?:\\/\\//i.test(s)) return;"
+                + "  if(!/\\.m3u8|\\.mp4|\\.mpd|master\\.txt/i.test(s)||/init\\.mp4|thumbs/i.test(s)) return;"
+                + "  if(sent[s]) return; sent[s]=1;"
+                + "  send({type:'stream',url:s,server:srv||'HDPlay4u'});"
+                + "}"
+                + "function tryUnseal(v){"
+                + "  var s=String(v||''); if(!s) return '';"
+                + "  if(/^https?:\\/\\//i.test(s)) return s;"
+                + "  if(typeof window.__PA_UNSEAL__==='function'){try{var u=String(window.__PA_UNSEAL__(s)||'');if(/^https?:\\/\\//i.test(u))return u;}catch(e){}}"
+                + "  return '';"
+                + "}"
+                + "try{"
+                + "  var _of=window.fetch;"
+                + "  if(_of){window.fetch=function(u){try{var us=typeof u==='string'?u:(u&&u.url)||'';emitStream(us,'HDPlay4u');}catch(e){}return _of.apply(this,arguments);};}"
+                + "}catch(e){}"
+                + "var hookHlsTries=0;"
+                + "function hookHls(){"
+                + "  try{"
+                + "    if(window.Hls&&window.Hls.prototype&&!window.Hls.prototype.__ssHd4uHooked){"
+                + "      window.Hls.prototype.__ssHd4uHooked=1;"
+                + "      var orig=window.Hls.prototype.loadSource;"
+                + "      window.Hls.prototype.loadSource=function(src){"
+                + "        emitStream(src,'HDPlay4u');"
+                + "        return orig.apply(this,arguments);"
+                + "      };"
+                + "      send({type:'log',msg:'hd4u_hls_hooked'});"
+                + "      return;"
+                + "    }"
+                + "  }catch(e){}"
+                + "  if(hookHlsTries++<30) setTimeout(hookHls,250);"
+                + "}"
+                + "hookHls();"
+                + "var tries=0;"
+                + "function poll(){"
+                + "  if(tries++>20) return;"
+                + "  try{"
+                + "    var p=window.__PA_PLAY__;"
+                + "    if(p&&p.item){"
+                + "      emitStream(tryUnseal(p.item.video_url),'HDPlay4u');"
+                + "      if(p.item.thumbs_url) send({type:'log',msg:'hd4u_thumbs:'+String(p.item.thumbs_url).slice(0,120)});"
+                + "    }"
+                + "    if(p&&Array.isArray(p.streams)){"
+                + "      for(var i=0;i<p.streams.length;i++){"
+                + "        var st=p.streams[i];"
+                + "        emitStream(tryUnseal(st&&(st.m3u8_url||st.url||st.src)),'HDPlay4u');"
+                + "      }"
+                + "    }"
+                + "    var btn=document.querySelector('.pa-play,.play-btn,[aria-label*=\"Play\" i],button[class*=\"play\" i]');"
+                + "    if(btn&&tries===3){try{btn.click();send({type:'log',msg:'hd4u_clicked_play'});}catch(e){}}"
+                + "  }catch(e){send({type:'log',msg:'hd4u_err:'+String(e&&e.message||e).slice(0,120)});}"
+                + "  setTimeout(poll,600);"
+                + "}"
+                + "setTimeout(poll,400);"
+                + "send({type:'log',msg:'hd4u_docstart_ready:'+location.pathname});"
+                + "})();";
+            WebViewCompat.addDocumentStartJavaScript(webView, js, HDPLAY4U_ORIGINS);
+            hd4uDocStartRegistered = true;
+            Log.i(TAG, "Registered HDPlay4u addDocumentStartJavaScript + WebMessageListener");
+        } catch (Exception e) {
+            Log.w(TAG, "Failed registering HDPlay4u doc-start script", e);
+        }
+    }
+
+    private void handleHdplay4uBridgeMessage(String raw) {
+        try {
+            JSONObject msg = new JSONObject(raw);
+            String type = msg.optString("type", "");
+            if ("log".equals(type)) {
+                logLine(msg.optString("msg", ""));
+            } else if ("stream".equals(type)) {
+                String u = msg.optString("url", "");
+                String srv = msg.optString("server", "HDPlay4u");
+                if (!TextUtils.isEmpty(u)) {
+                    addSingleStream(u, srv, "", "", "https://hdplay4u.net/", "https://hdplay4u.net", u.contains("master"));
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     private void handleVidBoltBridgeMessage(String raw) {

@@ -46,6 +46,37 @@ export function reportPlayerIssue(event, data = {}) {
     if (!flushTimer) {
       flushTimer = window.setTimeout(flushTelemetry, FLUSH_DELAY_MS);
     }
+
+    // Always push APK playback/extraction failures straight into MongoDB developer_logs
+    // (including Alpha builds, no Developer Mode toggle or admin login required).
+    const isApk = Boolean(Capacitor.isNativePlatform?.());
+    const isErrorEvent = /(fail|error|stall|timeout|block|reject|mismatch)/i.test(String(event || ''));
+    if (isApk && isErrorEvent) {
+      apiFetch('/api/admin/developer-logs', {
+        method: 'POST',
+        body: JSON.stringify({
+          provider: String(data.provider || 'unknown').slice(0, 60),
+          sourceId: String(data.server || data.sourceId || '').slice(0, 80),
+          streamUrl: String(data.url || '').slice(0, 400),
+          mediaTitle: String(data.mediaTitle || '').slice(0, 140),
+          mediaType: String(data.mediaType || '').slice(0, 20),
+          tmdbId: String(data.tmdbId || '').slice(0, 24),
+          season: Number(data.season || 0) || 0,
+          episode: Number(data.episode || 0) || 0,
+          reason: `${event}${data.reason ? `: ${data.reason}` : ''}`.slice(0, 200),
+          appVersion: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '',
+          platform: Capacitor.getPlatform?.() || 'android',
+          consoleEvents: [
+            {
+              ts: now,
+              level: 'error',
+              event: String(event || 'issue'),
+              detail: data.detail ? String(data.detail).slice(0, 800) : ''
+            }
+          ]
+        })
+      }).catch(() => {});
+    }
   } catch { /* never break playback */ }
 }
 

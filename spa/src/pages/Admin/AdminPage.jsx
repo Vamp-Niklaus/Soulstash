@@ -11,6 +11,7 @@ import { TrafficPanel } from '../../components/admin/TrafficPanel.jsx';
 import { AdultFilterTreePanel } from '../../components/admin/AdultFilterTreePanel.jsx';
 import { KartoonsTokensPanel } from '../../components/admin/KartoonsTokensPanel.jsx';
 import { TmdbListsPanel } from '../../components/admin/TmdbListsPanel.jsx';
+import { DeveloperLogsPanel } from '../../components/admin/DeveloperLogsPanel.jsx';
 
 // Quick inline component if it was missing before, or just keep it as is if it was working
 function DetailStat({ label, value }) {
@@ -127,6 +128,7 @@ export function AdminPage() {
   const adminTabs = [
     ['users', 'Users'],
     ['traffic', 'Traffic'],
+    ['developerLogs', 'Error Logs'],
     ['adultFilter', 'Adult criteria'],
     ['kartoons', 'Kartoons'],
     ['tmdbLists', 'TMDB lists']
@@ -157,6 +159,8 @@ export function AdminPage() {
                 ? 'Admin-only dashboard. Password hashes are still hidden.'
                 : activeTab === 'traffic'
                 ? 'Real-time API traffic and usage analytics.'
+                : activeTab === 'developerLogs'
+                ? 'APK error, extraction, and playback failure logs saved to MongoDB (Alpha, Beta & Production).'
                 : activeTab === 'kartoons'
                 ? 'Kartoons account tokens used by the backend proxy. Tokens are masked after saving.'
                 : activeTab === 'tmdbLists'
@@ -315,6 +319,10 @@ export function AdminPage() {
 
       {activeTab === 'traffic' && (
         <TrafficPanel />
+      )}
+
+      {activeTab === 'developerLogs' && (
+        <DeveloperLogsPanel />
       )}
 
       {activeTab === 'adultFilter' && (
