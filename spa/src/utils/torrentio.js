@@ -1,0 +1,230 @@
+// Torrentio Stremio-protocol fallback fetcher, parser, health flag evaluator, and scorer.
+// Note: Raw P2P infoHash torrents cannot play directly inside browser/WebView <video>.
+// Magnet URIs include all announced trackers so external torrent players (Stremio/TorrServe/LibreTorrent/VLC) connect fast.
+
+export const TORRENTIO_BASE_URL = 'https://torrentio.strem.fun/language=hindi,telugu,tamil,japanese';
+
+const cache = new Map();
+const CACHE_TTL_MS = 10 * 60 * 1000;
+
+export function buildTorrentioStreamUrl({ imdbId, mediaType = 'movie', season = 1, episode = 1 }) {
+  const id = String(imdbId || '').trim();
+  if (!/^tt\d{5,12}$/i.test(id)) return '';
+  if (mediaType === 'series' || mediaType === 'tv') {
+    const s = Math.max(1, Number(season) || 1);
+    const e = Math.max(1, Number(episode) || 1);
+    return `${TORRENTIO_BASE_URL}/stream/series/${id}:${s}:${e}.json`;
+  }
+  return `${TORRENTIO_BASE_URL}/stream/movie/${id}.json`;
+}
+
+export function minSeedersForSizeGB(sizeGB) {
+  const g = Number(sizeGB || 0);
+  if (g <= 0) return 5;
+  if (g < 1.5) return 5;
+  if (g <= 4) return 10;
+  if (g <= 10) return 20;
+  if (g <= 15) return 30;
+  return 40;
+}
+
+function parseSizeGB(text) {
+  const m = String(text || '').match(/💾\s*([\d.]+)\s*(TB|GB|MB|KB)/i)
+    || String(text || '').match(/\b([\d.]+)\s*(TB|GB|MB)\b/i);
+  if (!m) return 0;
+  const val = Number(m[1]);
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  const unit = m[2].toUpperCase();
+  if (unit === 'TB') return val * 1024;
+  if (unit === 'MB') return val / 1024;
+  if (unit === 'KB') return val / (1024 * 1024);
+  return val;
+}
+
+function parseSeeders(text) {
+  const m = String(text || '').match(/👤\s*(\d+)/);
+  return m ? Number(m[1]) || 0 : 0;
+}
+
+function parseTracker(text) {
+  const m = String(text || '').match(/⚙️\s*([^\n]+)/);
+  return m ? m[1].trim() : '';
+}
+
+function parseResolution(name, title, filename) {
+  const hay = `${name || ''} ${title || ''} ${filename || ''}`.toLowerCase();
+  const isCam = /\b(cam|hdcam|hqcam|telesync|hdts|ts|tc|telecine|s-print|pre[\s.-]?dvd)\b/i.test(hay);
+  if (isCam) return { label: /telesync|hdts/i.test(hay) ? 'TS' : 'CAM', score: 0, isCam: true };
+  if (/\b(2160p|4k|uhd)\b/i.test(hay)) return { label: '4K', score: 2160, isCam: false };
+  if (/\b1440p\b/i.test(hay)) return { label: '1440p', score: 1440, isCam: false };
+  if (/\b1080p\b/i.test(hay)) return { label: '1080p', score: 1080, isCam: false };
+  if (/\b720p\b/i.test(hay)) return { label: '720p', score: 720, isCam: false };
+  if (/\b(480p|576p|dvdrip)\b/i.test(hay)) return { label: '480p', score: 480, isCam: false };
+  return { label: 'WEB', score: 600, isCam: false };
+}
+
+function parseLanguages(title, filename) {
+  const hay = `${title || ''}\n${filename || ''}`;
+  const lower = hay.toLowerCase();
+  const langs = new Set();
+  if (/\b(hindi|hin)\b/i.test(lower)) langs.add('hi');
+  if (/\b(tamil|tam)\b/i.test(lower)) langs.add('ta');
+  if (/\b(telugu|tel)\b/i.test(lower)) langs.add('te');
+  if (/\b(malayalam|mal)\b/i.test(lower)) langs.add('ml');
+  if (/\b(kannada|kan)\b/i.test(lower)) langs.add('kn');
+  if (/\b(japanese|jap|jpn)\b/i.test(lower) || hay.includes('🇯🇵')) langs.add('ja');
+  if (/\b(english|eng)\b/i.test(lower) || hay.includes('🇬🇧')) langs.add('en');
+  const isMulti = /\b(multi[\s.-]?audio|dual[\s.-]?audio)\b/i.test(lower);
+  if (isMulti) langs.add('multi');
+  const hasIndiaFlag = hay.includes('🇮🇳');
+  if (hasIndiaFlag && !langs.has('hi') && !langs.has('ta') && !langs.has('te') && !langs.has('ml') && !langs.has('kn')) {
+    langs.add('hi');
+  }
+  return Array.from(langs);
+}
+
+export function buildMagnetUri(infoHash, displayName = '', sources = []) {
+  const ih = String(infoHash || '').trim().toLowerCase();
+  if (!ih) return '';
+  const params = [`xt=urn:btih:${encodeURIComponent(ih)}`];
+  if (displayName) params.push(`dn=${encodeURIComponent(displayName)}`);
+  const seen = new Set();
+  for (const src of (Array.isArray(sources) ? sources : [])) {
+    const s = String(src || '');
+    if (!s.startsWith('tracker:')) continue;
+    const tr = s.slice('tracker:'.length).trim();
+    if (!tr || seen.has(tr)) continue;
+    seen.add(tr);
+    params.push(`tr=${encodeURIComponent(tr)}`);
+    if (seen.size >= 12) break;
+  }
+  return `magnet:?${params.join('&')}`;
+}
+
+export function scoreTorrentioStream(raw, { preferredLang = '', originalLang = '' } = {}) {
+  if (!raw?.infoHash) return null;
+  const name = String(raw.name || '');
+  const title = String(raw.title || '');
+  const filename = String(raw.behaviorHints?.filename || '');
+  const firstLine = (filename || title.split('\n')[0] || raw.infoHash).trim();
+  const seeders = parseSeeders(title);
+  const sizeGB = parseSizeGB(title);
+  const tracker = parseTracker(title);
+  const res = parseResolution(name, title, filename);
+  const languages = parseLanguages(title, filename);
+  const minSeedersRequired = minSeedersForSizeGB(sizeGB);
+
+  const pref = String(preferredLang || '').toLowerCase();
+  const orig = String(originalLang || '').toLowerCase();
+  const hasPrefMatch = Boolean(pref && (languages.includes(pref) || (languages.includes('multi') && ['hi', 'ta', 'te', 'ml', 'kn', 'en', 'ja'].includes(pref))));
+  const hasHindiOrMulti = languages.includes('hi') || languages.includes('multi');
+  const hasSouthIndian = languages.includes('te') || languages.includes('ta') || languages.includes('ml') || languages.includes('kn');
+  const hasJapanese = languages.includes('ja');
+  const hasEnglish = languages.includes('en') || (languages.length === 0 && (!orig || orig === 'en'));
+
+  let langTierScore = 1000;
+  if (hasPrefMatch) langTierScore = 12000;
+  else if (hasHindiOrMulti) langTierScore = 10000;
+  else if (hasSouthIndian) langTierScore = 8000;
+  else if (hasJapanese) langTierScore = 6000;
+  else if (hasEnglish) langTierScore = 2000;
+
+  let resPts = 120;
+  if (res.isCam) resPts = -2500;
+  else if (res.score >= 2160) resPts = 600;
+  else if (res.score >= 1440) resPts = 500;
+  else if (res.score >= 1080) resPts = 450;
+  else if (res.score >= 720) resPts = 300;
+  else if (res.score >= 600) resPts = 200;
+
+  const hasMinSeeders = seeders >= minSeedersRequired;
+  const seederPts = seeders === 0
+    ? -4000
+    : Math.min(800, seeders * 20) + (hasMinSeeders ? 500 : -600);
+
+  // Continuous size efficiency factor (no hard cliff: sweet spot 0.8–5 GB, gently penalizes giant 20–40 GB remuxes)
+  let sizePts = 0;
+  if (sizeGB > 0) {
+    if (sizeGB >= 0.8 && sizeGB <= 5) sizePts = 200;
+    else if (sizeGB < 0.8) sizePts = Math.round((sizeGB / 0.8) * 150);
+    else if (sizeGB <= 10) sizePts = Math.round(200 - (sizeGB - 5) * 35);
+    else sizePts = Math.round(-Math.min(2000, (sizeGB - 6) * 45));
+  }
+
+  const hasGoodQuality = !res.isCam && res.score >= 720;
+  const isReasonableSize = sizeGB === 0 || (sizeGB >= 0.15 && sizeGB <= 15);
+  const hasPreferredLang = hasPrefMatch || hasHindiOrMulti || hasSouthIndian || hasJapanese || hasEnglish;
+  const passedAllFlags = Boolean(hasMinSeeders && hasGoodQuality && isReasonableSize && hasPreferredLang);
+
+  const score = Math.round(langTierScore + resPts + seederPts + sizePts);
+  const fileIdx = Number.isInteger(raw.fileIdx) ? raw.fileIdx : 0;
+  const shortLangs = languages.slice(0, 3).map((l) => (l === 'multi' ? 'MULTI' : l.toUpperCase())).join('/');
+  const sizeText = sizeGB > 0 ? (sizeGB >= 1 ? `${sizeGB.toFixed(sizeGB >= 10 ? 0 : 1)}GB` : `${Math.round(sizeGB * 1024)}MB`) : '';
+
+  return {
+    id: `${raw.infoHash}:${fileIdx}`,
+    infoHash: raw.infoHash,
+    fileIdx,
+    title: firstLine,
+    resolution: res.label,
+    resScore: res.score,
+    seeders,
+    minSeedersRequired,
+    sizeGB: Number(sizeGB.toFixed(2)),
+    sizeText,
+    tracker,
+    languages,
+    shortLangs: shortLangs || 'ORIG',
+    magnetUrl: buildMagnetUri(raw.infoHash, firstLine, raw.sources),
+    score,
+    flags: {
+      hasMinSeeders,
+      hasGoodQuality,
+      isReasonableSize,
+      hasPreferredLang,
+      passedAllFlags
+    }
+  };
+}
+
+export async function fetchTorrentioStreams({
+  imdbId,
+  mediaType = 'movie',
+  season = 1,
+  episode = 1,
+  preferredLang = '',
+  originalLang = '',
+  limit = 15,
+  timeoutMs = 10000
+} = {}) {
+  const url = buildTorrentioStreamUrl({ imdbId, mediaType, season, episode });
+  if (!url) return [];
+  const cacheKey = `${url}|${preferredLang}|${originalLang}`;
+  const hit = cache.get(cacheKey);
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.items;
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const streams = Array.isArray(data?.streams) ? data.streams : [];
+    const seen = new Set();
+    const scored = [];
+    for (const s of streams) {
+      const item = scoreTorrentioStream(s, { preferredLang, originalLang });
+      if (!item || seen.has(item.id)) continue;
+      seen.add(item.id);
+      scored.push(item);
+    }
+    scored.sort((a, b) => (b.score - a.score) || (b.seeders - a.seeders));
+    const top = scored.slice(0, limit);
+    cache.set(cacheKey, { at: Date.now(), items: top });
+    return top;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}

@@ -25,6 +25,8 @@ import { findKartoonsMatch } from '../../utils/kartoonsSearch.js';
 import { cleanAnimeTitle, resolveAnimeEntry } from '../../utils/animeResolver.js';
 import { reportPlayerIssue } from '../../utils/playerTelemetry.js';
 import { inferSubtitleLabel, isFakeSubtitleUrl } from '../../utils/subtitleUtils.js';
+import { normalizeAudioCode, recordUserAudioChoice, resolveDefaultAudioLang } from '../../utils/audioPrefs.js';
+import { fetchTorrentioStreams } from '../../utils/torrentio.js';
 import { useAppLayoutMode } from '../../hooks/useAppLayoutMode.js';
 import { useAuthSession } from '../../hooks/useAuthSession.js';
 import { restoreAppOrientation } from '../../utils/rotation.js';
@@ -135,8 +137,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       switchToastTimerRef.current = window.setTimeout(() => setSwitchToast(''), ms);
     }
   }, []);
-  const [preferredAudioLang, setPreferredAudioLang] = useState('hi');
+  const [preferredAudioLang, setPreferredAudioLang] = useState(() => resolveDefaultAudioLang(request?.originalLanguage));
   const preferredQualityRef = useRef(0);
+  const manualQualityLockRef = useRef(false);
+  const [torrentStreams, setTorrentStreams] = useState([]);
   const [prodWaitTimedOut, setProdWaitTimedOut] = useState(false);
   const startupTriedUrlsRef = useRef(new Set());
   const workingUrlsRef = useRef(new Set());
@@ -214,7 +218,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     lastWorkingServerRef.current = null;
     hasPlayedOnceRef.current = false;
     manualSelectionPendingRef.current = false;
+    manualQualityLockRef.current = false;
+    if (directVideoRef.current) directVideoRef.current.__ssManualQuality = false;
     refreshedServerIdsRef.current = new Set();
+    setPreferredAudioLang(resolveDefaultAudioLang(request?.originalLanguage));
+    setTorrentStreams([]);
     cancelFallbackCountdown();
     setBrokenServerIds(new Set());
     setStartupStatusMsg('');
@@ -2424,6 +2432,76 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     return String(sel?.providerId || providerAdapter.providerId || '').toLowerCase();
   }, [mergedUnifiedServers, activeServerId, providerAdapter.providerId]);
 
+  // Fetch scored Torrentio fallback streams (last-resort P2P magnet pool with health flags)
+  useEffect(() => {
+    if (!requestImdbId || !/^tt\d{5,12}$/i.test(requestImdbId) || request?.isTrailer) {
+      setTorrentStreams([]);
+      return undefined;
+    }
+    let cancelled = false;
+    fetchTorrentioStreams({
+      imdbId: requestImdbId,
+      mediaType: request?.mediaType === 'series' ? 'series' : 'movie',
+      season: Number(request?.seasonNumber || 1) || 1,
+      episode: Number(request?.episodeNumber || 1) || 1,
+      preferredLang: preferredAudioLang || '',
+      originalLang: request?.originalLanguage || ''
+    }).then((items) => {
+      if (!cancelled) setTorrentStreams(Array.isArray(items) ? items : []);
+    });
+    return () => { cancelled = true; };
+  }, [requestImdbId, request?.isTrailer, request?.mediaType, request?.seasonNumber, request?.episodeNumber, request?.originalLanguage, preferredAudioLang]);
+
+  // Seamless auto-upgrade: if a strictly higher quality variant arrives later for the SAME server + SAME language,
+  // upgrade without switching servers or disturbing playback (HLS switches at next segment boundary; MP4 preserves time).
+  useEffect(() => {
+    if (manualQualityLockRef.current || !activeServerId || !unifiedOverrideUrl || isCastActiveRef.current) return;
+    if (!Array.isArray(probedEntries) || !probedEntries.length) return;
+    const curEntry = probedEntries.find((pe) => `probe-${pe.providerId}-${pe.serverId}` === activeServerId);
+    if (!curEntry || !Array.isArray(curEntry.languages) || !curEntry.languages.length) return;
+    const qRank = (q) => {
+      const s = String(q || '').toUpperCase();
+      if (s.includes('4K') || s.includes('2160')) return 2160;
+      const m = s.match(/(\d{3,4})/);
+      return m ? Number(m[1]) : 0;
+    };
+    const wantLang = normalizeAudioCode(preferredAudioLang || '');
+    const sameLangVariants = curEntry.languages.filter((lv) => {
+      const c = normalizeAudioCode(lv?.code || lv?.name || '');
+      return !wantLang || c === wantLang;
+    });
+    if (!sameLangVariants.length) return;
+    const curVariant = sameLangVariants.find((lv) => (lv.proxiedUrl || lv.url) === unifiedOverrideUrl);
+    const curScore = curVariant ? qRank(curVariant.quality) : 0;
+    // Upgrade HLS quality in-place seamlessly if hls.js already has higher levels
+    const hls = hlsInstanceRef.current;
+    if (hls && Array.isArray(hls.levels) && hls.levels.length > 1) {
+      let maxIdx = 0;
+      let maxH = -1;
+      hls.levels.forEach((lv, i) => {
+        const h = Number(lv?.height || 0);
+        if (h > maxH) { maxH = h; maxIdx = i; }
+      });
+      if (hls.nextLevel !== maxIdx && hls.currentLevel !== maxIdx && maxH > 0) {
+        hls.nextLevel = maxIdx;
+      }
+      return;
+    }
+    // Upgrade multi-URL MP4 on the exact same server + language only if strictly higher resolution arrived later
+    if (curScore > 0 && hasPlayedOnceRef.current) {
+      const best = [...sameLangVariants]
+        .map((lv) => ({ lv, score: qRank(lv.quality), url: lv.proxiedUrl || lv.url || '' }))
+        .filter((x) => x.url && x.score > curScore && !failedUnifiedUrlsRef.current.has(x.url) && !isRuntimeRejected(x.url))
+        .sort((a, b) => b.score - a.score)[0];
+      if (best && best.url !== unifiedOverrideUrl) {
+        preserveCurrentTime();
+        preferredQualityRef.current = best.score;
+        setUnifiedOverrideUrl(best.url);
+        showSwitchToast(`Upgraded to ${best.lv.quality}`, 2000);
+      }
+    }
+  }, [probedEntries, activeServerId, unifiedOverrideUrl, preferredAudioLang, isRuntimeRejected, preserveCurrentTime, showSwitchToast]);
+
   const extraUnifiedLanguages = useMemo(() => {
     const curPlay = unifiedOverrideUrl || activeUrl || '';
     const curBase = curPlay.split('?')[0];
@@ -2445,7 +2523,15 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       failedUnifiedUrlsRef.current.delete(targetUrl);
       preserveCurrentTime();
       if (langCode && langCode !== 'default') {
-        setPreferredAudioLang(String(langCode).toLowerCase());
+        const normLang = normalizeAudioCode(langCode) || String(langCode).toLowerCase();
+        setPreferredAudioLang(normLang);
+        const distinctLangs = new Set(
+          (Array.isArray(target.languages) ? target.languages : [])
+            .map((lv) => normalizeAudioCode(lv?.code || lv?.name || ''))
+            .filter(Boolean)
+        );
+        // Only persist locally when 2+ distinct languages exist (avoids overwriting pref on dub-delayed anime)
+        recordUserAudioChoice(normLang, distinctLangs.size);
       }
       if (wantQ > 0) preferredQualityRef.current = wantQ;
       setActiveServerId(nextSrvId);
@@ -2609,6 +2695,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               preserveCurrentTime();
               const qm = q.match(/(\d{3,4})/);
               if (qm) preferredQualityRef.current = Number(qm[1]);
+              manualQualityLockRef.current = true;
+              if (directVideoRef.current) directVideoRef.current.__ssManualQuality = true;
               if (lv.code) setPreferredAudioLang(String(lv.code).toLowerCase());
               setActiveServerId(srvId);
               setUnifiedError('');
@@ -4126,6 +4214,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 activeProviderId={activeUnifiedProviderId}
                 onSelectServer={handleSelectMatrixServer}
                 sourceGroups={unifiedSourceGroups}
+                torrentItems={torrentStreams}
                 sourceStates={sourceStates}
                 onRetrySource={(src) => retrySource(src)}
                 activeSourceUrl={activeUrl}
@@ -4281,6 +4370,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   activeProviderId={activeUnifiedProviderId}
                   onSelectServer={handleSelectMatrixServer}
                   sourceGroups={unifiedSourceGroups}
+                  torrentItems={torrentStreams}
                   sourceStates={sourceStates}
                   onRetrySource={(src) => retrySource(src)}
                   activeSourceUrl={activeUrl}

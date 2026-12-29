@@ -307,11 +307,34 @@ export function startHlsSession({
         }
       };
 
+      const promoteToMaxQuality = () => {
+        if (video.__ssManualQuality || !Array.isArray(hls.levels) || hls.levels.length < 2) return;
+        let maxIdx = 0;
+        let maxRank = -1;
+        hls.levels.forEach((lv, i) => {
+          const rank = (Number(lv?.height) || 0) * 100000 + (Number(lv?.bitrate) || 0);
+          if (rank > maxRank) {
+            maxRank = rank;
+            maxIdx = i;
+          }
+        });
+        if (hls.nextLevel !== maxIdx && hls.currentLevel !== maxIdx) {
+          console.info('[Soulstash Player] Auto-upgrading HLS quality seamlessly to max:', hls.levels[maxIdx]?.height || hls.levels[maxIdx]?.bitrate);
+          // nextLevel switches at the next segment boundary with zero stall or disturbance
+          hls.nextLevel = maxIdx;
+        }
+      };
+
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (engine !== hls) return;
         tryPickPreferredAudio();
+        promoteToMaxQuality();
         onManifest?.();
         safePlay(video);
+      });
+      hls.on(Hls.Events.LEVELS_UPDATED, () => {
+        if (engine !== hls) return;
+        promoteToMaxQuality();
       });
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
         if (engine !== hls) return;

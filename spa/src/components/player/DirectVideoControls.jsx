@@ -200,7 +200,7 @@ function parseThumbVttCues(text, baseUrl) {
   return cues;
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, activeProviderId = '', onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], thumbsVttUrl = '', youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '', onCastStopped = null }) {
+export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, activeProviderId = '', onSelectServer = null, sourceGroups = null, torrentItems = [], sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], thumbsVttUrl = '', youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '', onCastStopped = null }) {
   const castState = useCastState();
   const isCasting = Boolean(castState.connected);
   const [castOpen, setCastOpen] = useState(false);
@@ -1417,6 +1417,42 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
               onToggleFav: () => toggleFavSource(favKey),
               onRetry: (st?.state === 'failed' && onRetrySource) ? () => onRetrySource(src) : null,
               onSelect: () => { if (!isActiveRow) onSelectSource?.(src, key); }
+            });
+          }
+        }
+        if (Array.isArray(torrentItems) && torrentItems.length > 0) {
+          out.push({ type: 'header', id: 'src-hdr-torrent', label: 'Torrent (Fallback · External App)' });
+          for (const tr of torrentItems.slice(0, 12)) {
+            const healthy = Boolean(tr?.flags?.passedAllFlags);
+            const metaParts = [
+              `S:${tr.seeders}`,
+              tr.sizeText,
+              tr.shortLangs
+            ].filter(Boolean).join(' · ');
+            out.push({
+              id: `tor-${tr.id}`,
+              label: `${tr.resolution} · ${tr.title}`.slice(0, 42),
+              value: metaParts,
+              statusState: healthy ? 'done' : (tr.seeders === 0 ? 'failed' : 'retrying'),
+              isUnstable: !healthy,
+              active: false,
+              onSelect: () => {
+                if (!tr.magnetUrl) return;
+                try {
+                  navigator.clipboard?.writeText?.(tr.magnetUrl).catch(() => {});
+                } catch {}
+                if (isNative) {
+                  import('./castService.js').then((m) => m.openExternalUrl(tr.magnetUrl)).catch(() => {});
+                } else {
+                  const a = document.createElement('a');
+                  a.href = tr.magnetUrl;
+                  a.rel = 'noopener noreferrer';
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                }
+                toast(healthy ? 'Opening magnet link (copied)' : `Low seeders (${tr.seeders}/${tr.minSeedersRequired}) — magnet copied`);
+              }
             });
           }
         }
