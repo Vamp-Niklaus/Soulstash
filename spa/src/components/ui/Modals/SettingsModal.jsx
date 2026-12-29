@@ -38,6 +38,25 @@ async function fetchLatestPublishedRelease(repository, assetExtension = '') {
   ) || null;
 }
 
+async function fetchLatestAlphaApkRelease(repository = 'Soulstash') {
+  const response = await fetch(`https://api.github.com/repos/Vamp-Niklaus/${repository}/releases?per_page=20`, {
+    headers: { Accept: 'application/vnd.github.v3+json' }
+  });
+  if (!response.ok) throw new Error(`Release lookup failed (${response.status})`);
+  const releases = await response.json();
+  if (!Array.isArray(releases)) return null;
+  return releases.find((release) =>
+    !release.draft &&
+    /^alpha-/i.test(String(release.tag_name || '')) &&
+    Array.isArray(release.assets) &&
+    release.assets.some((asset) => asset.name?.toLowerCase().endsWith('.apk'))
+  ) || releases.find((release) =>
+    !release.draft &&
+    Array.isArray(release.assets) &&
+    release.assets.some((asset) => asset.name?.toLowerCase().endsWith('.apk'))
+  ) || null;
+}
+
 export function SettingsModal({
   open,
   asPage = false,
@@ -136,16 +155,17 @@ export function SettingsModal({
     }
     async function checkReleaseAssets() {
       try {
-        const release = await fetchLatestPublishedRelease('Soulstash');
+        const release = await fetchLatestAlphaApkRelease('Soulstash');
         const apk = release?.assets?.find((asset) => asset.name?.toLowerCase().endsWith('.apk'));
-        const exe = release?.assets?.find((asset) => asset.name?.toLowerCase().endsWith('.exe'));
         if (cancelled) return;
-        setApkDownloadInfo(apk ? { url: apk.browser_download_url, name: apk.name } : { available: false });
-        setWindowsExeInfo(exe ? { available: true, url: exe.browser_download_url, name: exe.name, tagName: release?.tag_name || release?.name || '' } : { available: false });
+        setApkDownloadInfo(
+          apk
+            ? { url: apk.browser_download_url, name: apk.name, tagName: release?.tag_name || '' }
+            : { url: 'https://github.com/Vamp-Niklaus/Soulstash/releases', name: 'Releases', fallback: true }
+        );
       } catch {
         if (!cancelled) {
-          setApkDownloadInfo({ available: false });
-          setWindowsExeInfo({ available: false });
+          setApkDownloadInfo({ url: 'https://github.com/Vamp-Niklaus/Soulstash/releases', name: 'Releases', fallback: true });
         }
       }
     }
@@ -311,7 +331,7 @@ export function SettingsModal({
         aria-modal={asPage ? undefined : 'true'}
         aria-label="Settings"
         className={asPage
-          ? 'flex w-full flex-col gap-6 py-1 text-white'
+          ? 'mx-auto flex w-full max-w-[640px] flex-col gap-5 py-2 text-white'
           : 'relative w-full max-w-[440px] rounded-[22px] border border-white/[0.08] bg-[#101114] p-5 text-white shadow-[0_24px_64px_rgba(0,0,0,0.65)] flex flex-col gap-5 max-h-[88vh] overflow-y-auto filter-scrollbar'}
         onClick={(e) => e.stopPropagation()}
       >
@@ -543,32 +563,22 @@ export function SettingsModal({
             <span className="text-[11px] font-medium uppercase tracking-[0.14em] text-white/45">
               Apps
             </span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => handleDownloadUrl(apkDownloadInfo?.url)}
-                disabled={!apkDownloadInfo?.url}
-                className="flex items-center justify-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.09] disabled:opacity-40 py-2.5 px-3 text-xs font-medium text-white transition-colors"
+            <div className="flex flex-col gap-2">
+              <a
+                href={apkDownloadInfo?.url || 'https://github.com/Vamp-Niklaus/Soulstash/releases'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/[0.1] bg-white/[0.06] hover:bg-white/[0.12] py-2.5 px-4 text-xs font-medium text-white transition-colors"
               >
-                <i className="fab fa-android text-sm text-white/75"></i>
-                <span>{apkDownloadInfo === null ? 'Android...' : 'Android APK'}</span>
-              </button>
-
-              {windowsExeInfo?.available ? (
-                <button
-                  type="button"
-                  onClick={() => handleDownloadUrl(windowsExeInfo.url)}
-                  className="flex items-center justify-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.09] py-2.5 px-3 text-xs font-medium text-white transition-colors"
-                >
-                  <i className="fab fa-windows text-sm text-white/75"></i>
-                  <span>Windows</span>
-                </button>
-              ) : (
-                <div className="flex items-center justify-center gap-2 rounded-xl border border-white/[0.05] bg-white/[0.02] py-2.5 px-3 text-xs text-white/35">
-                  <i className="fab fa-windows text-sm"></i>
-                  <span>Windows (Soon)</span>
-                </div>
-              )}
+                <i className="fab fa-android text-sm text-white/85"></i>
+                <span>
+                  {apkDownloadInfo === null
+                    ? 'Finding latest Alpha APK...'
+                    : apkDownloadInfo?.tagName
+                      ? `Download Android APK (${apkDownloadInfo.tagName})`
+                      : 'Download Android APK'}
+                </span>
+              </a>
             </div>
           </section>
         )}
