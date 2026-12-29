@@ -12,6 +12,7 @@ import org.libtorrent4j.FileStorage;
 import org.libtorrent4j.Priority;
 import org.libtorrent4j.SessionHandle;
 import org.libtorrent4j.SessionManager;
+import org.libtorrent4j.Sha1Hash;
 import org.libtorrent4j.TorrentFlags;
 import org.libtorrent4j.TorrentHandle;
 import org.libtorrent4j.TorrentInfo;
@@ -22,6 +23,7 @@ import org.libtorrent4j.alerts.AlertType;
 import org.libtorrent4j.alerts.FileErrorAlert;
 import org.libtorrent4j.alerts.ListenFailedAlert;
 import org.libtorrent4j.alerts.MetadataReceivedAlert;
+import org.libtorrent4j.alerts.PieceFinishedAlert;
 import org.libtorrent4j.alerts.SessionErrorAlert;
 import org.libtorrent4j.alerts.TorrentErrorAlert;
 
@@ -37,21 +39,23 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.BitSet;
 import java.util.Deque;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Crash-safe free P2P sequential torrent HTTP byte-range proxy powered by libtorrent4j.
  *
- * Crash-safety guarantees:
- *  - ALL libtorrent4j session/handle operations are serialized on one background thread (torrentExec).
- *  - Single persistent SessionManager is reused across streams (avoids native SIGSEGV on rapid recreate).
- *  - AlertListener NEVER mutates handles or blocks; it only schedules work on torrentExec.
- *  - Catches Throwable everywhere (including UnsatisfiedLinkError / NoClassDefFoundError).
- *  - Records capped timestamped diagnostic logs surfaced via getStats() / startStream() for MongoDB telemetry.
+ * Strict SWIG/JNI safety:
+ *  - NO TorrentHandle ever escapes AlertListener.alert() or lives as a field.
+ *  - ONLY immutable String activeInfoHashHex is stored; every JNI lookup uses session.find(Sha1Hash.parseHex(...)).
+ *  - ALL libtorrent4j JNI calls run strictly on ONE single-thread executor (torrentExec).
+ *  - HTTP reads & getStats() touch ONLY pure-Java state (BitSet + volatile primitives) — zero cross-thread JNI.
  */
 public class LocalTorrentProxy {
     public interface StartCallback {
@@ -65,6 +69,7 @@ public class LocalTorrentProxy {
     private static final int[] ALERT_TYPES = new int[]{
         AlertType.ADD_TORRENT.swig(),
         AlertType.METADATA_RECEIVED.swig(),
+        AlertType.PIECE_FINISHED.swig(),
         AlertType.TORRENT_ERROR.swig(),
         AlertType.FILE_ERROR.swig(),
         AlertType.SESSION_ERROR.swig(),
@@ -73,10 +78,17 @@ public class LocalTorrentProxy {
 
     private final Context appContext;
     private final File cacheDir;
-    private final Object lock = new Object();
+    private final Object metaLock = new Object();
+    private final Object pieceLock = new Object();
+    private final BitSet havePieces = new BitSet();
     private final AtomicInteger generation = new AtomicInteger(0);
     private final ExecutorService torrentExec = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "ss-torrent-exec");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ScheduledExecutorService statsScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "ss-torrent-stats");
         t.setDaemon(true);
         return t;
     });
@@ -87,23 +99,32 @@ public class LocalTorrentProxy {
     private ExecutorService clientPool;
     private int port = 0;
 
+    // Touched strictly on torrentExec
     private SessionManager session;
-    private TorrentHandle activeHandle;
-    private File activeFile;
-    private String activeStreamUrl = "";
-    private String activeState = "idle";
-    private String activeError = "";
-    private String activeFileName = "";
-    private long activeFileSize = 0;
-    private int activeFileIdx = -1;
-    private int pieceLength = 0;
-    private long fileOffsetInTorrent = 0;
-    private int startPiece = 0;
-    private int endPiece = 0;
-    private long startedAtMs = 0;
-    private boolean metadataReady = false;
-    private boolean nativeUnavailable = false;
-    private String nativeUnavailableReason = "";
+    private volatile String activeInfoHashHex = "";
+    private boolean statsTaskStarted = false;
+
+    // Pure-Java snapshot fields (safe to read from any thread, zero JNI!)
+    private volatile boolean activeSessionFlag = false;
+    private volatile boolean nativeUnavailable = false;
+    private volatile String nativeUnavailableReason = "";
+    private volatile String activeStreamUrl = "";
+    private volatile String activeState = "idle";
+    private volatile String activeError = "";
+    private volatile String activeFileName = "";
+    private volatile long activeFileSize = 0;
+    private volatile int activeFileIdx = -1;
+    private volatile File activeFile = null;
+    private volatile int pieceLength = 0;
+    private volatile long fileOffsetInTorrent = 0;
+    private volatile int startPiece = 0;
+    private volatile int endPiece = 0;
+    private volatile long startedAtMs = 0;
+    private volatile boolean metadataReady = false;
+    private volatile int cachedPeers = 0;
+    private volatile int cachedSeeders = 0;
+    private volatile int cachedDownloadBps = 0;
+    private volatile double cachedProgress = 0;
 
     public LocalTorrentProxy(Context context) {
         this.appContext = context.getApplicationContext();
@@ -150,11 +171,50 @@ public class LocalTorrentProxy {
         recordLog("http_proxy_ready:127.0.0.1:" + port);
     }
 
+    private TorrentHandle findActiveHandle(String ihHex) {
+        if (session == null || !session.isRunning() || ihHex == null || ihHex.length() < 32) return null;
+        try {
+            TorrentHandle h = session.find(Sha1Hash.parseHex(ihHex));
+            return (h != null && h.isValid()) ? h : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void ensureStatsTicker() {
+        if (statsTaskStarted) return;
+        statsTaskStarted = true;
+        statsScheduler.scheduleAtFixedRate(() -> {
+            if (!activeSessionFlag || activeInfoHashHex.isEmpty()) return;
+            torrentExec.submit(this::refreshStatsOnExec);
+        }, 1000, 1000, TimeUnit.MILLISECONDS);
+    }
+
+    private void refreshStatsOnExec() {
+        String ih = activeInfoHashHex;
+        if (ih.isEmpty()) return;
+        TorrentHandle h = findActiveHandle(ih);
+        if (h == null) return;
+        try {
+            TorrentStatus st = h.status();
+            cachedPeers = st.numPeers();
+            cachedSeeders = st.numSeeds();
+            cachedDownloadBps = st.downloadPayloadRate();
+            cachedProgress = Math.round(st.progress() * 1000.0) / 10.0;
+            if (metadataReady && "buffering".equals(activeState) && st.progress() > 0.005f) {
+                activeState = "streaming";
+            }
+        } catch (Throwable t) {
+            recordLog("stats_err:" + t.getClass().getSimpleName());
+        }
+    }
+
     private SessionManager ensureSessionStarted() throws Throwable {
         if (nativeUnavailable) {
             throw new UnsatisfiedLinkError(nativeUnavailableReason);
         }
         if (session != null && session.isRunning()) {
+            activeSessionFlag = true;
             return session;
         }
         recordLog("session_creating");
@@ -176,41 +236,44 @@ public class LocalTorrentProxy {
                             if (ata.error() != null && ata.error().isError()) {
                                 String err = "add_torrent_err:" + ata.error().getMessage();
                                 recordLog(err);
-                                synchronized (lock) {
-                                    if (generation.get() == curGen) {
-                                        activeState = "error";
-                                        activeError = err;
-                                    }
+                                if (generation.get() == curGen) {
+                                    activeState = "error";
+                                    activeError = err;
                                 }
                                 return;
                             }
-                            final TorrentHandle h = ata.handle();
+                            TorrentHandle h = ata.handle();
+                            final String ihHex = (h != null && h.isValid() && h.infoHash() != null) ? h.infoHash().toHex() : "";
+                            if (ihHex.isEmpty()) return;
                             recordLog("add_torrent_ok");
                             torrentExec.submit(() -> {
                                 if (generation.get() != curGen) return;
-                                try {
-                                    synchronized (lock) { activeHandle = h; }
-                                    if (h != null && h.isValid()) {
-                                        h.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
-                                        h.resume();
+                                activeInfoHashHex = ihHex;
+                                TorrentHandle live = findActiveHandle(ihHex);
+                                if (live != null) {
+                                    try {
+                                        live.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
+                                        live.resume();
+                                    } catch (Throwable t) {
+                                        recordLog("add_handle_err:" + t.getClass().getSimpleName());
                                     }
-                                } catch (Throwable t) {
-                                    recordLog("add_handle_err:" + t.getClass().getSimpleName() + ":" + t.getMessage());
                                 }
                             });
                         } else if (type == AlertType.METADATA_RECEIVED) {
-                            final TorrentHandle h = ((MetadataReceivedAlert) alert).handle();
+                            TorrentHandle h = ((MetadataReceivedAlert) alert).handle();
+                            final String ihHex = (h != null && h.isValid() && h.infoHash() != null) ? h.infoHash().toHex() : "";
+                            if (ihHex.isEmpty()) return;
                             recordLog("metadata_received");
                             torrentExec.submit(() -> {
                                 if (generation.get() != curGen) return;
-                                try {
-                                    if (h != null && h.isValid()) {
-                                        configureSequentialFile(curGen, h, activeFileIdx);
-                                    }
-                                } catch (Throwable t) {
-                                    String err = "meta_cfg_err:" + t.getClass().getSimpleName() + ":" + t.getMessage();
-                                    recordLog(err);
-                                    synchronized (lock) {
+                                activeInfoHashHex = ihHex;
+                                TorrentHandle live = findActiveHandle(ihHex);
+                                if (live != null) {
+                                    try {
+                                        configureSequentialFile(curGen, live, activeFileIdx);
+                                    } catch (Throwable t) {
+                                        String err = "meta_cfg_err:" + t.getClass().getSimpleName() + ":" + t.getMessage();
+                                        recordLog(err);
                                         if (generation.get() == curGen) {
                                             activeState = "error";
                                             activeError = err;
@@ -218,27 +281,27 @@ public class LocalTorrentProxy {
                                     }
                                 }
                             });
+                        } else if (type == AlertType.PIECE_FINISHED) {
+                            int pieceIdx = ((PieceFinishedAlert) alert).pieceIndex();
+                            synchronized (pieceLock) {
+                                havePieces.set(pieceIdx);
+                                pieceLock.notifyAll();
+                            }
                         } else if (type == AlertType.TORRENT_ERROR) {
                             TorrentErrorAlert tea = (TorrentErrorAlert) alert;
                             String err = "torrent_err:" + (tea.error() != null ? tea.error().getMessage() : "unknown");
                             recordLog(err);
-                            synchronized (lock) {
-                                if (generation.get() == curGen) activeError = err;
-                            }
+                            if (generation.get() == curGen) activeError = err;
                         } else if (type == AlertType.FILE_ERROR) {
                             FileErrorAlert fea = (FileErrorAlert) alert;
                             String err = "file_err:" + (fea.error() != null ? fea.error().getMessage() : "unknown");
                             recordLog(err);
-                            synchronized (lock) {
-                                if (generation.get() == curGen) activeError = err;
-                            }
+                            if (generation.get() == curGen) activeError = err;
                         } else if (type == AlertType.SESSION_ERROR) {
                             SessionErrorAlert sea = (SessionErrorAlert) alert;
                             String err = "session_err:" + (sea.error() != null ? sea.error().getMessage() : "unknown");
                             recordLog(err);
-                            synchronized (lock) {
-                                if (generation.get() == curGen) activeError = err;
-                            }
+                            if (generation.get() == curGen) activeError = err;
                         } else if (type == AlertType.LISTEN_FAILED) {
                             ListenFailedAlert lfa = (ListenFailedAlert) alert;
                             recordLog("listen_failed:" + (lfa.error() != null ? lfa.error().getMessage() : "unknown"));
@@ -250,6 +313,8 @@ public class LocalTorrentProxy {
             });
             sm.start();
             session = sm;
+            activeSessionFlag = true;
+            ensureStatsTicker();
             recordLog("session_started");
             return sm;
         } catch (Throwable t) {
@@ -279,20 +344,28 @@ public class LocalTorrentProxy {
                 recordLog("start_requested:fileIdx=" + preferredFileIdx);
 
                 removeActiveTorrentOnly();
+                synchronized (pieceLock) {
+                    havePieces.clear();
+                    pieceLock.notifyAll();
+                }
                 clearCacheDir();
                 if (!cacheDir.exists()) cacheDir.mkdirs();
                 ensureServerStarted();
 
-                synchronized (lock) {
+                synchronized (metaLock) {
                     activeState = "connecting";
                     activeError = "";
                     activeFileName = "";
                     activeFileSize = 0;
                     activeFileIdx = preferredFileIdx;
                     metadataReady = false;
-                    activeHandle = null;
                     activeFile = null;
+                    cachedPeers = 0;
+                    cachedSeeders = 0;
+                    cachedDownloadBps = 0;
+                    cachedProgress = 0;
                     activeStreamUrl = "http://127.0.0.1:" + port + "/torrent?g=" + gen;
+                    metaLock.notifyAll();
                 }
 
                 SessionManager sm = ensureSessionStarted();
@@ -313,10 +386,9 @@ public class LocalTorrentProxy {
             } catch (Throwable t) {
                 String msg = t.getClass().getSimpleName() + ": " + (t.getMessage() != null ? t.getMessage() : "Torrent engine failed");
                 recordLog("start_fail:" + msg);
-                synchronized (lock) {
-                    activeState = "error";
-                    activeError = msg;
-                }
+                activeState = "error";
+                activeError = msg;
+                synchronized (metaLock) { metaLock.notifyAll(); }
                 out.put("ok", false).put("error", msg).put("logs", snapshotLogs());
                 if (cb != null) cb.onResult(out);
             }
@@ -375,9 +447,8 @@ public class LocalTorrentProxy {
         }
 
         File targetFile = new File(cacheDir, fs.filePath(chosen));
-        synchronized (lock) {
+        synchronized (metaLock) {
             if (generation.get() != gen) return;
-            activeHandle = h;
             activeFileIdx = chosen;
             activeFileName = fs.fileName(chosen);
             activeFileSize = size;
@@ -388,62 +459,55 @@ public class LocalTorrentProxy {
             endPiece = ep;
             metadataReady = true;
             activeState = "buffering";
+            metaLock.notifyAll();
         }
         recordLog("meta_ready:" + activeFileName + ":size=" + size + ":pieces=" + sp + "-" + ep);
     }
 
+    /** Pure-Java snapshot — zero JNI/SWIG access, impossible to SIGSEGV. */
     public JSObject getStats() {
         JSObject out = new JSObject();
-        synchronized (lock) {
-            out.put("active", session != null && !nativeUnavailable);
-            out.put("state", activeState);
-            out.put("ready", metadataReady);
-            out.put("error", activeError);
-            out.put("streamUrl", activeStreamUrl);
-            out.put("fileName", activeFileName);
-            out.put("fileSize", activeFileSize);
-            out.put("logs", snapshotLogs());
-            out.put("elapsedMs", startedAtMs > 0 ? Math.max(0L, System.currentTimeMillis() - startedAtMs) : 0L);
-            if (activeHandle != null) {
-                try {
-                    if (activeHandle.isValid()) {
-                        TorrentStatus st = activeHandle.status();
-                        out.put("peers", st.numPeers());
-                        out.put("seeders", st.numSeeds());
-                        out.put("downloadBps", st.downloadPayloadRate());
-                        out.put("progress", Math.round(st.progress() * 1000.0) / 10.0);
-                        if (metadataReady && "buffering".equals(activeState) && st.progress() > 0.01f) {
-                            activeState = "streaming";
-                            out.put("state", "streaming");
-                        }
-                    } else {
-                        out.put("peers", 0).put("seeders", 0).put("downloadBps", 0).put("progress", 0);
-                    }
-                } catch (Throwable t) {
-                    out.put("peers", 0).put("seeders", 0).put("downloadBps", 0).put("progress", 0);
-                }
-            } else {
-                out.put("peers", 0).put("seeders", 0).put("downloadBps", 0).put("progress", 0);
-            }
-        }
+        out.put("active", activeSessionFlag && !nativeUnavailable);
+        out.put("state", activeState);
+        out.put("ready", metadataReady);
+        out.put("error", activeError);
+        out.put("streamUrl", activeStreamUrl);
+        out.put("fileName", activeFileName);
+        out.put("fileSize", activeFileSize);
+        out.put("peers", cachedPeers);
+        out.put("seeders", cachedSeeders);
+        out.put("downloadBps", cachedDownloadBps);
+        out.put("progress", cachedProgress);
+        out.put("logs", snapshotLogs());
+        out.put("elapsedMs", startedAtMs > 0 ? Math.max(0L, System.currentTimeMillis() - startedAtMs) : 0L);
         return out;
     }
 
     public void stopCurrentStream() {
         generation.incrementAndGet();
+        synchronized (metaLock) { metaLock.notifyAll(); }
+        synchronized (pieceLock) { pieceLock.notifyAll(); }
         torrentExec.submit(() -> {
             try {
                 removeActiveTorrentOnly();
+                synchronized (pieceLock) {
+                    havePieces.clear();
+                    pieceLock.notifyAll();
+                }
                 clearCacheDir();
-                synchronized (lock) {
+                synchronized (metaLock) {
                     activeState = "idle";
                     activeError = "";
                     activeStreamUrl = "";
                     activeFileName = "";
                     activeFileSize = 0;
                     metadataReady = false;
-                    activeHandle = null;
                     activeFile = null;
+                    cachedPeers = 0;
+                    cachedSeeders = 0;
+                    cachedDownloadBps = 0;
+                    cachedProgress = 0;
+                    metaLock.notifyAll();
                 }
                 recordLog("stopped");
             } catch (Throwable t) {
@@ -454,11 +518,15 @@ public class LocalTorrentProxy {
 
     public void shutdown() {
         generation.incrementAndGet();
+        activeSessionFlag = false;
+        synchronized (metaLock) { metaLock.notifyAll(); }
+        synchronized (pieceLock) { pieceLock.notifyAll(); }
         try {
             if (serverSocket != null) serverSocket.close();
         } catch (IOException ignored) {}
         if (acceptPool != null) acceptPool.shutdownNow();
         if (clientPool != null) clientPool.shutdownNow();
+        statsScheduler.shutdownNow();
         torrentExec.submit(() -> {
             try {
                 removeActiveTorrentOnly();
@@ -473,21 +541,51 @@ public class LocalTorrentProxy {
     }
 
     private void removeActiveTorrentOnly() {
-        TorrentHandle h;
-        synchronized (lock) {
-            h = activeHandle;
-            activeHandle = null;
-            metadataReady = false;
-        }
-        if (session != null && h != null) {
-            try {
-                if (h.isValid()) {
+        String ih = activeInfoHashHex;
+        activeInfoHashHex = "";
+        metadataReady = false;
+        if (session != null && !ih.isEmpty()) {
+            TorrentHandle h = findActiveHandle(ih);
+            if (h != null) {
+                try {
                     session.remove(h, SessionHandle.DELETE_FILES);
+                } catch (Throwable t) {
+                    recordLog("remove_err:" + t.getClass().getSimpleName());
                 }
-            } catch (Throwable t) {
-                recordLog("remove_err:" + t.getClass().getSimpleName());
             }
         }
+    }
+
+    private void prioritizeWindowAsync(final int gen, final int piece, final int lastPiece) {
+        torrentExec.submit(() -> {
+            if (generation.get() != gen) return;
+            TorrentHandle h = findActiveHandle(activeInfoHashHex);
+            if (h == null) return;
+            try {
+                int max = Math.min(lastPiece, piece + READ_WINDOW_PIECES);
+                for (int p = piece; p <= max; p++) {
+                    boolean has;
+                    synchronized (pieceLock) { has = havePieces.get(p); }
+                    if (!has) {
+                        h.setPieceDeadline(p, (p - piece) * 150);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private boolean waitForPiece(int gen, int piece, int lastPiece) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + PIECE_WAIT_TIMEOUT_MS;
+        prioritizeWindowAsync(gen, piece, lastPiece);
+        synchronized (pieceLock) {
+            while (generation.get() == gen && System.currentTimeMillis() < deadline) {
+                if (havePieces.get(piece)) return true;
+                long remain = deadline - System.currentTimeMillis();
+                if (remain <= 0) break;
+                pieceLock.wait(Math.min(remain, 500L));
+            }
+        }
+        return false;
     }
 
     private void clearCacheDir() {
@@ -543,40 +641,28 @@ public class LocalTorrentProxy {
             recordLog("http_req:" + method + (rangeHeader != null ? ":" + rangeHeader : ""));
 
             long metaDeadline = System.currentTimeMillis() + PIECE_WAIT_TIMEOUT_MS;
-            while (generation.get() == gen && System.currentTimeMillis() < metaDeadline) {
-                synchronized (lock) {
-                    if (metadataReady && activeFile != null && activeFileSize > 0) break;
-                    if ("error".equals(activeState)) {
-                        writeError(rawOut, 502, "Bad Gateway", activeError);
-                        return;
-                    }
+            synchronized (metaLock) {
+                while (generation.get() == gen && !metadataReady && !"error".equals(activeState) && System.currentTimeMillis() < metaDeadline) {
+                    long remain = metaDeadline - System.currentTimeMillis();
+                    if (remain <= 0) break;
+                    metaLock.wait(Math.min(remain, 500L));
                 }
-                Thread.sleep(200);
             }
 
-            File file;
-            long fileSize;
-            String fileName;
-            long fOffset;
-            int pLen;
-            int ep;
-            TorrentHandle handle;
-            synchronized (lock) {
-                if (generation.get() != gen || !metadataReady || activeFile == null || activeFileSize <= 0) {
-                    String err = "Timed out waiting for torrent metadata";
-                    recordLog("http_504:" + err);
-                    if (generation.get() == gen && activeError.isEmpty()) activeError = err;
-                    writeError(rawOut, 504, "Gateway Timeout", err);
-                    return;
-                }
-                file = activeFile;
-                fileSize = activeFileSize;
-                fileName = activeFileName;
-                fOffset = fileOffsetInTorrent;
-                pLen = pieceLength;
-                ep = endPiece;
-                handle = activeHandle;
+            if (generation.get() != gen || !metadataReady || activeFile == null || activeFileSize <= 0) {
+                String err = activeError.isEmpty() ? "Timed out waiting for torrent metadata" : activeError;
+                recordLog("http_504:" + err);
+                if (generation.get() == gen && activeError.isEmpty()) activeError = err;
+                writeError(rawOut, "error".equals(activeState) ? 502 : 504, "Unavailable", err);
+                return;
             }
+
+            final File file = activeFile;
+            final long fileSize = activeFileSize;
+            final String fileName = activeFileName;
+            final long fOffset = fileOffsetInTorrent;
+            final int pLen = pieceLength;
+            final int ep = endPiece;
 
             long rangeStart = 0;
             long rangeEnd = fileSize - 1;
@@ -616,10 +702,10 @@ public class LocalTorrentProxy {
             while (pos <= rangeEnd && generation.get() == gen && !s.isClosed()) {
                 int piece = (int) ((fOffset + pos) / pLen);
                 if (piece != lastPrioritized) {
-                    prioritizeWindow(handle, piece, ep);
+                    prioritizeWindowAsync(gen, piece, ep);
                     lastPrioritized = piece;
                 }
-                if (!waitForPiece(gen, handle, piece)) {
+                if (!waitForPiece(gen, piece, ep)) {
                     recordLog("piece_wait_timeout:" + piece);
                     break;
                 }
@@ -647,35 +733,6 @@ public class LocalTorrentProxy {
         } catch (Throwable t) {
             recordLog("http_err:" + t.getClass().getSimpleName() + ":" + t.getMessage());
         }
-    }
-
-    private void prioritizeWindow(TorrentHandle handle, int piece, int lastPiece) {
-        if (handle == null) return;
-        try {
-            if (!handle.isValid()) return;
-            int max = Math.min(lastPiece, piece + READ_WINDOW_PIECES);
-            for (int p = piece; p <= max; p++) {
-                if (!handle.havePiece(p)) {
-                    handle.setPieceDeadline(p, (p - piece) * 150);
-                }
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private boolean waitForPiece(int gen, TorrentHandle handle, int piece) throws InterruptedException {
-        if (handle == null) return false;
-        long deadline = System.currentTimeMillis() + PIECE_WAIT_TIMEOUT_MS;
-        while (generation.get() == gen && System.currentTimeMillis() < deadline) {
-            try {
-                if (!handle.isValid()) return false;
-                if (handle.havePiece(piece)) return true;
-                handle.setPieceDeadline(piece, 0);
-            } catch (Throwable e) {
-                return false;
-            }
-            Thread.sleep(150);
-        }
-        return false;
     }
 
     private static boolean isVideoFileName(String name) {
