@@ -26,14 +26,21 @@ type developerLogPayload struct {
 	TMDBID        string           `json:"tmdbId" bson:"tmdbId"`
 	Season        int              `json:"season,omitempty" bson:"season,omitempty"`
 	Episode       int              `json:"episode,omitempty" bson:"episode,omitempty"`
-	Reason        string           `json:"reason,omitempty" bson:"reason,omitempty"`
-	AppVersion    string           `json:"appVersion,omitempty" bson:"appVersion,omitempty"`
-	Platform      string           `json:"platform,omitempty" bson:"platform,omitempty"`
-	Viewport      map[string]any   `json:"viewport,omitempty" bson:"viewport,omitempty"`
-	NetworkEvents []map[string]any `json:"networkEvents,omitempty" bson:"networkEvents,omitempty"`
-	ConsoleEvents []map[string]any `json:"consoleEvents,omitempty" bson:"consoleEvents,omitempty"`
-	PostMessages  []map[string]any `json:"postMessages,omitempty" bson:"postMessages,omitempty"`
-	UIEvents      []map[string]any `json:"uiEvents,omitempty" bson:"uiEvents,omitempty"`
+	Reason         string           `json:"reason,omitempty" bson:"reason,omitempty"`
+	FailStage      string           `json:"failStage,omitempty" bson:"failStage,omitempty"`
+	TimeoutMs      int              `json:"timeoutMs,omitempty" bson:"timeoutMs,omitempty"`
+	Attempts       int              `json:"attempts,omitempty" bson:"attempts,omitempty"`
+	FirstMediaMs   int64            `json:"firstMediaMs,omitempty" bson:"firstMediaMs,omitempty"`
+	NetworkType    string           `json:"networkType,omitempty" bson:"networkType,omitempty"`
+	WebViewVersion string           `json:"webviewVersion,omitempty" bson:"webviewVersion,omitempty"`
+	AppVersion     string           `json:"appVersion,omitempty" bson:"appVersion,omitempty"`
+	Platform       string           `json:"platform,omitempty" bson:"platform,omitempty"`
+	Viewport       map[string]any   `json:"viewport,omitempty" bson:"viewport,omitempty"`
+	Timeline       []map[string]any `json:"timeline,omitempty" bson:"timeline,omitempty"`
+	NetworkEvents  []map[string]any `json:"networkEvents,omitempty" bson:"networkEvents,omitempty"`
+	ConsoleEvents  []map[string]any `json:"consoleEvents,omitempty" bson:"consoleEvents,omitempty"`
+	PostMessages   []map[string]any `json:"postMessages,omitempty" bson:"postMessages,omitempty"`
+	UIEvents       []map[string]any `json:"uiEvents,omitempty" bson:"uiEvents,omitempty"`
 }
 
 func summarizeDeveloperLog(doc developerLogPayload) map[string]any {
@@ -92,31 +99,49 @@ func (h *AdminHandler) PostDeveloperLog(w http.ResponseWriter, r *http.Request) 
 		body.Provider = "unknown"
 	}
 
+	// Cap stored diagnostic array sizes to protect MongoDB storage.
+	if len(body.NetworkEvents) > 60 {
+		body.NetworkEvents = body.NetworkEvents[:60]
+	}
+	if len(body.ConsoleEvents) > 60 {
+		body.ConsoleEvents = body.ConsoleEvents[:60]
+	}
+	if len(body.Timeline) > 40 {
+		body.Timeline = body.Timeline[:40]
+	}
+
 	adminUsername := ""
 	if claims != nil {
 		adminUsername = claims.Username
 	}
 
 	record := bson.M{
-		"createdAt":     time.Now().UTC(),
-		"adminUsername": adminUsername,
-		"provider":      body.Provider,
-		"sourceId":      body.SourceID,
-		"streamUrl":     body.StreamURL,
-		"mediaTitle":    body.MediaTitle,
-		"mediaType":     body.MediaType,
-		"tmdbId":        body.TMDBID,
-		"season":        body.Season,
-		"episode":       body.Episode,
-		"reason":        body.Reason,
-		"appVersion":    body.AppVersion,
-		"platform":      body.Platform,
-		"viewport":      body.Viewport,
-		"networkEvents": body.NetworkEvents,
-		"consoleEvents": body.ConsoleEvents,
-		"postMessages":  body.PostMessages,
-		"uiEvents":      body.UIEvents,
-		"summary":       summarizeDeveloperLog(body),
+		"createdAt":      time.Now().UTC(),
+		"adminUsername":  adminUsername,
+		"provider":       body.Provider,
+		"sourceId":       body.SourceID,
+		"streamUrl":      body.StreamURL,
+		"mediaTitle":     body.MediaTitle,
+		"mediaType":      body.MediaType,
+		"tmdbId":         body.TMDBID,
+		"season":         body.Season,
+		"episode":        body.Episode,
+		"reason":         body.Reason,
+		"failStage":      body.FailStage,
+		"timeoutMs":      body.TimeoutMs,
+		"attempts":       body.Attempts,
+		"firstMediaMs":   body.FirstMediaMs,
+		"networkType":    body.NetworkType,
+		"webviewVersion": body.WebViewVersion,
+		"appVersion":     body.AppVersion,
+		"platform":       body.Platform,
+		"viewport":       body.Viewport,
+		"timeline":       body.Timeline,
+		"networkEvents":  body.NetworkEvents,
+		"consoleEvents":  body.ConsoleEvents,
+		"postMessages":   body.PostMessages,
+		"uiEvents":       body.UIEvents,
+		"summary":        summarizeDeveloperLog(body),
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
