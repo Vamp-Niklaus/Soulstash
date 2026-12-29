@@ -263,6 +263,7 @@ public class LocalStreamProxy {
                 return;
             }
 
+            boolean isHd4uReq = !noRef && referer != null && referer.toLowerCase(Locale.ROOT).contains("hdplay4u");
             boolean looksSniffable = !"HEAD".equals(method) && status >= 200 && status < 400 && (
                 lowerMime.contains("mpegurl")
                 || lowerMime.contains("vtt")
@@ -271,7 +272,8 @@ public class LocalStreamProxy {
                 || lowerTarget.contains("master.txt")
                 || lowerTarget.contains("streamrip.fun/m/")
                 || lowerTarget.contains("framextv.app/api/proxy")
-                || lowerTarget.contains("zephyrine.top/range/")
+                || lowerTarget.contains("/range/")
+                || isHd4uReq
             );
 
             InputStream passStream = null;
@@ -283,7 +285,7 @@ public class LocalStreamProxy {
                 if (pn > 0) {
                     pbis.unread(peek, 0, pn);
                 }
-                String head = pn > 0 ? new String(peek, 0, pn, StandardCharsets.US_ASCII).trim() : "";
+                String head = pn > 0 ? new String(peek, 0, pn, StandardCharsets.UTF_8).replace("\uFEFF", "").trim() : "";
                 boolean isHls = head.startsWith("#EXTM3U");
                 boolean isVtt = head.startsWith("WEBVTT");
                 if (isHls || isVtt) {
@@ -315,7 +317,9 @@ public class LocalStreamProxy {
                     contentType = "image/jpeg";
                 } else if (pn >= 4 && (peek[0] & 0xFF) == 0x89 && peek[1] == 0x50 && peek[2] == 0x4E && peek[3] == 0x47) {
                     contentType = "image/png";
-                } else if (pn >= 1 && (peek[0] & 0xFF) == 0x47 && lowerTarget.contains("zephyrine.top/range/")) {
+                } else if (pn >= 4 && (peek[0] & 0xFF) == 0x47
+                        && (lowerTarget.contains("/range/") || isHd4uReq)
+                        && ((peek[1] & 0xFF) < 0x20 || ((peek[1] & 0xFF) >= 0x40 && (peek[1] & 0xFF) <= 0x5F))) {
                     contentType = "video/mp2t";
                 }
                 passStream = pbis;

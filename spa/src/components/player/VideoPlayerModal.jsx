@@ -2799,10 +2799,15 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         server: curSrv?.label || providerAdapter.activeServer?.id || '',
         url: failedUrl
       });
+      const vErrEl = directVideoRef.current;
+      const vidDiag = vErrEl
+        ? `readyState=${vErrEl.readyState} networkState=${vErrEl.networkState} t=${(vErrEl.currentTime || 0).toFixed(2)} paused=${Boolean(vErrEl.paused)} err=${vErrEl.error?.code || 0} hls=${Boolean(hlsInstanceRef.current)}`
+        : 'no_video_el';
       reportPlayerIssue('unified_error', {
         provider: curSrv?.providerId || providerAdapter.providerId,
         server: curSrv?.label || activeServerId || '',
         reason: String(reason || 'unknown'),
+        detail: vidDiag,
         mediaTitle: request?.seriesTitle || request?.title || '',
         mediaType: request?.mediaType || (Number(request?.seasonNumber || 0) > 0 ? 'tv' : 'movie'),
         tmdbId: String(request?.tmdbId || ''),
@@ -3230,13 +3235,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       reportPlayerIssue('stall_watchdog', {
         provider: providerAdapter.providerId || '',
         server: activeServerId || '',
-        reason: 'no_playback_10s',
+        reason: 'no_playback_18s',
+        detail: v
+          ? `readyState=${v.readyState} networkState=${v.networkState} t=${curTime.toFixed(2)} err=${v.error?.code || 0} hls=${Boolean(hlsInstanceRef.current)}`
+          : 'no_video_el',
         mediaTitle: request?.seriesTitle || request?.title || '',
         tmdbId: String(request?.tmdbId || ''),
         url: unifiedOverrideUrl
       });
       handleDirectStuckRef.current?.('stall-watchdog');
-    }, 10000);
+    }, 18000);
     return () => window.clearTimeout(t);
   }, [unifiedOverrideUrl, isDirectVideoPlaying, isYouTubeActive, activeServerId, providerAdapter.providerId, request]);
 
