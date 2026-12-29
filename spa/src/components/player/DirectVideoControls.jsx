@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { handleDirectOverlayKey, seekVideo, changeVideoVolume } from './directOverlayNav.js';
 import { getMediaDuration, seekTo } from './hlsSession.js';
 import { applyPlayerPrefs, saveRatePref, saveVolumePref } from './playerPrefs.js';
@@ -137,7 +137,70 @@ function readFavSource() {
   }
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, activeProviderId = '', onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '', onCastStopped = null }) {
+function parseVttTimeSec(raw) {
+  const parts = String(raw || '').trim().replace(',', '.').split(':');
+  if (parts.length === 3) return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
+  if (parts.length === 2) return Number(parts[0]) * 60 + Number(parts[1]);
+  return Number(parts[0]) || 0;
+}
+
+function parseThumbVttCues(text, baseUrl) {
+  const cues = [];
+  let proxyOrigin = '';
+  let proxyRef = '';
+  let proxyOrg = '';
+  let proxyNoRef = '';
+  let upstreamBase = baseUrl;
+  try {
+    const bu = new URL(baseUrl);
+    if (bu.pathname === '/p' && bu.searchParams.get('u')) {
+      proxyOrigin = bu.origin;
+      upstreamBase = bu.searchParams.get('u');
+      proxyRef = bu.searchParams.get('r') || '';
+      proxyOrg = bu.searchParams.get('o') || '';
+      proxyNoRef = bu.searchParams.get('nr') || '';
+    }
+  } catch (_) {}
+  const blocks = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(/\n{2,}/);
+  for (const block of blocks) {
+    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+    const arrowIdx = lines.findIndex((l) => l.includes('-->'));
+    if (arrowIdx < 0 || arrowIdx + 1 >= lines.length) continue;
+    const [startRaw, endRaw] = lines[arrowIdx].split('-->').map((s) => s.trim().split(' ')[0]);
+    const start = parseVttTimeSec(startRaw);
+    const end = parseVttTimeSec(endRaw);
+    const refLine = lines[arrowIdx + 1];
+    const [imgPart, hashPart = ''] = refLine.split('#');
+    let imgUrl = imgPart.trim();
+    const alreadyProxied = Boolean(proxyOrigin && imgUrl.startsWith(`${proxyOrigin}/p?`));
+    if (!alreadyProxied) {
+      try { imgUrl = new URL(imgUrl, upstreamBase).toString(); } catch (_) {}
+      if (proxyOrigin && imgUrl.startsWith('http')) {
+        const qp = new URLSearchParams();
+        qp.set('u', imgUrl);
+        if (proxyNoRef === '1') qp.set('nr', '1');
+        else {
+          if (proxyRef) qp.set('r', proxyRef);
+          if (proxyOrg) qp.set('o', proxyOrg);
+        }
+        imgUrl = `${proxyOrigin}/p?${qp.toString()}`;
+      }
+    }
+    const m = hashPart.match(/xywh=(\d+),(\d+),(\d+),(\d+)/i);
+    cues.push({
+      start,
+      end,
+      url: imgUrl,
+      x: m ? Number(m[1]) : 0,
+      y: m ? Number(m[2]) : 0,
+      w: m ? Number(m[3]) : 0,
+      h: m ? Number(m[4]) : 0
+    });
+  }
+  return cues;
+}
+
+export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, activeProviderId = '', onSelectServer = null, sourceGroups = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], thumbsVttUrl = '', youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '', onCastStopped = null }) {
   const castState = useCastState();
   const isCasting = Boolean(castState.connected);
   const [castOpen, setCastOpen] = useState(false);
@@ -260,6 +323,25 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
   const [snap, setSnap] = useState({ paused: true, time: 0, duration: 0, buffered: 0, seeking: false, waiting: false, volume: 1, muted: false, rate: 1, loop: false });
   const [scrub, setScrub] = useState(null);
   const [hoverSeek, setHoverSeek] = useState(null);
+  const [thumbCues, setThumbCues] = useState([]);
+  const [seekPendingTarget, setSeekPendingTarget] = useState(null);
+  const pendingSeekRef = useRef(null); // { target, from, startedAt, timer, seekedMs, buffered }
+  useEffect(() => {
+    if (!thumbsVttUrl) {
+      setThumbCues([]);
+      return undefined;
+    }
+    let cancelled = false;
+    fetch(thumbsVttUrl)
+      .then((r) => (r.ok ? r.text() : ''))
+      .then((txt) => {
+        if (cancelled) return;
+        setThumbCues(parseThumbVttCues(txt, thumbsVttUrl));
+      })
+      .catch(() => { if (!cancelled) setThumbCues([]); });
+    return () => { cancelled = true; };
+  }, [thumbsVttUrl]);
+
   const scrubRef = useRef(null);
   const scrubTimer = useRef(0);
   const seekWrapRef = useRef(null);
@@ -346,10 +428,38 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     const sync = (ev) => setSnap((prev) => {
       const evType = ev?.type;
       const curTime = el.currentTime || 0;
+      const pending = pendingSeekRef.current;
+      if (pending) {
+        if (evType === 'seeked' || (Math.abs(curTime - pending.target) < 1.5 && evType === 'timeupdate')) {
+          if (!pending.seekedMs) {
+            pending.seekedMs = Math.round(performance.now() - pending.startedAt);
+          }
+          if (evType === 'seeked' || evType === 'playing' || evType === 'canplay') {
+            window.clearTimeout(pending.timer);
+            const totalMs = Math.round(performance.now() - pending.startedAt);
+            console.info('[SeekPerf]', {
+              from: Math.round(pending.from),
+              to: Math.round(pending.target),
+              seekToSeekedMs: pending.seekedMs,
+              seekToPlaybackMs: totalMs,
+              buffered: pending.buffered,
+              hlsActive: Boolean(hlsRef?.current),
+              srcType: /^blob:/i.test(el.currentSrc || '') ? 'mse_hls' : 'direct_http'
+            });
+            pendingSeekRef.current = null;
+            setSeekPendingTarget(null);
+          }
+        } else if (evType === 'waiting' && previewVideoRef.current && !previewDisabledRef.current) {
+          // Disable secondary preview decoder if main playback stalls while seeking/previewing
+          previewDisabledRef.current = true;
+          setPreviewFailed(true);
+          setPreviewReady(false);
+        }
+      }
       const advanced = !el.paused && Math.abs(curTime - lastAdvTimeRef.current) > 0.02;
       if (advanced) lastAdvTimeRef.current = curTime;
       let waiting = prev.waiting;
-      if (evType === 'seeking') waiting = true;
+      if (evType === 'seeking' || (pending && evType !== 'seeked' && evType !== 'playing' && evType !== 'canplay')) waiting = true;
       else if (evType === 'waiting') waiting = Boolean(el.paused || !advanced);
       else if (
         evType === 'playing' || evType === 'canplay' || evType === 'canplaythrough' || evType === 'seeked'
@@ -359,10 +469,10 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       }
       return {
         paused: el.paused,
-        time: curTime,
+        time: pendingSeekRef.current ? pendingSeekRef.current.target : curTime,
         duration: getMediaDuration(el, hlsRef?.current),
         buffered: bufferedEndAt(el),
-        seeking: el.seeking,
+        seeking: el.seeking || Boolean(pendingSeekRef.current),
         waiting,
         volume: el.volume,
         muted: el.muted,
@@ -577,12 +687,19 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
 
   const previewVideoRef = useRef(null);
   const previewSeekTimerRef = useRef(0);
+  const previewSeekStartedAtRef = useRef(0);
+  const previewDisabledRef = useRef(false);
   const [previewReady, setPreviewReady] = useState(false);
   const [previewFailed, setPreviewFailed] = useState(false);
   const previewTargetTime = scrub !== null ? scrub : (hoverSeek ? hoverSeek.time : null);
+  const matchedThumbCue = useMemo(() => {
+    if (!thumbCues.length || previewTargetTime === null) return null;
+    return thumbCues.find((c) => previewTargetTime >= c.start && previewTargetTime < c.end) || null;
+  }, [thumbCues, previewTargetTime]);
   const activeVideoSrc = el()?.currentSrc || el()?.src || '';
   const canVideoPreview = Boolean(
-    activeVideoSrc
+    !matchedThumbCue
+    && activeVideoSrc
     && !previewFailed
     && !isCasting
     && !/^blob:/i.test(activeVideoSrc)
@@ -590,6 +707,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     && !/\.m3u8(\?|$)/i.test(activeVideoSrc)
   );
   useEffect(() => {
+    previewDisabledRef.current = false;
     setPreviewReady(false);
     setPreviewFailed(false);
   }, [activeVideoSrc]);
@@ -598,13 +716,14 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     window.clearTimeout(previewSeekTimerRef.current);
     previewSeekTimerRef.current = window.setTimeout(() => {
       const pv = previewVideoRef.current;
-      if (!pv || !Number.isFinite(previewTargetTime)) return;
+      if (!pv || !Number.isFinite(previewTargetTime) || previewDisabledRef.current) return;
       try {
-        if (Math.abs((pv.currentTime || 0) - previewTargetTime) > 0.35) {
+        if (Math.abs((pv.currentTime || 0) - previewTargetTime) > 0.5) {
+          previewSeekStartedAtRef.current = performance.now();
           pv.currentTime = Math.max(0, previewTargetTime);
         }
       } catch (_) {}
-    }, 90);
+    }, 180);
     return () => window.clearTimeout(previewSeekTimerRef.current);
   }, [canVideoPreview, previewTargetTime]);
 
@@ -619,7 +738,32 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       return;
     }
     const v = el();
-    if (v) seekTo(v, target, hlsRef?.current);
+    if (!v) return;
+    if (pendingSeekRef.current?.timer) window.clearTimeout(pendingSeekRef.current.timer);
+    let targetBuffered = false;
+    try {
+      for (let i = 0; i < v.buffered.length; i += 1) {
+        if (target >= v.buffered.start(i) - 0.5 && target <= v.buffered.end(i) + 0.5) {
+          targetBuffered = true;
+          break;
+        }
+      }
+    } catch (_) {}
+    const timer = window.setTimeout(() => {
+      pendingSeekRef.current = null;
+      setSeekPendingTarget(null);
+    }, 4000);
+    pendingSeekRef.current = {
+      target,
+      from: v.currentTime || 0,
+      startedAt: performance.now(),
+      buffered: targetBuffered,
+      seekedMs: 0,
+      timer
+    };
+    setSeekPendingTarget(target);
+    setSnap((prev) => ({ ...prev, time: target, seeking: true, waiting: true }));
+    seekTo(v, target, hlsRef?.current);
   };
   const seekTimeFromClientX = (clientX) => {
     const rect = seekWrapRef.current?.getBoundingClientRect();
@@ -632,10 +776,12 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     const n = Number(value) || 0;
     scrubRef.current = n;
     setScrub(n);
-    window.clearTimeout(scrubTimer.current);
-    scrubTimer.current = window.setTimeout(commitSeek, 250);
+    // While dragging, update ONLY the UI — seek commits once on release.
   };
-  useEffect(() => () => window.clearTimeout(scrubTimer.current), []);
+  useEffect(() => () => {
+    window.clearTimeout(scrubTimer.current);
+    if (pendingSeekRef.current?.timer) window.clearTimeout(pendingSeekRef.current.timer);
+  }, []);
 
   const draggingSeekRef = useRef(false);
   const handleSeekChange = (value) => {
@@ -645,20 +791,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       previewSeek(n);
       return;
     }
-    if (isCasting) {
-      castSeek(n);
-      scrubRef.current = null;
-      setScrub(n);
-      window.clearTimeout(scrubTimer.current);
-      scrubTimer.current = window.setTimeout(() => setScrub(null), 600);
-      return;
-    }
-    const v = el();
-    if (v) seekTo(v, n, hlsRef?.current);
-    scrubRef.current = null;
-    setScrub(n);
-    window.clearTimeout(scrubTimer.current);
-    scrubTimer.current = window.setTimeout(() => setScrub(null), 600);
+    commitSeek(n);
   };
   const endSeekDrag = () => {
     draggingSeekRef.current = false;
@@ -1756,16 +1889,36 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           }}
           onMouseLeave={() => setHoverSeek(null)}
         >
-          {(scrub !== null || hoverSeek) && (
+          {(scrub !== null || seekPendingTarget !== null || hoverSeek) && (
             <div
               className="pointer-events-none absolute bottom-full mb-2 -translate-x-1/2 flex flex-col items-center gap-1 rounded-[8px] bg-black/90 p-1 text-[11px] font-medium text-white shadow-lg ring-1 ring-white/15"
               style={{
-                left: scrub !== null && uiSnap.duration > 0
-                  ? `${Math.max(10, Math.min(90, (scrub / uiSnap.duration) * 100))}%`
+                left: (scrub !== null || seekPendingTarget !== null) && uiSnap.duration > 0
+                  ? `${Math.max(10, Math.min(90, (((scrub !== null ? scrub : seekPendingTarget) / uiSnap.duration) * 100)))}%`
                   : `${Math.max(40, Math.min((seekWrapRef.current?.clientWidth || 300) - 40, hoverSeek?.leftPx || 0))}px`
               }}
             >
-              {canVideoPreview && (
+              {matchedThumbCue && matchedThumbCue.w > 0 && matchedThumbCue.h > 0 ? (
+                <div className="relative overflow-hidden rounded-[5px] bg-black" style={{ width: '128px', height: '72px' }}>
+                  <div
+                    style={{
+                      width: `${matchedThumbCue.w}px`,
+                      height: `${matchedThumbCue.h}px`,
+                      backgroundImage: `url("${matchedThumbCue.url}")`,
+                      backgroundPosition: `-${matchedThumbCue.x}px -${matchedThumbCue.y}px`,
+                      backgroundRepeat: 'no-repeat',
+                      transform: `scale(${128 / matchedThumbCue.w}, ${72 / matchedThumbCue.h})`,
+                      transformOrigin: 'top left'
+                    }}
+                  />
+                </div>
+              ) : matchedThumbCue && matchedThumbCue.url ? (
+                <img
+                  src={matchedThumbCue.url}
+                  alt=""
+                  className="h-[72px] w-[128px] rounded-[5px] bg-black object-cover"
+                />
+              ) : canVideoPreview ? (
                 <video
                   ref={previewVideoRef}
                   src={activeVideoSrc}
@@ -1776,6 +1929,13 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
                     if (e.currentTarget.videoWidth > 0) setPreviewReady(true);
                   }}
                   onSeeked={(e) => {
+                    const seekMs = previewSeekStartedAtRef.current ? (performance.now() - previewSeekStartedAtRef.current) : 0;
+                    if (seekMs > 1200) {
+                      previewDisabledRef.current = true;
+                      setPreviewFailed(true);
+                      setPreviewReady(false);
+                      return;
+                    }
                     if (e.currentTarget.videoWidth > 0) setPreviewReady(true);
                   }}
                   onError={() => {
@@ -1786,15 +1946,15 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
                     ? 'h-[72px] w-[128px] rounded-[5px] bg-black object-cover'
                     : 'pointer-events-none absolute h-0 w-0 opacity-0'}
                 />
-              )}
+              ) : null}
               <span className="px-1.5 pb-0.5 tabular-nums">
-                {formatTime(scrub !== null ? scrub : hoverSeek?.time || 0)}
+                {formatTime(scrub !== null ? scrub : (seekPendingTarget !== null ? seekPendingTarget : (hoverSeek?.time || 0)))}
               </span>
             </div>
           )}
           {(() => {
             const dur = uiSnap.duration || 0;
-            const shownTime = scrub !== null ? scrub : uiSnap.time;
+            const shownTime = scrub !== null ? scrub : (seekPendingTarget !== null ? seekPendingTarget : uiSnap.time);
             const pct = (x) => (dur > 0 ? Math.max(0, Math.min(100, (x / dur) * 100)) : 0);
             return (
               <>

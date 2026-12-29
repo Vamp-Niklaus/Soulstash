@@ -114,6 +114,12 @@ public class HeadlessExtractor {
     private volatile String activeProvider = "";
     private volatile String activeUrl = "";
     private volatile long startedAt = 0L;
+    private volatile int activeTimeoutMs = 15000;
+    private volatile long firstMediaMs = -1L;
+    private volatile boolean sawPageError = false;
+    private volatile boolean sawChallenge = false;
+    private volatile int lastHttpErrorCode = 0;
+    private volatile String lastMainFrameError = "";
     private volatile int dfsClicks = 0;
     private Callback activeCallback;
     private Runnable timeoutRunnable;
@@ -122,7 +128,10 @@ public class HeadlessExtractor {
 
     private final List<JSObject> capturedStreams = new ArrayList<>();
     private final List<JSObject> capturedSubtitles = new ArrayList<>();
+    private final List<JSObject> capturedThumbs = new ArrayList<>();
     private final List<JSObject> capturedApis = new ArrayList<>();
+    private final List<JSObject> capturedRequests = new ArrayList<>();
+    private final List<JSObject> capturedTimeline = new ArrayList<>();
     private final List<String> capturedLogs = new ArrayList<>();
     private final Set<String> seenKeys = new HashSet<>();
     private final Object lock = new Object();
@@ -154,15 +163,102 @@ public class HeadlessExtractor {
 
     private void logLine(String msg) {
         if (msg == null) return;
-        String clean = msg.length() > 300 ? msg.substring(0, 300) : msg;
+        String clean = redactSecrets(msg);
+        if (clean.length() > 300) clean = clean.substring(0, 300);
         synchronized (lock) {
             if (capturedLogs.size() < 80) capturedLogs.add(clean);
+        }
+        String low = clean.toLowerCase(Locale.ROOT);
+        if (low.contains("just a moment") || low.contains("cf-challenge") || low.contains("turnstile") || low.contains("captcha") || low.contains("attention required")) {
+            sawChallenge = true;
         }
         String kind = clean.startsWith("dfs_click") ? "click"
             : clean.contains("http=4") || clean.contains("http=5") || clean.contains("err=") || clean.startsWith("vb_fail") ? "error"
             : clean.startsWith("vb_srv:") ? "server"
             : "log";
         emitLive(kind, activeProvider, clean);
+    }
+
+    private void recordTimeline(String event, String detail) {
+        long elapsed = startedAt > 0 ? Math.max(0L, System.currentTimeMillis() - startedAt) : 0L;
+        JSObject item = new JSObject();
+        item.put("t", elapsed);
+        item.put("ev", event == null ? "event" : event);
+        if (detail != null && !detail.isEmpty()) {
+            item.put("detail", shorten(redactSecrets(detail), 160));
+        }
+        synchronized (lock) {
+            if (capturedTimeline.size() < 40) capturedTimeline.add(item);
+        }
+    }
+
+    private void recordRequestDecision(String url, String kind, String decision, String reason, int status) {
+        if (url == null || url.isEmpty()) return;
+        String redacted = shorten(redactUrl(url), 220);
+        synchronized (lock) {
+            if (capturedRequests.size() >= 40) return;
+            if (!seenKeys.add("req:" + decision + ":" + redacted)) return;
+            JSObject obj = new JSObject();
+            obj.put("url", redacted);
+            obj.put("kind", kind);
+            obj.put("decision", decision);
+            if (reason != null && !reason.isEmpty()) obj.put("reason", reason);
+            if (status > 0) obj.put("status", status);
+            obj.put("t", startedAt > 0 ? Math.max(0L, System.currentTimeMillis() - startedAt) : 0L);
+            capturedRequests.add(obj);
+        }
+    }
+
+    private static String redactUrl(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        return raw.replaceAll("(?i)([?&](?:token|sig|signature|key|api_key|auth|authorization|cookie|cookies|hdnts|policy|expires|x-vb-token)=)[^&]+", "$1[REDACTED]");
+    }
+
+    private static String redactSecrets(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String out = redactUrl(raw);
+        out = out.replaceAll("(?i)(cookie|authorization|set-cookie)\\s*[:=]\\s*[^;\\s,]+", "$1=[REDACTED]");
+        return out;
+    }
+
+    private String getNetworkType() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return "unknown";
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                android.net.Network nw = cm.getActiveNetwork();
+                if (nw == null) return "none";
+                android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(nw);
+                if (caps == null) return "unknown";
+                if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) return "wifi";
+                if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) return "cellular";
+                if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) return "ethernet";
+                return "other";
+            }
+        } catch (Exception ignored) {}
+        return "unknown";
+    }
+
+    private String getWebViewVersion() {
+        try {
+            android.content.pm.PackageInfo pkg = WebViewCompat.getCurrentWebViewPackage(context);
+            if (pkg != null && pkg.versionName != null) return pkg.versionName;
+        } catch (Exception ignored) {}
+        return "unknown";
+    }
+
+    private String classifyFailStage(String note) {
+        if ("source_mismatch".equals(note)) return "type_mismatch";
+        if ("init_failed".equals(note)) return "init_failed";
+        if (sawChallenge) return "blocked_by_challenge";
+        if (lastHttpErrorCode == 403) return "manifest_http_403";
+        if (lastHttpErrorCode == 404) return "manifest_http_404";
+        if (lastHttpErrorCode == 429) return "manifest_http_429";
+        if (lastHttpErrorCode >= 500) return "manifest_http_5xx";
+        if (sawPageError && firstMediaMs < 0) return "page_load_failed";
+        if (firstMediaMs < 0) return "no_media_request";
+        if ("timeout".equals(note)) return "extraction_timeout";
+        return note == null || note.isEmpty() ? "no_media_request" : note;
     }
 
     public void setPreviewVisible(Activity activity, boolean visible) {
@@ -368,7 +464,19 @@ public class HeadlessExtractor {
                 }
                 String desc = (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M && error != null)
                     ? (error.getErrorCode() + ":" + error.getDescription()) : "err";
+                boolean isEmbedHostError = request.isForMainFrame()
+                    || (!activeUrl.isEmpty() && u.startsWith(originOf(activeUrl)) && (u.contains("/embed") || u.contains("/movie/") || u.contains("/tv/") || u.contains("/watch/") || u.contains("/series/")));
+                if (isEmbedHostError) {
+                    sawPageError = true;
+                    lastMainFrameError = desc;
+                }
+                recordTimeline(isEmbedHostError ? "page_error" : "subreq_error", desc + " " + u);
+                recordRequestDecision(u, isEmbedHostError ? "document" : "subresource", "error", desc, 0);
                 logLine("wv_err:main=" + request.isForMainFrame() + ":" + desc + ":" + shorten(u, 90));
+                if (isEmbedHostError && (desc.contains("ERR_CONNECTION_RESET") || desc.contains("ERR_CONNECTION_REFUSED") || desc.contains("ERR_NAME_NOT_RESOLVED"))) {
+                    final int errGen = activeGen;
+                    mainHandler.post(() -> finishJob(errGen, false, "page_load_failed"));
+                }
             }
 
             @Override
@@ -377,6 +485,11 @@ public class HeadlessExtractor {
                 String u = request.getUrl() != null ? request.getUrl().toString() : "";
                 int code = errorResponse.getStatusCode();
                 if (code >= 400 && !u.endsWith(".ico") && !u.endsWith(".png")) {
+                    if (request.isForMainFrame() || u.contains(".m3u8") || u.contains(".mp4") || u.contains("/api/")) {
+                        lastHttpErrorCode = code;
+                    }
+                    recordTimeline("http_error", code + " main=" + request.isForMainFrame() + " " + u);
+                    recordRequestDecision(u, request.isForMainFrame() ? "document" : "api_or_media", "error", "http_" + code, code);
                     logLine("wv_http:" + code + ":main=" + request.isForMainFrame() + ":" + shorten(u, 90));
                 }
             }
@@ -401,6 +514,7 @@ public class HeadlessExtractor {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (!active || url == null || "about:blank".equals(url)) return;
+                recordTimeline("page_start", url);
                 emitLive("log", activeProvider, "page_start:" + shorten(url, 90));
                 ensureSilenceJs(activeGen);
                 if (activeProvider.contains("vidbolt")) return; // doc-start hook handles VidBolt inside the iframe
@@ -442,6 +556,7 @@ public class HeadlessExtractor {
             @Override
             public void onPageFinished(WebView view, String url) {
                 if (!active || url == null || "about:blank".equals(url)) return;
+                recordTimeline("page_finish", url);
                 emitLive("log", activeProvider, "page_done:" + shorten(url, 90));
                 if (activeProvider.contains("vidbolt")) {
                     // Check if the iframe element actually exists and what its src/size are
@@ -593,9 +708,9 @@ public class HeadlessExtractor {
                 + "if(window.__ssHd4uInstalled) return; window.__ssHd4uInstalled=1;"
                 + "function send(o){try{if(window.SoulstashHD4U)window.SoulstashHD4U.postMessage(JSON.stringify(o));}catch(e){}}"
                 + "var sent={};"
-                + "function emitStream(u,srv){"
+                + "function emitStream(u,srv,force){"
                 + "  var s=String(u||''); if(!s||!/^https?:\\/\\//i.test(s)) return;"
-                + "  if(!/\\.m3u8|\\.mp4|\\.mpd|master\\.txt/i.test(s)||/init\\.mp4|thumbs/i.test(s)) return;"
+                + "  if(!force && (!/\\.m3u8|\\.mp4|\\.mpd|master\\.txt/i.test(s)||/init\\.mp4|thumbs/i.test(s))) return;"
                 + "  if(sent[s]) return; sent[s]=1;"
                 + "  send({type:'stream',url:s,server:srv||'HDPlay4u'});"
                 + "}"
@@ -628,17 +743,21 @@ public class HeadlessExtractor {
                 + "hookHls();"
                 + "var tries=0;"
                 + "function poll(){"
-                + "  if(tries++>20) return;"
+                + "  if(tries++>20||sent.__done) return;"
                 + "  try{"
                 + "    var p=window.__PA_PLAY__;"
                 + "    if(p&&p.item){"
-                + "      emitStream(tryUnseal(p.item.video_url),'HDPlay4u');"
-                + "      if(p.item.thumbs_url) send({type:'log',msg:'hd4u_thumbs:'+String(p.item.thumbs_url).slice(0,120)});"
+                + "      var vu=tryUnseal(p.item.video_url);"
+                + "      if(vu&&!sent[vu]){ send({type:'log',msg:'hd4u_vu:'+vu.slice(0,140)}); emitStream(vu,'HDPlay4u',true); sent.__done=1; }"
+                + "      else if(!vu&&tries===2){ send({type:'log',msg:'hd4u_item_keys:'+Object.keys(p.item).join(',').slice(0,120)+'|vu_raw='+String(p.item.video_url||'').slice(0,60)}); }"
+                + "      if(p.item.thumbs_url&&!sent['th:'+p.item.thumbs_url]){ sent['th:'+p.item.thumbs_url]=1; send({type:'thumb',url:String(p.item.thumbs_url)}); }"
                 + "    }"
                 + "    if(p&&Array.isArray(p.streams)){"
                 + "      for(var i=0;i<p.streams.length;i++){"
                 + "        var st=p.streams[i];"
-                + "        emitStream(tryUnseal(st&&(st.m3u8_url||st.url||st.src)),'HDPlay4u');"
+                + "        var rawMu=st&&(st.m3u8_url||st.url||st.src||st.m3u8_path||'');"
+                + "        var mu=tryUnseal(rawMu);"
+                + "        if(mu&&!sent[mu]){ send({type:'log',msg:'hd4u_st'+i+':'+mu.slice(0,140)}); emitStream(mu,'HDPlay4u',true); sent.__done=1; }"
                 + "      }"
                 + "    }"
                 + "    var btn=document.querySelector('.pa-play,.play-btn,[aria-label*=\"Play\" i],button[class*=\"play\" i]');"
@@ -663,11 +782,30 @@ public class HeadlessExtractor {
             String type = msg.optString("type", "");
             if ("log".equals(type)) {
                 logLine(msg.optString("msg", ""));
+            } else if ("thumb".equals(type)) {
+                String tu = msg.optString("url", "");
+                if (!TextUtils.isEmpty(tu) && tu.startsWith("http")) {
+                    synchronized (lock) {
+                        if (seenKeys.add("thumb:" + tu) && capturedThumbs.size() < 8) {
+                            JSObject th = new JSObject();
+                            th.put("url", tu);
+                            th.put("referer", "https://hdplay4u.net/");
+                            th.put("origin", "https://hdplay4u.net");
+                            capturedThumbs.add(th);
+                        }
+                    }
+                    logLine("hd4u_thumb_saved:" + shorten(tu, 90));
+                }
             } else if ("stream".equals(type)) {
                 String u = msg.optString("url", "");
                 String srv = msg.optString("server", "HDPlay4u");
                 if (!TextUtils.isEmpty(u)) {
-                    addSingleStream(u, srv, "", "", "https://hdplay4u.net/", "https://hdplay4u.net", u.contains("master"));
+                    if (firstMediaMs < 0 && startedAt > 0) {
+                        firstMediaMs = Math.max(0L, System.currentTimeMillis() - startedAt);
+                        recordTimeline("first_media_req", u);
+                    }
+                    recordRequestDecision(u, "media", "accepted", "hd4u_unsealed", 0);
+                    addSingleStream(u, srv, "", "", "https://hdplay4u.net/", "https://hdplay4u.net", u.contains("master") || u.contains("/range/"));
                 }
             }
         } catch (Exception ignored) {}
@@ -1058,7 +1196,10 @@ public class HeadlessExtractor {
             synchronized (lock) {
                 capturedStreams.clear();
                 capturedSubtitles.clear();
+                capturedThumbs.clear();
                 capturedApis.clear();
+                capturedRequests.clear();
+                capturedTimeline.clear();
                 capturedLogs.clear();
                 capturedServerOutcomes.clear();
                 seenKeys.clear();
@@ -1067,6 +1208,12 @@ public class HeadlessExtractor {
             vbSawBase = false;
             activeFreshUntil = 0L;
             dfsClicks = 0;
+            activeTimeoutMs = clampedTimeout;
+            firstMediaMs = -1L;
+            sawPageError = false;
+            sawChallenge = false;
+            lastHttpErrorCode = 0;
+            lastMainFrameError = "";
             active = true;
             jobUsedWebView = false;
             activeGen = gen;
@@ -1074,6 +1221,7 @@ public class HeadlessExtractor {
             activeUrl = url == null ? "" : url;
             startedAt = System.currentTimeMillis();
             activeCallback = callback;
+            recordTimeline("extract_start", activeProvider + " timeout=" + clampedTimeout + "ms");
 
             emitLive("start", activeProvider, "start:" + shorten(activeUrl, 90));
 
@@ -1125,14 +1273,17 @@ public class HeadlessExtractor {
                         if (!active || activeGen != gen) return;
                         processStrategyAVbMsgForActiveJob(gen, m, originOf(activeUrl));
                     }
-                    // If replay didn't already finish the job, wait up to 8s for vb_base before Strategy B fallback
+                    // If replay didn't already finish the job, fall back to Strategy B fast when there is no
+                    // fresh visible VidBolt iframe (instead of idling 8s); keep 8s grace only if one is active.
                     if (active && activeGen == gen && !vbSawBase && !vbFallbackStarted) {
+                        boolean hasFreshVisibleVb = System.currentTimeMillis() - vbLastMsgMs < 20000 && !vbLastFramePath.isEmpty();
+                        long waitMs = hasFreshVisibleVb ? 8000L : 1500L;
                         vbFallbackRunnable = () -> {
                             if (active && activeGen == gen && !vbSawBase) {
-                                triggerVidBoltStrategyB(gen, "no_base_8s");
+                                triggerVidBoltStrategyB(gen, hasFreshVisibleVb ? "no_base_8s" : "no_visible_vb_1.5s");
                             }
                         };
-                        mainHandler.postDelayed(vbFallbackRunnable, 8000);
+                        mainHandler.postDelayed(vbFallbackRunnable, waitMs);
                     }
                 } else if (activeProvider.contains("vidrift")
                     || activeProvider.contains("vidout")
@@ -1144,6 +1295,7 @@ public class HeadlessExtractor {
                     || activeProvider.contains("hdplay4u")) {
                     // VidRift returns 403, VidOut redirects top-level to google.com, Vidly redirects to /embed-only,
                     // and VidFast/VidSrcPM/HDPlay4u require iframe headers;
+                    // (Note: 2embed throws cross-origin SecurityError inside iframe wrapper, so load it top-level!)
                     // load inside a real <iframe> so Chromium sends Sec-Fetch-Dest: iframe + valid Referer.
                     jobUsedWebView = true;
                     String iframeSrc = activeUrl;
@@ -1525,25 +1677,41 @@ public class HeadlessExtractor {
         JSObject res = new JSObject();
         res.put("ok", ok);
         res.put("provider", activeProvider);
-        res.put("url", activeUrl);
+        res.put("url", redactUrl(activeUrl));
         res.put("note", note == null ? "" : note);
+        res.put("failStage", ok ? "" : classifyFailStage(note));
+        res.put("timeoutMs", activeTimeoutMs);
+        res.put("firstMediaMs", firstMediaMs);
+        res.put("networkType", getNetworkType());
+        res.put("webviewVersion", getWebViewVersion());
+        if (!lastMainFrameError.isEmpty()) res.put("mainFrameError", lastMainFrameError);
+        if (lastHttpErrorCode > 0) res.put("lastHttpStatus", lastHttpErrorCode);
         res.put("dfsClicks", dfsClicks);
         res.put("elapsedMs", System.currentTimeMillis() - startedAt);
         JSArray streamsArr = new JSArray();
         JSArray subsArr = new JSArray();
+        JSArray thumbsArr = new JSArray();
         JSArray apisArr = new JSArray();
+        JSArray reqsArr = new JSArray();
+        JSArray timelineArr = new JSArray();
         JSArray logsArr = new JSArray();
         JSArray outcomesArr = new JSArray();
         synchronized (lock) {
             for (JSObject s : capturedStreams) streamsArr.put(s);
             for (JSObject sub : capturedSubtitles) subsArr.put(sub);
+            for (JSObject th : capturedThumbs) thumbsArr.put(th);
             for (JSObject a : capturedApis) apisArr.put(a);
+            for (JSObject rq : capturedRequests) reqsArr.put(rq);
+            for (JSObject tl : capturedTimeline) timelineArr.put(tl);
             for (String lg : capturedLogs) logsArr.put(lg);
             for (JSObject o : capturedServerOutcomes) outcomesArr.put(o);
         }
         res.put("streams", streamsArr);
         res.put("subtitles", subsArr);
+        res.put("thumbs", thumbsArr);
         res.put("apis", apisArr);
+        res.put("networkEvents", reqsArr);
+        res.put("timeline", timelineArr);
         res.put("logs", logsArr);
         res.put("serverOutcomes", outcomesArr);
         return res;
@@ -1824,43 +1992,91 @@ public class HeadlessExtractor {
         String url = request.getUrl().toString();
         String lower = url.toLowerCase(Locale.ROOT);
         if (lower.startsWith("data:") || lower.startsWith("blob:")
-            || lower.startsWith("http://127.0.0.1:")
-            || lower.endsWith(".js") || lower.contains(".js?")
-            || lower.endsWith(".css") || lower.endsWith(".png")
-            || lower.endsWith(".jpg") || lower.endsWith(".webp")
-            || lower.endsWith(".svg") || lower.endsWith(".woff2")
+            || lower.startsWith("http://127.0.0.1:")) {
+            return;
+        }
+        if (lower.endsWith(".js") || lower.contains(".js?")
+            || lower.endsWith(".css") || lower.contains(".css?")
+            || lower.endsWith(".png") || lower.contains(".png?")
+            || lower.endsWith(".jpg") || lower.contains(".jpg?")
+            || lower.endsWith(".jpeg") || lower.contains(".jpeg?")
+            || lower.endsWith(".gif") || lower.contains(".gif?")
+            || lower.endsWith(".ico") || lower.contains(".ico?")
+            || lower.endsWith(".webp") || lower.contains(".webp?")
+            || lower.endsWith(".svg") || lower.contains(".svg?")
+            || lower.endsWith(".woff2") || lower.endsWith(".woff")
             || lower.endsWith(".ts") || lower.contains(".ts?")
             || lower.endsWith(".m4s") || lower.contains(".m4s?")
             || lower.contains("init.mp4") || lower.contains("init-")
-            || lower.contains("thumbs.vtt") || lower.contains("/thumbs/")
             || lower.contains("google-analytics") || lower.contains("cloudflareinsights")) {
             return;
         }
         Map<String, String> headers = request.getRequestHeaders();
         String ref = headers != null ? (headers.get("Referer") != null ? headers.get("Referer") : headers.get("referer")) : "";
         String orig = headers != null ? (headers.get("Origin") != null ? headers.get("Origin") : headers.get("origin")) : "";
+        String accept = headers != null ? (headers.get("Accept") != null ? headers.get("Accept") : headers.get("accept")) : "";
+        String acceptLow = accept == null ? "" : accept.toLowerCase(Locale.ROOT);
 
-        if (lower.contains(".m3u8") || lower.contains("master.txt") || lower.contains(".mpd")
-            || (lower.contains(".mp4") && !lower.contains("init"))) {
+        if (lower.contains("thumbs.vtt") || (lower.contains("/thumbs/") && lower.endsWith(".vtt"))) {
+            synchronized (lock) {
+                if (seenKeys.add("thumb:" + url) && capturedThumbs.size() < 8) {
+                    JSObject th = new JSObject();
+                    th.put("url", url);
+                    th.put("referer", ref == null ? "" : ref);
+                    th.put("origin", orig == null ? "" : orig);
+                    capturedThumbs.add(th);
+                }
+            }
+            recordRequestDecision(url, "thumb_vtt", "accepted", "thumb_track", 0);
+            return;
+        }
+        if (lower.contains("/thumbs/")) {
+            recordRequestDecision(url, "thumb", "rejected", "non_vtt_thumb", 0);
+            return;
+        }
+
+        boolean looksLikeStream = lower.contains(".m3u8")
+            || lower.contains("master.txt")
+            || lower.contains(".mpd")
+            || (lower.contains(".mp4") && !lower.contains("init"))
+            || acceptLow.contains("mpegurl")
+            || acceptLow.contains("dash+xml")
+            || (lower.contains("framextv.app/api/proxy") && lower.contains("url="))
+            || lower.matches(".*(?:/master|/playlist|/manifest|/hls/|/m3u8)(?:\\?|$|/|[._-]).*");
+
+        if (looksLikeStream) {
+            if (firstMediaMs < 0 && startedAt > 0) {
+                firstMediaMs = Math.max(0L, System.currentTimeMillis() - startedAt);
+                recordTimeline("first_media_req", url);
+            }
+            recordRequestDecision(url, "media", "accepted", "stream_match", 0);
             addStream(url, "", "", "", ref, orig);
         } else if (lower.contains(".vtt") || lower.contains(".srt") || lower.contains(".ass")) {
+            recordRequestDecision(url, "subtitle", "accepted", "sub_ext", 0);
             addSubtitle(url, "", ref, orig);
-        } else if (lower.contains("/api/resolve") || lower.contains("/api/source")) {
+        } else if (lower.contains("/api/resolve") || lower.contains("/api/source") || lower.contains("/api/")) {
+            recordRequestDecision(url, "api", "observed", "api_call", 0);
             synchronized (lock) {
                 if (seenKeys.add("api:" + url)) {
                     JSObject a = new JSObject();
-                    a.put("url", url);
+                    a.put("url", redactUrl(url));
                     capturedApis.add(a);
                     emitLive("log", activeProvider, "api_req:" + shorten(url, 95));
                 }
             }
-        } else if ((lower.contains("vidbolt.") || lower.contains("vidrift.") || lower.contains("vidly.") || lower.contains("vidnest.") || lower.contains("vidfast."))
-            && (lower.contains("/movie/") || lower.contains("/tv/") || lower.contains("/anime/"))) {
+        } else if ((lower.contains("vidbolt.") || lower.contains("vidrift.") || lower.contains("vidly.")
+            || lower.contains("vidnest.") || lower.contains("vidfast.") || lower.contains("vidsrc.")
+            || lower.contains("2embed.") || lower.contains("hdplay4u.") || lower.contains("framextv."))
+            && (lower.contains("/movie/") || lower.contains("/tv/") || lower.contains("/anime/") || lower.contains("/embed"))) {
+            recordTimeline("iframe", url);
+            recordRequestDecision(url, "iframe", "observed", "nested_iframe", 0);
             synchronized (lock) {
                 if (seenKeys.add("frame:" + url)) {
                     emitLive("log", activeProvider, "iframe_req:" + shorten(url, 95));
                 }
             }
+        } else if (lower.contains("video") || lower.contains("stream") || lower.contains("play") || lower.contains("embed")) {
+            recordRequestDecision(url, "candidate", "rejected", "no_media_ext_or_mime", 0);
         }
     }
 

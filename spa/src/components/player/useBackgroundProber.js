@@ -230,6 +230,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', isA
     return () => { alive = false; };
   }, [cKey]);
   const [probedSubtitles, setProbedSubtitles] = useState([]);
+  const [probedThumbs, setProbedThumbs] = useState([]);
   const [sourceStates, setSourceStates] = useState({});
   const [probeStatus, setProbeStatus] = useState({ active: false, currentLabel: '', providerId: '', done: 0, total: 0 });
 
@@ -437,9 +438,18 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', isA
           type: 'extract_err',
           provider: pid,
           url: job.url,
-          err: failTag || 'max-retries',
+          err: failTag || patch.failStage || 'no_media_request',
+          failStage: patch.failStage || failTag || 'no_media_request',
           finalFailure: true,
-          attempts: nextFails
+          attempts: nextFails,
+          timeoutMs: patch.timeoutMs || timeoutMs,
+          firstMediaMs: patch.firstMediaMs ?? -1,
+          networkType: patch.networkType || '',
+          webviewVersion: patch.webviewVersion || '',
+          networkEvents: patch.networkEvents || [],
+          timeline: patch.timeline || [],
+          logs: patch.logs || [],
+          detail: patch.detail || ''
         });
       }
       updateProbeSummary();
@@ -477,12 +487,47 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', isA
         const streams = Array.isArray(res?.streams) ? res.streams : [];
         const rawSubs = Array.isArray(res?.subtitles) ? res.subtitles : [];
         if (rawSubs.length > 0) mergeSubtitles(rawSubs, pid, expectedSession);
+        const rawThumbs = Array.isArray(res?.thumbs) ? res.thumbs : [];
+        if (rawThumbs.length > 0) {
+          setProbedThumbs((prev) => {
+            const seen = new Set(prev.map((t) => t.url));
+            const added = [];
+            for (const th of rawThumbs) {
+              const tu = String(th?.url || '').trim();
+              if (!tu || !tu.startsWith('http') || seen.has(tu)) continue;
+              seen.add(tu);
+              const headers = th.referer ? { referer: th.referer, origin: th.origin || '' } : {};
+              added.push({ url: tu, proxiedUrl: buildNativeProxyUrl(tu, headers), providerId: pid });
+            }
+            return added.length ? [...prev, ...added].slice(0, 8) : prev;
+          });
+        }
 
         const logs = Array.isArray(res?.logs) ? res.logs : [];
+        const networkEvents = Array.isArray(res?.networkEvents) ? res.networkEvents : [];
+        const timeline = Array.isArray(res?.timeline) ? res.timeline : [];
+        const failStage = String(res?.failStage || '');
         const serverOutcomes = Array.isArray(res?.serverOutcomes) ? res.serverOutcomes : [];
         const note = String(res?.note || '');
         const dfsClicks = Number(res?.dfsClicks || 0) || 0;
         const ms = Number(res?.elapsedMs || 0) || 0;
+        const diagPatch = {
+          failStage,
+          networkEvents: networkEvents.slice(0, 40),
+          timeline: timeline.slice(0, 40),
+          logs: logs.slice(0, 40),
+          timeoutMs: Number(res?.timeoutMs || timeoutMs) || timeoutMs,
+          firstMediaMs: Number(res?.firstMediaMs ?? -1),
+          networkType: String(res?.networkType || ''),
+          webviewVersion: String(res?.webviewVersion || ''),
+          detail: [
+            failStage ? `stage=${failStage}` : '',
+            res?.mainFrameError ? `err=${res.mainFrameError}` : '',
+            res?.lastHttpStatus ? `http=${res.lastHttpStatus}` : '',
+            `clicks=${dfsClicks}`,
+            `ms=${ms}`
+          ].filter(Boolean).join(' ')
+        };
 
         for (const so of serverOutcomes) {
           if (!so?.serverId) continue;
@@ -505,18 +550,19 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', isA
         const hasRealStreams = streams.length > 0 && note !== 'vb_fail' && note !== 'init_failed';
         if (!hasRealStreams) {
           const logStr = logs.join(' ');
-          const failTag = /http=404/i.test(logStr)
-            ? 'http-404'
-            : /http=429/i.test(logStr)
-              ? 'rate-429'
-              : /http=403/i.test(logStr)
-                ? 'blocked-403'
-                : note === 'vb_fail'
-                  ? 'vb-fail'
-                  : note === 'timeout'
-                    ? 'timeout'
-                    : 'no-stream';
-          finishJob(false, { count: 0, note, ms, dfsClicks }, failTag);
+          const failTag = failStage
+            || (/http=404/i.test(logStr)
+              ? 'manifest_http_404'
+              : /http=429/i.test(logStr)
+                ? 'manifest_http_429'
+                : /http=403/i.test(logStr)
+                  ? 'manifest_http_403'
+                  : note === 'vb_fail'
+                    ? 'vb_fail'
+                    : note === 'timeout'
+                      ? 'extraction_timeout'
+                      : 'no_media_request');
+          finishJob(false, { count: 0, note, ms, dfsClicks, ...diagPatch }, failTag);
           return;
         }
 
@@ -698,6 +744,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', isA
     const cached = readCache(cKey);
     setProbedEntries(cached);
     setProbedSubtitles([]);
+    setProbedThumbs([]);
 
     const now = Date.now();
     const byUrl = new Map();
@@ -921,6 +968,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', isA
     probedEntries,
     probedLanguages,
     probedSubtitles,
+    probedThumbs,
     probeStatus,
     sourceStates,
     retrySource,

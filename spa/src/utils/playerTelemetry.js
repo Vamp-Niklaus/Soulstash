@@ -14,6 +14,17 @@ const DEDUPE_MS = 30000;
 const FLUSH_DELAY_MS = 4000;
 const MAX_BATCH = 20;
 
+function redactUrl(raw) {
+  return String(raw || '')
+    .replace(/([?&](?:token|sig|signature|key|api_key|auth|authorization|cookie|cookies|hdnts|policy|expires|x-vb-token)=)[^&]+/gi, '$1[REDACTED]');
+}
+
+function redactText(raw, maxLen = 300) {
+  return redactUrl(raw)
+    .replace(/(cookie|authorization|set-cookie)\s*[:=]\s*[^;\s,]+/gi, '$1=[REDACTED]')
+    .slice(0, maxLen);
+}
+
 export function reportPlayerIssue(event, data = {}) {
   try {
     const key = `${event}|${data.provider || ''}|${data.server || ''}|${data.reason || ''}|${data.tmdbId || ''}`;
@@ -52,28 +63,63 @@ export function reportPlayerIssue(event, data = {}) {
     const isApk = Boolean(Capacitor.isNativePlatform?.());
     const isErrorEvent = /(fail|error|stall|timeout|block|reject|mismatch)/i.test(String(event || ''));
     if (isApk && isErrorEvent) {
+      const safeNetEvents = Array.isArray(data.networkEvents)
+        ? data.networkEvents.slice(0, 40).map((ev) => ({
+            url: redactUrl(ev?.url || '').slice(0, 220),
+            kind: String(ev?.kind || '').slice(0, 24),
+            decision: String(ev?.decision || '').slice(0, 24),
+            reason: String(ev?.reason || '').slice(0, 60),
+            status: Number(ev?.status || 0) || 0,
+            t: Number(ev?.t || 0) || 0
+          }))
+        : [];
+      const safeTimeline = Array.isArray(data.timeline)
+        ? data.timeline.slice(0, 40).map((ev) => ({
+            t: Number(ev?.t || 0) || 0,
+            ev: String(ev?.ev || '').slice(0, 40),
+            detail: redactText(ev?.detail || '', 160)
+          }))
+        : [];
+      const safeLogs = Array.isArray(data.logs)
+        ? data.logs.slice(0, 40).map((lg) => ({
+            ts: now,
+            level: 'log',
+            message: redactText(lg, 240)
+          }))
+        : [];
+      const consoleEvents = [
+        {
+          ts: now,
+          level: 'error',
+          event: String(event || 'issue'),
+          detail: redactText(data.detail || '', 800)
+        },
+        ...safeLogs
+      ];
+      const stage = String(data.failStage || data.reason || event || 'unknown').slice(0, 80);
       apiFetch('/api/admin/developer-logs', {
         method: 'POST',
         body: JSON.stringify({
           provider: String(data.provider || 'unknown').slice(0, 60),
           sourceId: String(data.server || data.sourceId || '').slice(0, 80),
-          streamUrl: String(data.url || '').slice(0, 400),
+          streamUrl: redactUrl(data.url || '').slice(0, 400),
           mediaTitle: String(data.mediaTitle || '').slice(0, 140),
           mediaType: String(data.mediaType || '').slice(0, 20),
           tmdbId: String(data.tmdbId || '').slice(0, 24),
           season: Number(data.season || 0) || 0,
           episode: Number(data.episode || 0) || 0,
-          reason: `${event}${data.reason ? `: ${data.reason}` : ''}`.slice(0, 200),
+          reason: `${event}: ${stage}`.slice(0, 200),
+          failStage: stage,
+          timeoutMs: Number(data.timeoutMs || 0) || 0,
+          attempts: Number(data.attempts || 0) || 0,
+          firstMediaMs: Number(data.firstMediaMs ?? -1),
+          networkType: String(data.networkType || '').slice(0, 24),
+          webviewVersion: String(data.webviewVersion || '').slice(0, 40),
           appVersion: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '',
           platform: Capacitor.getPlatform?.() || 'android',
-          consoleEvents: [
-            {
-              ts: now,
-              level: 'error',
-              event: String(event || 'issue'),
-              detail: data.detail ? String(data.detail).slice(0, 800) : ''
-            }
-          ]
+          timeline: safeTimeline,
+          networkEvents: safeNetEvents,
+          consoleEvents
         })
       }).catch(() => {});
     }

@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.PushbackInputStream;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -192,6 +193,14 @@ public class LocalStreamProxy {
                 if (!noRef && origin != null && !origin.isEmpty()) {
                     conn.setRequestProperty("Origin", origin);
                 }
+                if (!noRef) {
+                    try {
+                        String cookies = android.webkit.CookieManager.getInstance().getCookie(currentUrl);
+                        if (cookies != null && !cookies.isEmpty()) {
+                            conn.setRequestProperty("Cookie", cookies);
+                        }
+                    } catch (Exception ignored) {}
+                }
                 if (rangeHeader != null && !rangeHeader.isEmpty()) {
                     conn.setRequestProperty("Range", rangeHeader);
                 }
@@ -254,36 +263,62 @@ public class LocalStreamProxy {
                 return;
             }
 
-            boolean looksPlaylist = !"HEAD".equals(method) && status >= 200 && status < 400 && (
+            boolean looksSniffable = !"HEAD".equals(method) && status >= 200 && status < 400 && (
                 lowerMime.contains("mpegurl")
+                || lowerMime.contains("vtt")
                 || lowerTarget.contains(".m3u8")
+                || lowerTarget.contains(".vtt")
                 || lowerTarget.contains("master.txt")
                 || lowerTarget.contains("streamrip.fun/m/")
                 || lowerTarget.contains("framextv.app/api/proxy")
+                || lowerTarget.contains("zephyrine.top/range/")
             );
 
-            if (looksPlaylist) {
-                InputStream inStream = conn.getInputStream();
-                ByteArrayOutputStream buf = new ByteArrayOutputStream();
-                byte[] chunk = new byte[8192];
-                int n;
-                int total = 0;
-                while ((n = inStream.read(chunk)) != -1 && total < 2 * 1024 * 1024) {
-                    buf.write(chunk, 0, n);
-                    total += n;
+            InputStream passStream = null;
+            if (looksSniffable) {
+                // Peek first 16 bytes so disguised TS segments / JPEG sprites never get buffered or truncated at 2 MB
+                PushbackInputStream pbis = new PushbackInputStream(conn.getInputStream(), 16);
+                byte[] peek = new byte[16];
+                int pn = pbis.read(peek);
+                if (pn > 0) {
+                    pbis.unread(peek, 0, pn);
                 }
-                inStream.close();
-                byte[] bytes = buf.toByteArray();
-                String text = new String(bytes, StandardCharsets.UTF_8);
-                if (text.trim().startsWith("#EXTM3U")) {
-                    String rewritten = rewriteHlsPlaylist(text, currentUrl, noRef, referer, origin);
-                    bytes = rewritten.getBytes(StandardCharsets.UTF_8);
-                    contentType = "application/vnd.apple.mpegurl; charset=utf-8";
+                String head = pn > 0 ? new String(peek, 0, pn, StandardCharsets.US_ASCII).trim() : "";
+                boolean isHls = head.startsWith("#EXTM3U");
+                boolean isVtt = head.startsWith("WEBVTT");
+                if (isHls || isVtt) {
+                    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                    byte[] chunk = new byte[8192];
+                    int n;
+                    int total = 0;
+                    while ((n = pbis.read(chunk)) != -1 && total < 2 * 1024 * 1024) {
+                        buf.write(chunk, 0, n);
+                        total += n;
+                    }
+                    pbis.close();
+                    String text = new String(buf.toByteArray(), StandardCharsets.UTF_8);
+                    byte[] bytes;
+                    if (isHls) {
+                        bytes = rewriteHlsPlaylist(text, currentUrl, noRef, referer, origin).getBytes(StandardCharsets.UTF_8);
+                        contentType = "application/vnd.apple.mpegurl; charset=utf-8";
+                    } else {
+                        bytes = rewriteVttUrls(text, currentUrl, noRef, referer, origin).getBytes(StandardCharsets.UTF_8);
+                        contentType = "text/vtt; charset=utf-8";
+                    }
+                    writeHeaders(rawOut, status, status == 206 ? "Partial Content" : "OK", contentType, bytes.length, null, "bytes");
+                    rawOut.write(bytes);
+                    rawOut.flush();
+                    return;
                 }
-                writeHeaders(rawOut, status, status == 206 ? "Partial Content" : "OK", contentType, bytes.length, null, "bytes");
-                rawOut.write(bytes);
-                rawOut.flush();
-                return;
+                // Fix disguised MIME types using magic bytes (e.g. JPEG sprites served as text/html, TS as application/javascript)
+                if (pn >= 3 && (peek[0] & 0xFF) == 0xFF && (peek[1] & 0xFF) == 0xD8 && (peek[2] & 0xFF) == 0xFF) {
+                    contentType = "image/jpeg";
+                } else if (pn >= 4 && (peek[0] & 0xFF) == 0x89 && peek[1] == 0x50 && peek[2] == 0x4E && peek[3] == 0x47) {
+                    contentType = "image/png";
+                } else if (pn >= 1 && (peek[0] & 0xFF) == 0x47 && lowerTarget.contains("zephyrine.top/range/")) {
+                    contentType = "video/mp2t";
+                }
+                passStream = pbis;
             }
 
             String contentRange = conn.getHeaderField("Content-Range");
@@ -302,7 +337,9 @@ public class LocalStreamProxy {
             }
 
             boolean cleanDrain = false;
-            InputStream inStream = (status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream();
+            InputStream inStream = passStream != null
+                ? passStream
+                : ((status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream());
             if (inStream != null) {
                 byte[] buffer = new byte[65536];
                 int read;
@@ -375,6 +412,44 @@ public class LocalStreamProxy {
                 String abs = resolveAbsoluteUrl(base, trimmed);
                 out.append(buildUrl(localBase, abs, noRef, referer, origin)).append('\n');
             }
+        }
+        return out.toString();
+    }
+
+    private String rewriteVttUrls(String text, String baseUrl, boolean noRef, String referer, String origin) {
+        StringBuilder out = new StringBuilder(text.length() + 512);
+        String[] lines = text.split("\\r?\\n");
+        URL base;
+        try {
+            base = new URL(baseUrl);
+        } catch (Exception e) {
+            return text;
+        }
+        String localBase = getBaseUrl();
+        boolean afterTiming = false;
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) {
+                afterTiming = false;
+                out.append('\n');
+                continue;
+            }
+            if (trimmed.contains("-->")) {
+                afterTiming = true;
+                out.append(line).append('\n');
+                continue;
+            }
+            if (afterTiming && (trimmed.startsWith("/") || trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.contains("#xywh="))) {
+                int hashIdx = trimmed.indexOf('#');
+                String pathPart = hashIdx >= 0 ? trimmed.substring(0, hashIdx) : trimmed;
+                String fragPart = hashIdx >= 0 ? trimmed.substring(hashIdx) : "";
+                String abs = resolveAbsoluteUrl(base, pathPart);
+                out.append(buildUrl(localBase, abs, noRef, referer, origin)).append(fragPart).append('\n');
+                afterTiming = false;
+                continue;
+            }
+            afterTiming = false;
+            out.append(line).append('\n');
         }
         return out.toString();
     }

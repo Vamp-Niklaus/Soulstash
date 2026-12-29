@@ -2215,18 +2215,28 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     || displayedSources.some((s) => /gogo|vidbolt-ani|vidhawk|tryembed|multinime|vidstreaming/i.test(String(s?.id || s?.key || s?.url || '')))
   ), [animeSources.length, request, displayedSources]);
 
-  const { probedEntries, probedLanguages, probedSubtitles, probeStatus, sourceStates, retrySource } = useBackgroundProber({
+  const { probedEntries, probedLanguages, probedSubtitles, probedThumbs, probeStatus, sourceStates, retrySource } = useBackgroundProber({
     request,
     sources: displayedSources,
     activeUrl,
     isAnime: isAnimeTitle,
-    enabled: isBetaApk && displayedSources.length > 0,
+    enabled: isBetaApk && !request?.isTrailer && displayedSources.length > 0,
     onProbeEvent: (ev) => {
       pushDevUiEvent(ev.type, ev);
       if (ev.type === 'extract_err' && ev.finalFailure) {
         reportPlayerIssue('extract_final_fail', {
           provider: ev.provider || '',
-          reason: ev.err || 'max-retries',
+          reason: ev.failStage || ev.err || 'no_media_request',
+          failStage: ev.failStage || ev.err || 'no_media_request',
+          detail: ev.detail || '',
+          attempts: ev.attempts || 0,
+          timeoutMs: ev.timeoutMs || 0,
+          firstMediaMs: ev.firstMediaMs ?? -1,
+          networkType: ev.networkType || '',
+          webviewVersion: ev.webviewVersion || '',
+          networkEvents: ev.networkEvents || [],
+          timeline: ev.timeline || [],
+          logs: ev.logs || [],
           mediaTitle: request?.seriesTitle || request?.title || '',
           mediaType: request?.mediaType || (Number(request?.seasonNumber || 0) > 0 ? 'tv' : 'movie'),
           tmdbId: String(request?.tmdbId || ''),
@@ -4029,6 +4039,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onShownChange={setDirectControlsShown}
                 lockObjectFit={gestures.fitMode !== 'normal'}
                 servers={mergedUnifiedServers}
+                thumbsVttUrl={probedThumbs?.[0]?.proxiedUrl || ''}
                 activeServerId={activeServerId || providerAdapter.activeServer?.id || null}
                 activeProviderId={activeUnifiedProviderId}
                 onSelectServer={handleSelectMatrixServer}
@@ -4215,6 +4226,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   onShownChange={setDirectControlsShown}
                   lockObjectFit={gestures.fitMode !== 'normal'}
                   servers={mergedUnifiedServers}
+                  thumbsVttUrl={probedThumbs?.[0]?.proxiedUrl || ''}
                   activeServerId={activeServerId || providerAdapter.activeServer?.id || null}
                   activeProviderId={activeUnifiedProviderId}
                   onSelectServer={handleSelectMatrixServer}
