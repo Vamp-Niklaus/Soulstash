@@ -200,7 +200,7 @@ function parseThumbVttCues(text, baseUrl) {
   return cues;
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, activeProviderId = '', onSelectServer = null, sourceGroups = null, torrentItems = [], onSelectTorrent = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], thumbsVttUrl = '', youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '', onCastStopped = null }) {
+export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, pendingServerId = null, activeProviderId = '', onSelectServer = null, sourceGroups = null, torrentItems = [], onSelectTorrent = null, browseTorrentMode = false, onBrowseTorrent = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', pendingSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], thumbsVttUrl = '', youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '', onCastStopped = null }) {
   const castState = useCastState();
   const isCasting = Boolean(castState.connected);
   const [castOpen, setCastOpen] = useState(false);
@@ -1346,18 +1346,23 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       })()
     },
     servers: {
-      title: 'Servers',
+      title: browseTorrentMode ? 'Servers · Torrent' : 'Servers',
       items: (() => {
         const activeList = servers.filter((s) => !s.isOther);
         const otherList = servers.filter((s) => s.isOther);
-        const mapItem = (srv) => ({
-          id: srv.id,
-          label: srv.label,
-          value: srv.meta || (srv.protocol ? srv.protocol.toUpperCase() : ''),
-          active: srv.id === activeServerId,
-          isUnstable: Boolean(srv.isUnstable),
-          onSelect: () => { onSelectServer?.(srv.id); }
-        });
+        const mapItem = (srv) => {
+          const isPlaying = Boolean(activeServerId && srv.id === activeServerId);
+          const isPending = Boolean(pendingServerId && srv.id === pendingServerId && !isPlaying);
+          return {
+            id: srv.id,
+            label: srv.label,
+            value: srv.meta || (srv.protocol ? srv.protocol.toUpperCase() : ''),
+            active: isPlaying,
+            pending: isPending,
+            isUnstable: Boolean(srv.isUnstable),
+            onSelect: () => { onSelectServer?.(srv.id); }
+          };
+        };
         const out = [];
         if (activeList.length) {
           out.push(...activeList.map(mapItem));
@@ -1379,10 +1384,10 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           ['dubbed', 'Anime · Dubbed'],
           ['subbed', 'Anime · Subbed']
         ];
-        // Exactly ONE active highlight: the source owning the currently playing server,
-        // falling back to activeSourceUrl — never highlight two sources blue at once!
-        const activeSrvObj = (servers || []).find((s) => s.id === activeServerId);
-        const activeHighlightUrl = activeSrvObj?.sourceUrl || activeSourceUrl || '';
+        // Strictly ONE blue highlight: the single source actually playing!
+        // (When a torrent is playing, activeSourceUrl is 'torrent://pool'.)
+        const activeHighlightUrl = activeSourceUrl || '';
+        let highlightedOnce = false;
         const out = [];
         for (const [key, titleText] of sections) {
           const list = Array.isArray(sourceGroups[key]) ? sourceGroups[key] : [];
@@ -1406,60 +1411,43 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
                 : st?.state === 'done' ? (st.count > 0 ? `${st.count}` : '—')
                   : st?.state === 'failed' ? '!'
                     : undefined;
-            const isActiveRow = Boolean(activeHighlightUrl && src.url === activeHighlightUrl);
+            const matchesActive = !highlightedOnce && Boolean(activeHighlightUrl && src.url === activeHighlightUrl);
+            if (matchesActive) highlightedOnce = true;
+            const isPendingRow = Boolean(pendingSourceUrl && src.url === pendingSourceUrl && !matchesActive);
             out.push({
               id: `src-${key}-${src.url}`,
               label: src.label || 'Source',
               value: statusText,
               statusState: st?.state === 'done' && st?.count === 0 ? 'empty' : (st?.state || 'idle'),
-              active: isActiveRow,
+              active: matchesActive,
+              pending: isPendingRow,
               fav: Boolean(favSource && favSource === favKey),
               onToggleFav: () => toggleFavSource(favKey),
               onRetry: (st?.state === 'failed' && onRetrySource) ? () => onRetrySource(src) : null,
-              onSelect: () => { if (!isActiveRow) onSelectSource?.(src, key); }
+              onSelect: () => { if (!matchesActive) onSelectSource?.(src, key); }
             });
           }
         }
+        // EXACTLY ONE "Torrent" entry under Sources; selecting it opens all unique torrents under Servers!
         if (Array.isArray(torrentItems) && torrentItems.length > 0) {
-          out.push({ type: 'header', id: 'src-hdr-torrent', label: isNative ? 'Torrent (In-App P2P Fallback)' : 'Torrent (Fallback · External App)' });
-          for (const tr of torrentItems.slice(0, 12)) {
-            const healthy = Boolean(tr?.flags?.passedAllFlags);
-            const metaParts = [
-              tr.container || '',
-              `S:${tr.seeders}`,
-              tr.sizeText,
-              tr.shortLangs
-            ].filter(Boolean).join(' · ');
-            out.push({
-              id: `tor-${tr.id}`,
-              label: `${tr.resolution} · ${tr.title}`.slice(0, 42),
-              value: metaParts,
-              statusState: healthy ? 'done' : (tr.seeders === 0 ? 'failed' : 'retrying'),
-              isUnstable: !healthy,
-              active: activeServerId === `torrent-${tr.id}`,
-              onSelect: () => {
-                if (!tr.magnetUrl) return;
-                if (onSelectTorrent) {
-                  onSelectTorrent(tr);
-                  return;
-                }
-                try {
-                  navigator.clipboard?.writeText?.(tr.magnetUrl).catch(() => {});
-                } catch {}
-                if (isNative) {
-                  import('./castService.js').then((m) => m.openExternalUrl(tr.magnetUrl)).catch(() => {});
-                } else {
-                  const a = document.createElement('a');
-                  a.href = tr.magnetUrl;
-                  a.rel = 'noopener noreferrer';
-                  document.body.appendChild(a);
-                  a.click();
-                  a.remove();
-                }
-                toast(healthy ? 'Opening magnet link (copied)' : `Low seeders (${tr.seeders}/${tr.minSeedersRequired}) — magnet copied`);
-              }
-            });
-          }
+          const isTorActive = !highlightedOnce && activeHighlightUrl === 'torrent://pool';
+          if (isTorActive) highlightedOnce = true;
+          const isTorPending = pendingSourceUrl === 'torrent://pool' && !isTorActive;
+          out.push({ type: 'header', id: 'src-hdr-torrent', label: 'P2P' });
+          out.push({
+            id: 'source-torrent',
+            label: 'Torrent',
+            value: `${torrentItems.length}`,
+            statusState: 'done',
+            active: isTorActive,
+            pending: isTorPending,
+            keepOpen: true,
+            onSelect: () => {
+              onBrowseTorrent?.();
+              onSelectSource?.({ id: 'source-torrent', label: 'Torrent', url: 'torrent://pool' }, 'torrent');
+              setMenu('servers');
+            }
+          });
         }
         return out;
       })()
@@ -1659,7 +1647,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
         <div
           key={menu}
           data-direct-menu="true"
-          className="absolute right-2.5 top-10 sm:right-4 sm:top-12 z-30 max-h-[calc(100vh-84px)] sm:max-h-[min(420px,calc(100vh-92px))] w-48 sm:w-64 overflow-y-auto rounded-[6px] p-1.5 sm:p-2.5 text-xs sm:text-sm text-white shadow-[0_4px_12px_rgba(0,0,0,0.25)]"
+          className={`absolute right-2.5 top-10 sm:right-4 sm:top-12 z-30 max-h-[calc(100vh-84px)] sm:max-h-[min(420px,calc(100vh-92px))] ${menu === 'servers' ? 'w-64 sm:w-80' : 'w-48 sm:w-64'} overflow-y-auto rounded-[6px] p-1.5 sm:p-2.5 text-xs sm:text-sm text-white shadow-[0_4px_12px_rgba(0,0,0,0.25)]`}
           style={{ backgroundColor: 'rgba(25, 25, 25, 0.9)', backdropFilter: 'blur(10px)' }}
         >
           <div className="px-2 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-white/60">
@@ -1707,14 +1695,19 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
                   className="flex flex-1 min-w-0 items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 sm:py-2 text-left transition-all hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]"
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
-                    {item.isUnstable && (
+                    {item.pending ? (
+                      <i
+                        className="fas fa-circle-notch fa-spin shrink-0 text-[10px] text-amber-300"
+                        aria-label="Switching"
+                      />
+                    ) : item.isUnstable ? (
                       <span
                         className="h-2 w-2 shrink-0 rounded-full bg-amber-400"
                         title="Temporarily not working — tap to retry"
                         aria-label="Temporarily unstable"
                       />
-                    )}
-                    <span className={`truncate ${item.active ? 'font-bold text-[#3b82f6]' : 'text-white'}`}>{item.label}</span>
+                    ) : null}
+                    <span className={`truncate ${item.active ? 'font-bold text-[#3b82f6]' : (item.pending ? 'text-amber-200' : 'text-white')}`}>{item.label}</span>
                   </span>
                   {item.isSyncRow ? (
                     <span className="flex shrink-0 items-center gap-2 text-[11px] font-semibold text-white">

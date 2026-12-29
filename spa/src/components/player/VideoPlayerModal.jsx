@@ -142,9 +142,18 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const manualQualityLockRef = useRef(false);
   const [torrentStreams, setTorrentStreams] = useState([]);
   const [activeTorrentId, setActiveTorrentId] = useState('');
+  const activeTorrentIdRef = useRef('');
   const activeTorrentUrlRef = useRef('');
   const autoTorrentTriedRef = useRef(false);
   const torrentStatsTimerRef = useRef(0);
+  const [browseTorrentMode, setBrowseTorrentMode] = useState(false);
+  // Single source of truth for highlights: ONLY what is actually PLAYING is blue!
+  const [playingSourceUrl, setPlayingSourceUrl] = useState('');
+  const [playingServerId, setPlayingServerId] = useState(null);
+  const [pendingSourceUrl, setPendingSourceUrl] = useState('');
+  const [pendingServerId, setPendingServerId] = useState(null);
+  const pendingAttemptRef = useRef(null); // { sourceUrl, serverId, url, isTorrent, label }
+  const userLockedChoiceRef = useRef(false);
   const [prodWaitTimedOut, setProdWaitTimedOut] = useState(false);
   const startupTriedUrlsRef = useRef(new Set());
   const workingUrlsRef = useRef(new Set());
@@ -228,8 +237,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     setPreferredAudioLang(resolveDefaultAudioLang(request?.originalLanguage));
     setTorrentStreams([]);
     setActiveTorrentId('');
+    activeTorrentIdRef.current = '';
     activeTorrentUrlRef.current = '';
     autoTorrentTriedRef.current = false;
+    setBrowseTorrentMode(false);
+    setPlayingSourceUrl('');
+    setPlayingServerId(null);
+    setPendingSourceUrl('');
+    setPendingServerId(null);
+    pendingAttemptRef.current = null;
+    userLockedChoiceRef.current = false;
     window.clearInterval(torrentStatsTimerRef.current);
     if (Capacitor.isNativePlatform() && DevSniffer?.stopTorrentStream) {
       DevSniffer.stopTorrentStream().catch(() => {});
@@ -1737,7 +1754,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     }
 
     // Keep explicit user-selected stream unless it failed
-    if (hasManualSourceSelection && activeUrl && !failedUrls.has(activeUrl)) {
+    if (userLockedChoiceRef.current || (hasManualSourceSelection && activeUrl && !failedUrls.has(activeUrl))) {
       return undefined;
     }
 
@@ -1750,12 +1767,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     }
 
     // Prioritize HDPlay4u (?embed=1) first on both web and Android when backend confirmed the exact
-    // movie/episode exists (unless user explicitly starred another favorite or picked a per-episode stream).
+    // movie/episode exists (unless user explicitly starred another favorite, picked a per-episode stream,
+    // or manually chose any source/server/torrent).
     const prefResult = resolvePreferredSource(request, playable);
     const hdplay4uConfirmed = hdplay4uCheck.key === hdplay4uCheckKey && hdplay4uCheck.status === 'available';
     const hdplay4uSource = hdplay4uConfirmed ? playable.find(isHdplay4uSource) : null;
     const isExplicitEpisodePref = prefResult?.source && prefResult?.sourceOrigin === 'episode';
-    if (hdplay4uSource && !failedUrls.has(hdplay4uSource.url) && !favSourceKey && !isExplicitEpisodePref) {
+    if (hdplay4uSource && !failedUrls.has(hdplay4uSource.url) && !favSourceKey && !isExplicitEpisodePref && !userLockedChoiceRef.current && !hasManualSourceSelection) {
       if (activeUrl !== hdplay4uSource.url) {
         console.info('[Soulstash Player] Selecting verified HDPlay4u stream:', hdplay4uSource.url);
         setActiveUrl(hdplay4uSource.url);
@@ -2140,21 +2158,34 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   }, [activeUrl, activeSource, request, failedUrls, isDirectVideoPlaying]);
 
   // Reset Unified UI override & selected server whenever the base stream URL changes
-  // (unless switching straight to an already-probed stream for that source so no hidden iframe mounts).
+  // (unless switching straight to an already-probed stream for that source, or playing an in-app torrent!).
   useEffect(() => {
     const pending = pendingSourceOverrideRef.current;
     if (pending && pending.sourceUrl === activeUrl && pending.url) {
       pendingSourceOverrideRef.current = null;
       setUnifiedError('');
-      setActiveServerId(pending.serverId || null);
+      pendingAttemptRef.current = {
+        sourceUrl: activeUrl,
+        serverId: pending.serverId || null,
+        url: pending.url,
+        isTorrent: false,
+        label: pending.label || ''
+      };
+      setPendingSourceUrl(activeUrl);
+      setPendingServerId(pending.serverId || null);
       setUnifiedOverrideUrl(pending.url);
       autoUnifiedDoneForUrlRef.current = activeUrl;
       setProdWaitTimedOut(false);
       return;
     }
+    if (activeTorrentUrlRef.current && unifiedOverrideRef.current === activeTorrentUrlRef.current) {
+      return;
+    }
     setUnifiedOverrideUrl('');
     setUnifiedError('');
-    setActiveServerId(null);
+    if (!hasPlayedOnceRef.current) {
+      setActiveServerId(null);
+    }
     autoUnifiedDoneForUrlRef.current = '';
     setProdWaitTimedOut(false);
   }, [activeUrl]);
@@ -2386,9 +2417,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     const seenKeys = new Set(raw.map((s) => `${(s.label || '').toLowerCase()}:${(s.protocol || 'hls').toLowerCase()}:${(s.providerId || '').toLowerCase()}`));
     const seenUrls = new Set(raw.map((s) => (s.manifestUrl || '').split('?')[0]).filter(Boolean));
     for (const pe of probedEntries) {
-      const id = `probe-${pe.providerId}-${pe.serverId}`;
       const playUrl = pe.proxiedUrl || pe.manifestUrl || '';
-      const isUnstable = Boolean(brokenServerIds.has(id) || (playUrl && (failedUnifiedUrlsRef.current.has(playUrl) || isRuntimeRejected(playUrl))));
       const urlVariant = (pe.manifestUrl || '').match(/[?&]t=([^&]+)/i)?.[1] || '';
       const basePath = pe.manifestUrl ? `${pe.manifestUrl.split('?')[0]}${urlVariant ? `?t=${urlVariant}` : ''}` : '';
       const variantTag = /dub/i.test(`${pe.sourceLabel || ''} ${pe.sourceUrl || ''}`) ? 'dub'
@@ -2397,6 +2426,14 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       if ((basePath && seenUrls.has(basePath)) || seenKeys.has(labelKey)) continue;
       if (basePath) seenUrls.add(basePath);
       seenKeys.add(labelKey);
+      // Globally unique server ID (never collides across dub/sub/mirrors/providers)
+      let urlHash = 0;
+      const hashSrc = `${pe.sourceUrl || ''}|${pe.manifestUrl || playUrl}`;
+      for (let i = 0; i < hashSrc.length; i++) {
+        urlHash = ((urlHash << 5) - urlHash + hashSrc.charCodeAt(i)) | 0;
+      }
+      const id = `probe:${pe.providerId}:${pe.serverId}:${(urlHash >>> 0).toString(36)}`;
+      const isUnstable = Boolean(brokenServerIds.has(id) || (playUrl && (failedUnifiedUrlsRef.current.has(playUrl) || isRuntimeRejected(playUrl))));
       raw.push({
         id,
         providerId: pe.providerId,
@@ -2412,15 +2449,43 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       });
     }
 
-    // Group ALL servers of the currently selected server's source/provider at the top!
-    const selectedSrv = raw.find((s) => s.id === activeServerId);
-    const activeProvId = String(selectedSrv?.providerId || providerAdapter.providerId || '').toLowerCase();
+    // Add every unique Torrent (deduplicated strictly by infoHash:fileIdx) under providerId='torrent'.
+    // Multi-language torrents appear ONCE with all languages on that single row!
+    const seenTorrentIds = new Set();
+    for (const tr of (Array.isArray(torrentStreams) ? torrentStreams : [])) {
+      if (!tr?.id || seenTorrentIds.has(tr.id)) continue;
+      seenTorrentIds.add(tr.id);
+      const codecTag = [tr.isH264 ? 'x264' : '', tr.isAac ? 'AAC' : ''].filter(Boolean).join(' ');
+      const tLabel = [tr.resolution || 'WEB', codecTag, tr.tracker].filter(Boolean).join(' · ');
+      const tMeta = [tr.container || '', tr.shortLangs || 'ORIG', tr.sizeText || '', `S:${tr.seeders ?? 0}`].filter(Boolean).join(' · ');
+      const isUnsupported = tr.container === 'AVI' || /\b(xvid|divx)\b/i.test(tr.title || '');
+      raw.push({
+        id: tr.id, // guaranteed unique: torrent:<infoHash>:<fileIdx>
+        providerId: 'torrent',
+        sectionLabel: 'Torrent',
+        label: tLabel,
+        meta: tMeta,
+        protocol: 'p2p',
+        manifestUrl: '',
+        proxiedUrl: '',
+        isTorrent: true,
+        torrentObj: tr,
+        isUnstable: Boolean(isUnsupported || tr.seeders === 0 || brokenServerIds.has(tr.id)),
+        sourceUrl: 'torrent://pool'
+      });
+    }
+
+    // Group servers for the currently browsed source/provider at the top!
+    const selectedSrv = raw.find((s) => s.id === (playingServerId || activeServerId));
+    const activeProvId = browseTorrentMode
+      ? 'torrent'
+      : String(selectedSrv?.providerId || providerAdapter.providerId || '').toLowerCase();
     const mapped = raw.map((s) => {
       const sameProv = activeProvId && String(s.providerId || '').toLowerCase() === activeProvId;
       return { ...s, isOther: !sameProv };
     });
     return [...mapped.filter((s) => !s.isOther), ...mapped.filter((s) => s.isOther)];
-  }, [providerAdapter.servers, providerAdapter.providerId, providerAdapter.providerLabel, probedEntries, brokenServerIds, activeServerId, activeUrl, isRuntimeRejected]);
+  }, [providerAdapter.servers, providerAdapter.providerId, providerAdapter.providerLabel, probedEntries, brokenServerIds, activeServerId, playingServerId, browseTorrentMode, activeUrl, isRuntimeRejected, torrentStreams]);
 
   // If a manual server failed and we re-hit its source endpoint, switch straight to the fresh URL if one arrived!
   useEffect(() => {
@@ -2466,8 +2531,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const stopInAppTorrent = useCallback(() => {
     window.clearInterval(torrentStatsTimerRef.current);
     torrentStatsTimerRef.current = 0;
-    if (activeTorrentUrlRef.current || activeTorrentId) {
+    if (activeTorrentUrlRef.current || activeTorrentIdRef.current || activeTorrentId) {
       activeTorrentUrlRef.current = '';
+      activeTorrentIdRef.current = '';
       setActiveTorrentId('');
       if (Capacitor.isNativePlatform() && DevSniffer?.stopTorrentStream) {
         DevSniffer.stopTorrentStream().catch(() => {});
@@ -2475,7 +2541,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     }
   }, [activeTorrentId]);
 
-  const startInAppTorrent = useCallback(async (tr) => {
+  const startInAppTorrent = useCallback(async (tr, { auto = false } = {}) => {
     if (!tr?.magnetUrl) return;
     if (!Capacitor.isNativePlatform() || !DevSniffer?.startTorrentStream) {
       try { navigator.clipboard?.writeText?.(tr.magnetUrl).catch(() => {}); } catch {}
@@ -2488,22 +2554,77 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       toast('Opening magnet link (copied)');
       return;
     }
+    if (!auto) {
+      userLockedChoiceRef.current = true;
+      setHasManualSourceSelection(true);
+    }
     cancelFallbackCountdown();
     window.clearInterval(torrentStatsTimerRef.current);
+    pendingSourceOverrideRef.current = null;
     manualSelectionPendingRef.current = true;
-    setActiveTorrentId(tr.id);
-    setActiveServerId(`torrent-${tr.id}`);
+    // Explicitly stop any previous torrent before starting the new one
+    if (DevSniffer?.stopTorrentStream) {
+      try { await DevSniffer.stopTorrentStream(); } catch {}
+    }
+    // Check obvious unsupported containers immediately instead of spinning forever
+    if (tr.container === 'AVI' || /\b(xvid|divx)\b/i.test(tr.title || '')) {
+      const msg = `Unsupported format on Android (${tr.container || 'XviD/DivX'}) — pick an MP4/x264 torrent or open in VLC`;
+      setPendingServerId(null);
+      setPendingSourceUrl('');
+      pendingAttemptRef.current = null;
+      setIsStreamLoading(false);
+      setSwitchStatus('');
+      setUnifiedError(msg);
+      showSwitchToast(msg, 4500);
+      reportPlayerIssue('torrent_fail', {
+        provider: 'torrentio',
+        failStage: 'unsupported_format',
+        reason: msg,
+        server: tr.id,
+        mediaTitle: request?.seriesTitle || request?.title || '',
+        mediaType: request?.mediaType || 'movie',
+        tmdbId: String(request?.tmdbId || ''),
+        season: Number(request?.seasonNumber || 0) || 0,
+        episode: Number(request?.episodeNumber || 0) || 0,
+        url: tr.infoHash || ''
+      });
+      return;
+    }
+    setBrowseTorrentMode(true);
+    setIsDirectVideoPlaying(false);
+    setIsStreamLoading(true);
     setUnifiedError('');
+    // ONLY mark as pending (spinner); DO NOT move playing highlight until video actually starts!
+    setPendingSourceUrl('torrent://pool');
+    setPendingServerId(tr.id);
+    pendingAttemptRef.current = {
+      sourceUrl: 'torrent://pool',
+      serverId: tr.id,
+      url: '',
+      isTorrent: true,
+      label: tr.title || tr.resolution
+    };
     setSwitchStatus(`Torrent: connecting to peers (${tr.resolution}${tr.container ? ` ${tr.container}` : ''})…`);
     try {
       const res = await DevSniffer.startTorrentStream({
         magnetUri: tr.magnetUrl,
-        fileIdx: Number.isInteger(tr.fileIdx) ? tr.fileIdx : -1
+        fileIdx: Number.isInteger(tr.fileIdx) ? tr.fileIdx : -1,
+        mediaType: request?.mediaType === 'series' ? 'series' : 'movie',
+        season: Number(request?.seasonNumber || 0) || 0,
+        episode: Number(request?.episodeNumber || 0) || 0
       });
       if (!res?.ok || !res?.streamUrl) {
         throw new Error(res?.error || 'Could not start torrent stream');
       }
+      // Guard against stale async start if user already picked something else
+      if (pendingAttemptRef.current?.serverId !== tr.id) {
+        try { DevSniffer.stopTorrentStream?.(); } catch {}
+        return;
+      }
+      activeTorrentIdRef.current = tr.id;
       activeTorrentUrlRef.current = res.streamUrl;
+      pendingAttemptRef.current.url = res.streamUrl;
+      setActiveTorrentId(tr.id);
       setUnifiedOverrideUrl(res.streamUrl);
       let reportedTorrentErr = '';
       torrentStatsTimerRef.current = window.setInterval(async () => {
@@ -2513,16 +2634,33 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             window.clearInterval(torrentStatsTimerRef.current);
             return;
           }
+          // Ignore stats if user switched to another server/torrent
+          if (activeTorrentIdRef.current !== tr.id) {
+            window.clearInterval(torrentStatsTimerRef.current);
+            return;
+          }
           const logTail = Array.isArray(st.logs) ? st.logs.slice(-12).join(' | ') : '';
           if (st.error && st.error !== reportedTorrentErr) {
             reportedTorrentErr = st.error;
-            setSwitchStatus(`Torrent error: ${st.error}`);
+            window.clearInterval(torrentStatsTimerRef.current);
+            const stage = st.failStage || 'local_proxy_error';
+            const reasonMsg = `${stage.replace(/_/g, ' ')}: ${st.error}`;
+            setPendingServerId(null);
+            setPendingSourceUrl('');
+            pendingAttemptRef.current = null;
+            manualSelectionPendingRef.current = false;
+            setIsStreamLoading(false);
+            setSwitchStatus('');
+            setUnifiedError(reasonMsg);
+            showSwitchToast(reasonMsg, 5000);
+            setBrokenServerIds((prev) => new Set(prev).add(tr.id));
+            stopInAppTorrent();
             reportPlayerIssue('torrent_error', {
               provider: 'torrentio',
               server: `${tr.resolution || ''} ${tr.container || ''}`.trim() || 'torrent',
               reason: String(st.error),
-              failStage: 'torrent_engine_error',
-              detail: `state=${st.state || ''} peers=${st.peers || 0} seeds=${st.seeders || 0} elapsedMs=${st.elapsedMs || 0} logs=[${logTail}]`,
+              failStage: stage,
+              detail: `file=${st.fileName || ''} idx=${st.pickedFileIdx ?? -1} peers=${st.peers || 0} seeds=${st.seeders || 0} elapsedMs=${st.elapsedMs || 0} logs=[${logTail}]`,
               mediaTitle: request?.seriesTitle || request?.title || '',
               mediaType: request?.mediaType || 'movie',
               tmdbId: String(request?.tmdbId || ''),
@@ -2532,26 +2670,21 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             });
             return;
           }
-          if (!st.ready && Number(st.elapsedMs || 0) > 25000 && reportedTorrentErr !== '__timeout__') {
-            reportedTorrentErr = '__timeout__';
-            reportPlayerIssue('torrent_timeout', {
-              provider: 'torrentio',
-              server: `${tr.resolution || ''} ${tr.container || ''}`.trim() || 'torrent',
-              reason: 'metadata_timeout_25s',
-              failStage: 'torrent_metadata_timeout',
-              detail: `state=${st.state || ''} peers=${st.peers || 0} seeds=${st.seeders || 0} elapsedMs=${st.elapsedMs || 0} logs=[${logTail}]`,
-              mediaTitle: request?.seriesTitle || request?.title || '',
-              mediaType: request?.mediaType || 'movie',
-              tmdbId: String(request?.tmdbId || ''),
-              season: Number(request?.seasonNumber || 0) || 0,
-              episode: Number(request?.episodeNumber || 0) || 0,
-              url: tr.infoHash || ''
-            });
-          }
-          const mbps = ((Number(st.downloadBps) || 0) / (1024 * 1024)).toFixed(1);
+          const bps = Number(st.downloadBps) || 0;
+          const speedText = bps >= 1024 * 1024
+            ? `${(bps / (1024 * 1024)).toFixed(1)} MB/s`
+            : `${Math.round(bps / 1024)} KB/s`;
           const pct = Number(st.progress || 0).toFixed(1);
-          if (!hasPlayedOnceRef.current) {
-            setSwitchStatus(`Torrent: ${st.peers || 0} peers · ${mbps} MB/s · ${pct}%`);
+          const v = directVideoRef.current;
+          const stillBuffering = !st.ready || !v || v.readyState < 3 || v.paused;
+          if (stillBuffering) {
+            if (!st.ready) {
+              setSwitchStatus(`Torrent: connecting (${st.peers || 0} peers · ${st.seeders || 0} seeds)…`);
+            } else {
+              setSwitchStatus(`Torrent: ${st.peers || 0} peers · ${speedText} · ${pct}%`);
+            }
+          } else {
+            setSwitchStatus('');
           }
         } catch (pollErr) {
           if (reportedTorrentErr !== '__poll__') {
@@ -2560,7 +2693,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
               provider: 'torrentio',
               server: 'torrent',
               reason: String(pollErr?.message || pollErr || 'poll_failed'),
-              failStage: 'torrent_poll_error',
+              failStage: 'local_proxy_error',
               mediaTitle: request?.seriesTitle || request?.title || '',
               tmdbId: String(request?.tmdbId || '')
             });
@@ -2569,14 +2702,21 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       }, 1200);
     } catch (err) {
       const msg = String(err?.message || err || 'Torrent failed to start');
-      setActiveTorrentId('');
+      setPendingServerId(null);
+      setPendingSourceUrl('');
+      pendingAttemptRef.current = null;
+      manualSelectionPendingRef.current = false;
+      activeTorrentIdRef.current = '';
       activeTorrentUrlRef.current = '';
+      setActiveTorrentId('');
+      setIsStreamLoading(false);
       setSwitchStatus('');
+      setUnifiedError(`local proxy error: ${msg}`);
       reportPlayerIssue('torrent_start_fail', {
         provider: 'torrentio',
         server: `${tr.resolution || ''} ${tr.container || ''}`.trim() || 'torrent',
         reason: msg,
-        failStage: 'torrent_start_error',
+        failStage: 'local_proxy_error',
         detail: `hash=${tr.infoHash || ''} fileIdx=${tr.fileIdx ?? -1} seeders=${tr.seeders || 0}`,
         mediaTitle: request?.seriesTitle || request?.title || '',
         mediaType: request?.mediaType || 'movie',
@@ -2587,7 +2727,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       });
       toast(`Torrent unavailable: ${msg}`, 'error');
     }
-  }, [cancelFallbackCountdown, request]);
+  }, [cancelFallbackCountdown, request, showSwitchToast, stopInAppTorrent]);
 
   // Stop embedded torrent engine immediately on unmount
   useEffect(() => () => {
@@ -2615,7 +2755,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     if (!best) return;
     autoTorrentTriedRef.current = true;
     setProdWaitTimedOut(false);
-    startInAppTorrent(best);
+    startInAppTorrent(best, { auto: true });
   }, [prodWaitTimedOut, unifiedOverrideUrl, torrentStreams, startInAppTorrent]);
 
   // Seamless auto-upgrade: if a strictly higher quality variant arrives later for the SAME server + SAME language,
@@ -2806,43 +2946,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         }
       }
     }
-    // Sync available Torrentio languages into the Audio menu (only shown as P2P fallback when torrents are loaded)
-    if (Array.isArray(torrentStreams) && torrentStreams.length > 0 && (activeTorrentId || !hasPlayedOnceRef.current || prodWaitTimedOut)) {
-      const langNames = { hi: 'Hindi', en: 'English', ta: 'Tamil', te: 'Telugu', ml: 'Malayalam', kn: 'Kannada', ja: 'Japanese', multi: 'Multi Audio' };
-      const bestByLang = new Map();
-      for (const tr of torrentStreams) {
-        if (tr.seeders <= 0) continue;
-        const langs = tr.languages?.length ? tr.languages : ['orig'];
-        for (const lc of langs) {
-          if (!bestByLang.has(lc) || tr.score > bestByLang.get(lc).score) bestByLang.set(lc, tr);
-        }
-      }
-      for (const [lc, tr] of bestByLang.entries()) {
-        const k = `tor-lang:${lc}`;
-        if (seen.has(k)) continue;
-        seen.add(k);
-        out.push({
-          code: lc,
-          name: langNames[lc] || lc.toUpperCase(),
-          quality: [tr.resolution, tr.container].filter(Boolean).join(' '),
-          sourceLabel: 'Torrent',
-          serverId: `torrent-${tr.id}`,
-          isCurrentServer: activeTorrentId === tr.id,
-          isUnstable: !tr.flags?.passedAllFlags,
-          active: activeTorrentId === tr.id,
-          onSelect: () => {
-            const distinctCount = bestByLang.size;
-            if (lc !== 'orig' && lc !== 'multi') {
-              setPreferredAudioLang(lc);
-              recordUserAudioChoice(lc, distinctCount);
-            }
-            startInAppTorrent(tr);
-          }
-        });
-      }
-    }
     return out;
-  }, [probedEntries, brokenServerIds, activeServerId, unifiedOverrideUrl, activeUrl, preferredAudioLang, pushDevUiEvent, preserveCurrentTime, showSwitchToast, torrentStreams, activeTorrentId, prodWaitTimedOut, startInAppTorrent]);
+  }, [probedEntries, brokenServerIds, activeServerId, unifiedOverrideUrl, activeUrl, preferredAudioLang, pushDevUiEvent, preserveCurrentTime, showSwitchToast]);
 
   const extraUnifiedQualities = useMemo(() => {
     const out = [];
@@ -2945,61 +3050,55 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         });
       }
     }
-    // Sync available Torrentio qualities into the Quality menu (only when active on torrent or nothing worked yet)
-    if (Array.isArray(torrentStreams) && torrentStreams.length > 0 && (activeTorrentId || !hasPlayedOnceRef.current || prodWaitTimedOut)) {
-      const bestByRes = new Map();
-      for (const tr of torrentStreams) {
-        if (tr.seeders <= 0) continue;
-        const k = tr.resolution || 'WEB';
-        if (!bestByRes.has(k) || tr.score > bestByRes.get(k).score) bestByRes.set(k, tr);
-      }
-      for (const [resLbl, tr] of bestByRes.entries()) {
-        const key = `tor-q:${resLbl}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({
-          id: key,
-          label: resLbl,
-          value: ['Torrent', tr.container, tr.sizeText].filter(Boolean).join(' · '),
-          serverLabel: 'Torrent',
-          isCurrentServer: activeTorrentId === tr.id,
-          isUnstable: !tr.flags?.passedAllFlags,
-          active: activeTorrentId === tr.id,
-          score: tr.resScore || 0,
-          onSelect: () => {
-            manualQualityLockRef.current = true;
-            if (directVideoRef.current) directVideoRef.current.__ssManualQuality = true;
-            startInAppTorrent(tr);
-          }
-        });
-      }
-    }
     return out.sort((a, b) => {
       if (a.isCurrentServer !== b.isCurrentServer) return a.isCurrentServer ? -1 : 1;
       return (b.score - a.score) || ((a.active ? -1 : 0) - (b.active ? -1 : 0));
     });
-  }, [probedEntries, brokenServerIds, activeServerId, unifiedOverrideUrl, activeUrl, preserveCurrentTime, torrentStreams, activeTorrentId, prodWaitTimedOut, startInAppTorrent]);
+  }, [probedEntries, brokenServerIds, activeServerId, unifiedOverrideUrl, activeUrl, preserveCurrentTime]);
 
   const handleSelectMatrixServer = useCallback((srvId) => {
     const srv = mergedUnifiedServers.find((s) => s.id === srvId);
-    const nextUrl = srv ? (srv.proxiedUrl || srv.manifestUrl || '') : '';
-    const curPlayUrl = unifiedOverrideUrl || activeUrl || '';
-    if (nextUrl && curPlayUrl && nextUrl === curPlayUrl) {
-      showSwitchToast('Same stream — change in Servers tab');
+    if (!srv) return;
+    if (srv.isTorrent && srv.torrentObj) {
+      startInAppTorrent(srv.torrentObj, { auto: false });
       return;
     }
+    const nextUrl = srv.proxiedUrl || srv.manifestUrl || '';
+    const curPlayUrl = unifiedOverrideUrl || activeUrl || '';
+    if (nextUrl && curPlayUrl && nextUrl === curPlayUrl && srvId === playingServerId) {
+      showSwitchToast('Already playing this server');
+      return;
+    }
+    userLockedChoiceRef.current = true;
+    setHasManualSourceSelection(true);
+    setBrowseTorrentMode(false);
     cancelFallbackCountdown();
+    stopInAppTorrent();
     refreshedServerIdsRef.current.delete(srvId);
     failedUnifiedUrlsRef.current.delete(nextUrl);
     manualSelectionPendingRef.current = true;
     preserveCurrentTime();
-    setActiveServerId(srvId);
     setUnifiedError('');
-    if (srv?.manifestUrl && (srv.protocol === 'hls' || srv.protocol === 'mp4' || /\.m3u8|\.m3u|\.m3v|\.mp4|\/v\/main\/|\/vd\/|\/vdb\//i.test(srv.manifestUrl))) {
-      setSwitchStatus(`Switching to ${srv.label || 'server'}...`);
+    // Show spinner on pending server; DO NOT move playing highlight until it starts playing!
+    pendingAttemptRef.current = {
+      sourceUrl: srv.sourceUrl || activeUrl || '',
+      serverId: srvId,
+      url: nextUrl,
+      isTorrent: false,
+      label: srv.label || 'server'
+    };
+    setPendingServerId(srvId);
+    setPendingSourceUrl(srv.sourceUrl || activeUrl || '');
+    if (srv.manifestUrl && (srv.protocol === 'hls' || srv.protocol === 'mp4' || /\.m3u8|\.m3u|\.m3v|\.mp4|\/v\/main\/|\/vd\/|\/vdb\//i.test(srv.manifestUrl))) {
+      setSwitchStatus(`Switching to ${srv.label || 'server'}…`);
       setUnifiedOverrideUrl(nextUrl);
+    } else if (srv.sourceUrl && srv.sourceUrl !== activeUrl) {
+      pendingSourceOverrideRef.current = null;
+      setSwitchStatus(`Switching to ${srv.label || 'server'}…`);
+      setUnifiedOverrideUrl('');
+      setActiveUrl(srv.sourceUrl);
     }
-  }, [mergedUnifiedServers, unifiedOverrideUrl, activeUrl, preserveCurrentTime, showSwitchToast, cancelFallbackCountdown]);
+  }, [mergedUnifiedServers, unifiedOverrideUrl, activeUrl, playingServerId, preserveCurrentTime, showSwitchToast, cancelFallbackCountdown, stopInAppTorrent, startInAppTorrent]);
   const handleToggleUnifiedMode = useCallback(() => {
     if (unifiedOverrideUrl) {
       setUnifiedOverrideUrl('');
@@ -3019,7 +3118,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // (fixes anime vidbolt.st/anime/... cymru streams sticking on "Switching to best available stream...").
   useEffect(() => {
     if (!prodMode || !activeUrl || isDirectMediaUrl(activeUrl)) return;
-    if (isCastActiveRef.current || (hasPlayedOnceRef.current && !manualSelectionPendingRef.current)) return;
+    if (isCastActiveRef.current || activeTorrentUrlRef.current) return;
+    if (hasPlayedOnceRef.current && !manualSelectionPendingRef.current) return;
     if (/youtube\.com|youtu\.be|youtube-nocookie\.com/i.test(activeUrl)) return;
     if (unifiedOverrideUrl || unifiedError) return;
     if (autoUnifiedDoneForUrlRef.current === activeUrl) return;
@@ -3036,7 +3136,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       };
       const sameUrl = probedEntries.filter((pe) => pe?.sourceUrl === activeUrl && usable(pe));
       const sameProv = probedEntries.filter((pe) => pe?.providerId?.toLowerCase() === pid && usable(pe));
-      const pool = sameUrl.length ? sameUrl : (sameProv.length ? sameProv : probedEntries.filter(usable));
+      // When the user explicitly picked a source, NEVER hijack to another provider's probed stream!
+      const pool = sameUrl.length
+        ? sameUrl
+        : ((userLockedChoiceRef.current || hasManualSourceSelection) ? [] : (sameProv.length ? sameProv : probedEntries.filter(usable)));
       const richness = (pe) => {
         const qCount = Array.isArray(pe?.qualities) ? pe.qualities.length : 0;
         const lCount = Array.isArray(pe?.languages) ? pe.languages.length : 0;
@@ -3051,7 +3154,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       const pick = [...pool].sort((a, b) => richness(b) - richness(a))[0];
       if (pick) {
         targetUrl = pick.proxiedUrl || pick.manifestUrl;
-        targetServerId = `probe-${pick.providerId}-${pick.serverId}`;
+        let urlHash = 0;
+        const hashSrc = `${pick.sourceUrl || ''}|${pick.manifestUrl || targetUrl}`;
+        for (let i = 0; i < hashSrc.length; i++) {
+          urlHash = ((urlHash << 5) - urlHash + hashSrc.charCodeAt(i)) | 0;
+        }
+        targetServerId = `probe:${pick.providerId}:${pick.serverId}:${(urlHash >>> 0).toString(36)}`;
       }
     }
     if (targetUrl && isUrlRejected(targetUrl)) {
@@ -3059,7 +3167,15 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     }
     if (targetUrl) {
       autoUnifiedDoneForUrlRef.current = activeUrl;
-      if (targetServerId) setActiveServerId(targetServerId);
+      pendingAttemptRef.current = {
+        sourceUrl: activeUrl,
+        serverId: targetServerId || null,
+        url: targetUrl,
+        isTorrent: false,
+        label: ''
+      };
+      if (targetServerId) setPendingServerId(targetServerId);
+      setPendingSourceUrl(activeUrl);
       setStartupStatusMsg('');
       setSwitchStatus('');
       setUnifiedOverrideUrl(targetUrl);
@@ -3068,7 +3184,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         server: targetServerId
       });
     }
-  }, [prodMode, activeUrl, unifiedOverrideUrl, unifiedError, providerAdapter.canTakeover, providerAdapter.takeoverUrl, providerAdapter.providerId, providerAdapter.activeServer, probedEntries, pushDevUiEvent]);
+  }, [prodMode, activeUrl, unifiedOverrideUrl, unifiedError, hasManualSourceSelection, providerAdapter.canTakeover, providerAdapter.takeoverUrl, providerAdapter.providerId, providerAdapter.activeServer, probedEntries, pushDevUiEvent]);
 
   directPlaybackRef.current = canUseVideoJs;
   passClickRef.current = Boolean(effectiveUrl) && !canUseVideoJs && !menuOpen && !matrixOpen;
@@ -3268,29 +3384,40 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         }, 1000);
       };
 
-      // If the USER manually selected this server and it failed (NOT wrong movie runtime!):
-      // 1st failure: re-hit that server's source endpoint once for an updated link/token!
-      // 2nd failure (or refresh timeout): keep server visible with yellow dot + 4s buffering countdown -> last working server -> VidBolt!
-      if (manualSelectionPendingRef.current && !isWrongRuntime) {
-        const retryKey = failedId || failedUrl;
-        if (retryKey && !refreshedServerIdsRef.current.has(retryKey)) {
-          refreshedServerIdsRef.current.add(retryKey);
-          cancelFallbackCountdown();
-          setIsStreamLoading(true);
-          setUnifiedError('');
-          setSwitchStatus(`Refreshing ${failedName} link…`);
-          const refreshTarget = curSrv?.sourceUrl || curSrv?.providerId || providerAdapter.providerId;
-          const timerId = window.setTimeout(() => {
-            if (pendingRefreshServerRef.current?.serverId === retryKey) {
-              pendingRefreshServerRef.current = null;
-              startFallbackCountdown(failedName, failedUrl);
-            }
-          }, 6000);
-          pendingRefreshServerRef.current = { serverId: retryKey, oldUrl: failedUrl, label: failedName, timerId };
-          try { retrySource?.(refreshTarget); } catch {}
-          return;
+      // If the USER explicitly selected this source/server/torrent and it failed:
+      // NEVER switch silently! Stop loading, clear pending spinner (keeping highlight on whatever is still playing),
+      // show the exact reason, and let the user pick another server/source!
+      if ((manualSelectionPendingRef.current || userLockedChoiceRef.current) && !isWrongRuntime) {
+        const failReason = String(reason || 'stream failed');
+        const isTorrentFail = Boolean(activeTorrentUrlRef.current && failedUrl === activeTorrentUrlRef.current);
+        const friendlyReason = isTorrentFail
+          ? (/mp4-err-4/i.test(failReason)
+              ? 'Unsupported format on Android — pick an MP4/x264 torrent or open in VLC'
+              : /mp4-err-3/i.test(failReason)
+                ? 'Codec decode error on Android — try another torrent or open in VLC'
+                : `Torrent playback failed (${failReason})`)
+          : `${failedName} failed (${failReason}) — pick another server or source`;
+        if (isTorrentFail) {
+          stopInAppTorrent();
+          reportPlayerIssue('torrent_fail', {
+            provider: 'torrentio',
+            failStage: /mp4-err-[34]/i.test(failReason) ? 'unsupported_format' : 'local_proxy_error',
+            reason: friendlyReason,
+            server: activeTorrentIdRef.current || failedId,
+            mediaTitle: request?.seriesTitle || request?.title || '',
+            tmdbId: String(request?.tmdbId || ''),
+            url: failedUrl
+          });
         }
-        startFallbackCountdown(failedName, failedUrl);
+        cancelFallbackCountdown();
+        manualSelectionPendingRef.current = false;
+        setPendingServerId(null);
+        setPendingSourceUrl('');
+        pendingAttemptRef.current = null;
+        setIsStreamLoading(false);
+        setSwitchStatus('');
+        setUnifiedError(friendlyReason);
+        showSwitchToast(friendlyReason, 5000);
         return;
       }
 
@@ -3458,7 +3585,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       handleDirectStuckRef.current?.('wrong-runtime-cached');
       return undefined;
     }
-    const isDirectMp4 = (/\.mp4(\?|$)/i.test(url) && !url.includes('__soulstash_proxy__')) || url.includes('nr=1') || url.includes('/torrent?');
+    const isTorrentStream = url.includes('/torrent?');
+    const isDirectMp4 = (/\.mp4(\?|$)/i.test(url) && !url.includes('__soulstash_proxy__')) || url.includes('nr=1') || isTorrentStream;
     const isHls = !isDirectMp4 && (Boolean(unifiedOverrideUrl) || /\.m3u8(\?|$)/i.test(url) || url.includes('/playlist/') || url.includes('workers.dev') || hlsForcedUrl === url);
 
     setIsStreamLoading(true);
@@ -3487,7 +3615,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       video.load();
       safePlay(video);
       const plainWatchdog = window.setTimeout(() => {
-        if (video.paused || isCastActive) return;
+        if (isTorrentStream || video.paused || isCastActive) return;
         if (hasPlayedOnceRef.current && !manualSelectionPendingRef.current) return;
         if (video.readyState < 2 && video.currentTime === 0) handleDirectStuckRef.current?.('mp4-timeout');
       }, 14000);
@@ -3558,6 +3686,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   // Never fires while paused or after playback has already started once!
   useEffect(() => {
     if (!unifiedOverrideUrl || isDirectVideoPlaying || isYouTubeActive || isCastActive) return undefined;
+    // Embedded P2P torrent has its own 45s metadata/piece-wait lifecycle in LocalTorrentProxy
+    if (String(unifiedOverrideUrl).includes('/torrent?')) return undefined;
     if (hasPlayedOnceRef.current && !manualSelectionPendingRef.current) return undefined;
     const t = window.setTimeout(() => {
       const v = directVideoRef.current;
@@ -3726,16 +3856,37 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const handleSelectSource = useCallback((source) => {
     if (!source?.url || source.failed || failedUrls.has(source.url)) return;
     if (source.url === activeUrl) return;
+    userLockedChoiceRef.current = true;
+    setBrowseTorrentMode(false);
+    stopInAppTorrent();
     setHasManualSourceSelection(true);
     setActiveUrl(source.url);
     setIframeReloadKey((current) => current + 1);
     recordUserSourcePick(source);
-  }, [activeUrl, failedUrls, recordUserSourcePick]);
+  }, [activeUrl, failedUrls, recordUserSourcePick, stopInAppTorrent]);
 
   const handleUnifiedSelectSource = useCallback((src, grp) => {
     if (!src?.url) return;
+    // Virtual "Torrent" source: do NOT alter playing stream; just open Torrent list under Servers!
+    if (src.url === 'torrent://pool') {
+      setBrowseTorrentMode(true);
+      return;
+    }
+    setBrowseTorrentMode(false);
+    userLockedChoiceRef.current = true;
+    setHasManualSourceSelection(true);
+    cancelFallbackCountdown();
+    stopInAppTorrent();
     const curPlay = unifiedOverrideUrl || activeUrl || '';
     const richness = (pe) => (pe?.languages?.length || 0) * 100 + (pe?.qualities?.length || 0) * 10;
+    const makeProbeId = (pe) => {
+      let urlHash = 0;
+      const hashSrc = `${pe?.sourceUrl || ''}|${pe?.manifestUrl || pe?.proxiedUrl || ''}`;
+      for (let i = 0; i < hashSrc.length; i++) {
+        urlHash = ((urlHash << 5) - urlHash + hashSrc.charCodeAt(i)) | 0;
+      }
+      return `probe:${pe?.providerId}:${pe?.serverId}:${(urlHash >>> 0).toString(36)}`;
+    };
     if (src.url === activeUrl) {
       // Check if this source has another/richer server stream URL different from what is currently playing
       const altCandidates = (probedEntries || []).filter((pe) => {
@@ -3745,11 +3896,18 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       if (altCandidates.length > 0) {
         const bestAlt = [...altCandidates].sort((a, b) => richness(b) - richness(a))[0];
         const nextUrl = bestAlt.proxiedUrl || bestAlt.manifestUrl;
-        const nextSrvId = `probe-${bestAlt.providerId}-${bestAlt.serverId}`;
-        cancelFallbackCountdown();
+        const nextSrvId = makeProbeId(bestAlt);
         manualSelectionPendingRef.current = true;
         preserveCurrentTime();
-        setActiveServerId(nextSrvId);
+        pendingAttemptRef.current = {
+          sourceUrl: src.url,
+          serverId: nextSrvId,
+          url: nextUrl,
+          isTorrent: false,
+          label: bestAlt.serverLabel || src.label || 'server'
+        };
+        setPendingSourceUrl(src.url);
+        setPendingServerId(nextSrvId);
         setUnifiedError('');
         setSwitchStatus(`Switching to ${bestAlt.serverLabel || src.label || 'server'}…`);
         setUnifiedOverrideUrl(nextUrl);
@@ -3758,30 +3916,35 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       showSwitchToast('Same stream — change in Servers tab');
       return;
     }
-    cancelFallbackCountdown();
     manualSelectionPendingRef.current = true;
     if (grp) setSelectedGroup(grp);
-    setSwitchStatus(`Switching to ${src.label || 'source'}...`);
+    setSwitchStatus(`Switching to ${src.label || 'source'}…`);
     setUnifiedError('');
+    setPendingSourceUrl(src.url);
     // If this source already has extracted HLS/MP4 streams, pick the richest non-rejected one and jump straight in
     const matching = (probedEntries || []).filter(
       (pe) => pe?.sourceUrl === src.url && (pe.proxiedUrl || pe.manifestUrl) && !isRuntimeRejected(pe.proxiedUrl || pe.manifestUrl)
     );
     const existingMatch = matching.length ? [...matching].sort((a, b) => richness(b) - richness(a))[0] : null;
     if (existingMatch && !isDirectMediaUrl(src.url)) {
+      const nextUrl = existingMatch.proxiedUrl || existingMatch.manifestUrl;
+      const nextSrvId = makeProbeId(existingMatch);
+      setPendingServerId(nextSrvId);
       pendingSourceOverrideRef.current = {
         sourceUrl: src.url,
-        url: existingMatch.proxiedUrl || existingMatch.manifestUrl,
-        serverId: `probe-${existingMatch.providerId}-${existingMatch.serverId}`
+        url: nextUrl,
+        serverId: nextSrvId,
+        label: existingMatch.serverLabel || src.label || ''
       };
     } else {
+      setPendingServerId(null);
       pendingSourceOverrideRef.current = null;
-      if (isDirectMediaUrl(src.url) || !prodMode) {
-        setUnifiedOverrideUrl('');
-      }
+      // ALWAYS clear unifiedOverrideUrl when switching to a source without a probed entry yet
+      // so the previous provider (e.g. HDPlay4u) can NEVER keep playing underneath!
+      setUnifiedOverrideUrl('');
     }
     handleSelectSource(src);
-  }, [activeUrl, unifiedOverrideUrl, probedEntries, isRuntimeRejected, cancelFallbackCountdown, preserveCurrentTime, showSwitchToast, handleSelectSource, prodMode]);
+  }, [activeUrl, unifiedOverrideUrl, probedEntries, isRuntimeRejected, cancelFallbackCountdown, stopInAppTorrent, preserveCurrentTime, showSwitchToast, handleSelectSource]);
 
   const resolvedHasNextEpisode = useMemo(() => {
     if (typeof hasNextEpisode === 'boolean') return hasNextEpisode;
@@ -4234,6 +4397,16 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 onError={(e) => {
                   if (hlsSessionActiveRef.current) return;
                   const code = e?.currentTarget?.error?.code;
+                  const cur = unifiedOverrideRef.current || activeUrl || '';
+                  if (cur.includes('/torrent?')) {
+                    const detail = code === 4
+                      ? 'Unsupported format/codec on Android — pick an MP4/x264 torrent or open in VLC'
+                      : code === 3
+                        ? 'Decode error on Android — try another torrent or open in VLC'
+                        : `Local torrent stream error (code ${code || 0})`;
+                    handleDirectStuckRef.current?.(`mp4-err-${code || 0}: ${detail}`);
+                    return;
+                  }
                   handleDirectStuckRef.current?.(code ? `mp4-err-${code}` : 'mp4-error');
                 }}
                 onLoadedMetadata={(e) => {
@@ -4306,6 +4479,21 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                     setStartupStatusMsg('');
                     setUnifiedError('');
                     setIsDirectVideoPlaying(true);
+                    // Commit single blue highlight ONLY when the EXACT pending URL is genuinely playing!
+                    const pa = pendingAttemptRef.current;
+                    if (pa && pa.url && pa.url === curPlay) {
+                      setPlayingSourceUrl(pa.sourceUrl || (pa.isTorrent ? 'torrent://pool' : activeUrl));
+                      setPlayingServerId(pa.serverId || null);
+                      if (pa.serverId) setActiveServerId(pa.serverId);
+                      setPendingSourceUrl('');
+                      setPendingServerId(null);
+                      pendingAttemptRef.current = null;
+                    } else if (!pa && (!playingSourceUrl || !playingServerId)) {
+                      const isTor = Boolean(activeTorrentUrlRef.current && curPlay === activeTorrentUrlRef.current);
+                      setPlayingSourceUrl(isTor ? 'torrent://pool' : activeUrl);
+                      if (isTor && activeTorrentIdRef.current) setPlayingServerId(activeTorrentIdRef.current);
+                      else if (activeServerId) setPlayingServerId(activeServerId);
+                    }
                   }
                   if (v.currentTime > 5) {
                     latestPlaybackTimeRef.current = v.currentTime;
@@ -4328,6 +4516,33 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   setStartupStatusMsg('');
                   setUnifiedError('');
                   setIsDirectVideoPlaying(true);
+                  // Commit single blue highlight strictly to the stream that actually started playing!
+                  {
+                    const pa = pendingAttemptRef.current;
+                    const isTor = Boolean(activeTorrentUrlRef.current && curPlay === activeTorrentUrlRef.current);
+                    if (pa && pa.url && pa.url === curPlay) {
+                      const nextSrc = pa.isTorrent ? 'torrent://pool' : (pa.sourceUrl || activeUrl);
+                      const nextSrv = pa.serverId || (isTor ? activeTorrentIdRef.current : activeServerId);
+                      setPlayingSourceUrl(nextSrc);
+                      setPlayingServerId(nextSrv || null);
+                      if (nextSrv) setActiveServerId(nextSrv);
+                      setPendingSourceUrl('');
+                      setPendingServerId(null);
+                      pendingAttemptRef.current = null;
+                    } else if (!pa && isTor) {
+                      setPlayingSourceUrl('torrent://pool');
+                      if (activeTorrentIdRef.current) setPlayingServerId(activeTorrentIdRef.current);
+                    } else if (!pa) {
+                      const matched = mergedUnifiedServers.find((s) => (s.proxiedUrl || s.manifestUrl) === curPlay);
+                      setPlayingSourceUrl(matched?.sourceUrl || activeUrl);
+                      if (matched?.id) {
+                        setPlayingServerId(matched.id);
+                        setActiveServerId(matched.id);
+                      } else if (activeServerId) {
+                        setPlayingServerId(activeServerId);
+                      }
+                    }
+                  }
                   if (curPlay) {
                     const curSrv = mergedUnifiedServers.find((s) => s.id === activeServerId) || providerAdapter.activeServer;
                     workingUrlsRef.current.add(curPlay);
@@ -4376,50 +4591,43 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   />
                 ))}
               </video>
-              {unifiedOverrideUrl && unifiedError && !prodMode && (
-                <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center">
-                  <p className="max-w-sm text-xs sm:text-sm text-amber-200">{unifiedError}</p>
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        preserveCurrentTime();
-                        const retry = unifiedOverrideUrl;
-                        setUnifiedError('');
-                        setUnifiedOverrideUrl('');
-                        window.setTimeout(() => setUnifiedOverrideUrl(retry), 60);
-                      }}
-                      className="rounded-full bg-white/15 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-white/25"
-                    >
-                      Retry
-                    </button>
-                    {!prodMode && (
+              {unifiedError && (
+                <div className="pointer-events-auto absolute inset-x-0 top-14 z-30 flex flex-col items-center justify-center px-4">
+                  <div className="flex max-w-md flex-col items-center gap-2 rounded-xl border border-amber-400/30 bg-black/88 px-4 py-3 text-center shadow-lg backdrop-blur-md">
+                    <p className="text-xs sm:text-sm text-amber-200">{unifiedError}</p>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setMatrixOpen(true)}
-                        className="rounded-full bg-blue-600/90 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-500"
+                        onClick={() => setUnifiedError('')}
+                        className="rounded-full bg-white/15 px-3 py-1 text-[11px] font-semibold text-white hover:bg-white/25"
                       >
-                        Open Matrix
+                        Dismiss
                       </button>
-                    )}
-                    {!prodMode && (
-                      <button
-                        type="button"
-                        onClick={() => { setUnifiedOverrideUrl(''); setUnifiedError(''); }}
-                        className="rounded-full bg-emerald-600/90 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
-                      >
-                        Back to Native
-                      </button>
-                    )}
-                    {isBetaApk && (
-                      <button
-                        type="button"
-                        onClick={handleOpenExternalPlayer}
-                        className="rounded-full bg-purple-600/90 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-purple-500"
-                      >
-                        Open in VLC / MX
-                      </button>
-                    )}
+                      {!prodMode && unifiedOverrideUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            preserveCurrentTime();
+                            const retry = unifiedOverrideUrl;
+                            setUnifiedError('');
+                            setUnifiedOverrideUrl('');
+                            window.setTimeout(() => setUnifiedOverrideUrl(retry), 60);
+                          }}
+                          className="rounded-full bg-blue-600/90 px-3 py-1 text-[11px] font-semibold text-white hover:bg-blue-500"
+                        >
+                          Retry
+                        </button>
+                      )}
+                      {isBetaApk && (
+                        <button
+                          type="button"
+                          onClick={handleOpenExternalPlayer}
+                          className="rounded-full bg-purple-600/90 px-3 py-1 text-[11px] font-semibold text-white hover:bg-purple-500"
+                        >
+                          Open in VLC / MX
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}
@@ -4440,15 +4648,19 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 lockObjectFit={gestures.fitMode !== 'normal'}
                 servers={mergedUnifiedServers}
                 thumbsVttUrl={probedThumbs?.[0]?.proxiedUrl || ''}
-                activeServerId={activeServerId || providerAdapter.activeServer?.id || null}
+                activeServerId={playingServerId || (hasPlayedOnceRef.current ? activeServerId : null)}
+                pendingServerId={pendingServerId}
                 activeProviderId={activeUnifiedProviderId}
                 onSelectServer={handleSelectMatrixServer}
                 sourceGroups={unifiedSourceGroups}
                 torrentItems={torrentStreams}
                 onSelectTorrent={startInAppTorrent}
+                browseTorrentMode={browseTorrentMode}
+                onBrowseTorrent={() => setBrowseTorrentMode(true)}
                 sourceStates={sourceStates}
                 onRetrySource={(src) => retrySource(src)}
-                activeSourceUrl={activeUrl}
+                activeSourceUrl={playingSourceUrl || (hasPlayedOnceRef.current ? activeUrl : '')}
+                pendingSourceUrl={pendingSourceUrl}
                 onSelectSource={handleUnifiedSelectSource}
                 extraLanguages={extraUnifiedLanguages}
                 extraQualities={extraUnifiedQualities}
@@ -4597,15 +4809,19 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   lockObjectFit={gestures.fitMode !== 'normal'}
                   servers={mergedUnifiedServers}
                   thumbsVttUrl={probedThumbs?.[0]?.proxiedUrl || ''}
-                  activeServerId={activeServerId || providerAdapter.activeServer?.id || null}
+                  activeServerId={playingServerId || (hasPlayedOnceRef.current ? activeServerId : null)}
+                  pendingServerId={pendingServerId}
                   activeProviderId={activeUnifiedProviderId}
                   onSelectServer={handleSelectMatrixServer}
                   sourceGroups={unifiedSourceGroups}
                   torrentItems={torrentStreams}
                   onSelectTorrent={startInAppTorrent}
+                  browseTorrentMode={browseTorrentMode}
+                  onBrowseTorrent={() => setBrowseTorrentMode(true)}
                   sourceStates={sourceStates}
                   onRetrySource={(src) => retrySource(src)}
-                  activeSourceUrl={activeUrl}
+                  activeSourceUrl={playingSourceUrl || (hasPlayedOnceRef.current ? activeUrl : '')}
+                  pendingSourceUrl={pendingSourceUrl}
                   onSelectSource={handleUnifiedSelectSource}
                   extraLanguages={extraUnifiedLanguages}
                   extraQualities={extraUnifiedQualities}

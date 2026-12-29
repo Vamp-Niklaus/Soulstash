@@ -111,9 +111,13 @@ public class LocalTorrentProxy {
     private volatile String activeStreamUrl = "";
     private volatile String activeState = "idle";
     private volatile String activeError = "";
+    private volatile String activeFailStage = "";
     private volatile String activeFileName = "";
     private volatile long activeFileSize = 0;
     private volatile int activeFileIdx = -1;
+    private volatile String activeMediaType = "movie";
+    private volatile int activeSeason = 0;
+    private volatile int activeEpisode = 0;
     private volatile File activeFile = null;
     private volatile int pieceLength = 0;
     private volatile long fileOffsetInTorrent = 0;
@@ -125,6 +129,8 @@ public class LocalTorrentProxy {
     private volatile int cachedSeeders = 0;
     private volatile int cachedDownloadBps = 0;
     private volatile double cachedProgress = 0;
+    private volatile long lastStatsLogAtMs = 0;
+    private volatile int lastSeekWindowStart = -1;
 
     public LocalTorrentProxy(Context context) {
         this.appContext = context.getApplicationContext();
@@ -203,6 +209,29 @@ public class LocalTorrentProxy {
             cachedProgress = Math.round(st.progress() * 1000.0) / 10.0;
             if (metadataReady && "buffering".equals(activeState) && st.progress() > 0.005f) {
                 activeState = "streaming";
+            }
+            long now = System.currentTimeMillis();
+            long elapsed = startedAtMs > 0 ? Math.max(0L, now - startedAtMs) : 0L;
+            if (!metadataReady && !"error".equals(activeState)) {
+                if (elapsed >= 45_000L) {
+                    activeState = "error";
+                    activeFailStage = cachedPeers == 0 ? "no_peers" : "metadata_timeout";
+                    activeError = cachedPeers == 0
+                        ? "No peers found for this torrent (0 peers after 45s)"
+                        : "Metadata timed out after 45s (" + cachedPeers + " peers connected)";
+                    recordLog("fail:" + activeFailStage + ":" + activeError);
+                    synchronized (metaLock) { metaLock.notifyAll(); }
+                } else if (elapsed >= 20_000L && cachedPeers == 0) {
+                    activeState = "error";
+                    activeFailStage = "no_peers";
+                    activeError = "No peers found for this torrent (0 peers after 20s)";
+                    recordLog("fail:no_peers:" + activeError);
+                    synchronized (metaLock) { metaLock.notifyAll(); }
+                }
+            }
+            if ((now - lastStatsLogAtMs) >= 5000L && ("connecting".equals(activeState) || "buffering".equals(activeState))) {
+                lastStatsLogAtMs = now;
+                recordLog("stats:state=" + activeState + ":peers=" + cachedPeers + ":seeds=" + cachedSeeders + ":bps=" + cachedDownloadBps + ":pct=" + cachedProgress);
             }
         } catch (Throwable t) {
             recordLog("stats_err:" + t.getClass().getSimpleName());
@@ -329,19 +358,25 @@ public class LocalTorrentProxy {
     }
 
     public void startStreamAsync(final String magnetUri, final int preferredFileIdx, final StartCallback cb) {
+        startStreamAsync(magnetUri, preferredFileIdx, "movie", 0, 0, cb);
+    }
+
+    public void startStreamAsync(final String magnetUri, final int preferredFileIdx, final String mediaType, final int season, final int episode, final StartCallback cb) {
         if (magnetUri == null || !magnetUri.startsWith("magnet:?")) {
             JSObject err = new JSObject();
-            err.put("ok", false).put("error", "Invalid magnet URI").put("logs", snapshotLogs());
+            err.put("ok", false).put("error", "Invalid magnet URI").put("failStage", "local_proxy_error").put("logs", snapshotLogs());
             if (cb != null) cb.onResult(err);
             return;
         }
         final int gen = generation.incrementAndGet();
+        synchronized (metaLock) { metaLock.notifyAll(); }
+        synchronized (pieceLock) { pieceLock.notifyAll(); }
         torrentExec.submit(() -> {
             JSObject out = new JSObject();
             try {
                 synchronized (recentLogs) { recentLogs.clear(); }
                 startedAtMs = System.currentTimeMillis();
-                recordLog("start_requested:fileIdx=" + preferredFileIdx);
+                recordLog("start_requested:fileIdx=" + preferredFileIdx + ":type=" + mediaType + ":s=" + season + ":e=" + episode);
 
                 removeActiveTorrentOnly();
                 synchronized (pieceLock) {
@@ -355,15 +390,21 @@ public class LocalTorrentProxy {
                 synchronized (metaLock) {
                     activeState = "connecting";
                     activeError = "";
+                    activeFailStage = "";
                     activeFileName = "";
                     activeFileSize = 0;
                     activeFileIdx = preferredFileIdx;
+                    activeMediaType = (mediaType == null || mediaType.isEmpty()) ? "movie" : mediaType.toLowerCase(Locale.ROOT);
+                    activeSeason = Math.max(0, season);
+                    activeEpisode = Math.max(0, episode);
                     metadataReady = false;
                     activeFile = null;
                     cachedPeers = 0;
                     cachedSeeders = 0;
                     cachedDownloadBps = 0;
                     cachedProgress = 0;
+                    lastStatsLogAtMs = 0;
+                    lastSeekWindowStart = -1;
                     activeStreamUrl = "http://127.0.0.1:" + port + "/torrent?g=" + gen;
                     metaLock.notifyAll();
                 }
@@ -408,10 +449,55 @@ public class LocalTorrentProxy {
             return;
         }
 
-        int chosen = -1;
-        if (preferredIdx >= 0 && preferredIdx < numFiles && isVideoFileName(fs.fileName(preferredIdx))) {
-            chosen = preferredIdx;
+        int videoCount = 0;
+        for (int i = 0; i < numFiles; i++) {
+            if (isVideoFileName(fs.fileName(i))) videoCount++;
         }
+        if (videoCount == 0) {
+            String err = "No playable video file found in torrent";
+            recordLog("fail:wrong_file_picked:" + err);
+            synchronized (metaLock) {
+                if (generation.get() != gen) return;
+                activeState = "error";
+                activeFailStage = "wrong_file_picked";
+                activeError = err;
+                metaLock.notifyAll();
+            }
+            return;
+        }
+
+        boolean isSeries = ("series".equals(activeMediaType) || "tv".equals(activeMediaType)) && activeEpisode > 0;
+        int chosen = -1;
+        String pickReason = "";
+
+        // 1) For multi-file series season packs, ALWAYS match the requested season & episode first!
+        if (isSeries && videoCount > 1) {
+            chosen = findEpisodeFileIndex(fs, numFiles, activeSeason, activeEpisode);
+            if (chosen >= 0) {
+                pickReason = "season_pack_s" + activeSeason + "e" + activeEpisode;
+            }
+        }
+        // 2) Honour explicit fileIdx from Torrentio when valid (and not overruled by a season-pack mismatch)
+        if (chosen < 0 && preferredIdx >= 0 && preferredIdx < numFiles && isVideoFileName(fs.fileName(preferredIdx))) {
+            if (!isSeries || videoCount == 1 || matchesEpisodeLoose(fs.filePath(preferredIdx), activeSeason, activeEpisode)) {
+                chosen = preferredIdx;
+                pickReason = "preferred_idx";
+            }
+        }
+        // 3) If it's a multi-file season pack and we STILL couldn't find the episode, fail explicitly!
+        if (chosen < 0 && isSeries && videoCount > 1) {
+            String err = "Episode S" + activeSeason + "E" + activeEpisode + " not found in season pack (" + videoCount + " video files)";
+            recordLog("fail:wrong_file_picked:" + err);
+            synchronized (metaLock) {
+                if (generation.get() != gen) return;
+                activeState = "error";
+                activeFailStage = "wrong_file_picked";
+                activeError = err;
+                metaLock.notifyAll();
+            }
+            return;
+        }
+        // 4) Single-file torrent or movie: pick largest video file (skip tiny sample clips)
         if (chosen < 0) {
             long bestSize = -1;
             for (int i = 0; i < numFiles; i++) {
@@ -422,8 +508,26 @@ public class LocalTorrentProxy {
                     chosen = i;
                 }
             }
+            pickReason = videoCount == 1 ? "single_video" : "largest_video";
         }
         if (chosen < 0) chosen = 0;
+
+        String chosenName = fs.fileName(chosen);
+        if (isUnsupportedFormatName(chosenName)) {
+            String err = "Unsupported format on Android (" + chosenName + ") — pick an MP4/H.264/x264 torrent or open in VLC";
+            recordLog("fail:unsupported_format:" + err);
+            synchronized (metaLock) {
+                if (generation.get() != gen) return;
+                activeFileIdx = chosen;
+                activeFileName = chosenName;
+                activeState = "error";
+                activeFailStage = "unsupported_format";
+                activeError = err;
+                metaLock.notifyAll();
+            }
+            return;
+        }
+        recordLog("meta_pick:idx=" + chosen + ":reason=" + pickReason + ":videos=" + videoCount + ":name=" + chosenName);
 
         Priority[] priorities = new Priority[numFiles];
         for (int i = 0; i < numFiles; i++) {
@@ -471,6 +575,8 @@ public class LocalTorrentProxy {
         out.put("state", activeState);
         out.put("ready", metadataReady);
         out.put("error", activeError);
+        out.put("failStage", activeFailStage);
+        out.put("pickedFileIdx", activeFileIdx);
         out.put("streamUrl", activeStreamUrl);
         out.put("fileName", activeFileName);
         out.put("fileSize", activeFileSize);
@@ -498,6 +604,7 @@ public class LocalTorrentProxy {
                 synchronized (metaLock) {
                     activeState = "idle";
                     activeError = "";
+                    activeFailStage = "";
                     activeStreamUrl = "";
                     activeFileName = "";
                     activeFileSize = 0;
@@ -562,13 +669,30 @@ public class LocalTorrentProxy {
             TorrentHandle h = findActiveHandle(activeInfoHashHex);
             if (h == null) return;
             try {
+                boolean isEndCueProbe = piece >= Math.max(0, lastPiece - 4);
+                int prevStart = lastSeekWindowStart;
+                boolean isJumpSeek = !isEndCueProbe && prevStart >= 0 && Math.abs(piece - prevStart) > READ_WINDOW_PIECES;
+                if (isJumpSeek) {
+                    h.clearPieceDeadlines();
+                    h.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
+                    recordLog("seek_priority:piece=" + piece + "-" + Math.min(lastPiece, piece + READ_WINDOW_PIECES));
+                }
+                if (!isEndCueProbe) {
+                    lastSeekWindowStart = piece;
+                }
                 int max = Math.min(lastPiece, piece + READ_WINDOW_PIECES);
                 for (int p = piece; p <= max; p++) {
                     boolean has;
                     synchronized (pieceLock) { has = havePieces.get(p); }
                     if (!has) {
-                        h.setPieceDeadline(p, (p - piece) * 150);
+                        if (isJumpSeek) {
+                            h.piecePriority(p, Priority.TOP_PRIORITY);
+                        }
+                        h.setPieceDeadline(p, (p - piece) * 100);
                     }
+                }
+                if (isJumpSeek) {
+                    h.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
                 }
             } catch (Throwable ignored) {}
         });
@@ -706,7 +830,18 @@ public class LocalTorrentProxy {
                     lastPrioritized = piece;
                 }
                 if (!waitForPiece(gen, piece, ep)) {
-                    recordLog("piece_wait_timeout:" + piece);
+                    if (generation.get() != gen) {
+                        recordLog("piece_wait_cancelled:" + piece);
+                    } else {
+                        String stage = cachedPeers == 0 ? "no_peers" : "local_proxy_error";
+                        String err = cachedPeers == 0
+                            ? "No peers available to download piece " + piece
+                            : "Timed out downloading piece " + piece + " (" + cachedPeers + " peers, " + (cachedDownloadBps / 1024) + " KB/s)";
+                        activeFailStage = stage;
+                        activeError = err;
+                        activeState = "error";
+                        recordLog("piece_wait_timeout:" + piece + ":peers=" + cachedPeers + ":seeds=" + cachedSeeders + ":bps=" + cachedDownloadBps + ":pct=" + cachedProgress);
+                    }
                     break;
                 }
                 if (!file.exists()) {
@@ -740,6 +875,62 @@ public class LocalTorrentProxy {
         String l = name.toLowerCase(Locale.ROOT);
         return l.endsWith(".mp4") || l.endsWith(".mkv") || l.endsWith(".webm")
             || l.endsWith(".avi") || l.endsWith(".mov") || l.endsWith(".m4v");
+    }
+
+    private static boolean isUnsupportedFormatName(String name) {
+        if (name == null) return false;
+        String l = name.toLowerCase(Locale.ROOT);
+        return l.endsWith(".avi") || l.endsWith(".wmv") || l.endsWith(".flv")
+            || l.endsWith(".rmvb") || l.endsWith(".iso")
+            || l.contains("xvid") || l.contains("divx");
+    }
+
+    private static int findEpisodeFileIndex(FileStorage fs, int numFiles, int season, int episode) {
+        String sPad = String.format(Locale.ROOT, "%02d", Math.max(0, season));
+        String ePad = String.format(Locale.ROOT, "%02d", Math.max(0, episode));
+        java.util.regex.Pattern exact = java.util.regex.Pattern.compile(
+            "(?i)(?:^|[^a-z0-9])s0*" + season + "[\\s._-]*e0*" + episode + "(?:[^0-9]|$)|" +
+            "(?:^|[^0-9])" + season + "x0*" + episode + "(?:[^0-9]|$)"
+        );
+        java.util.regex.Pattern epOnly = java.util.regex.Pattern.compile(
+            "(?i)(?:^|[^a-z0-9])(?:ep?|episode)[\\s._-]*0*" + episode + "(?:[^0-9]|$)|" +
+            "(?:\\s-\\s|\\[)0*" + episode + "(?:\\]|\\s|\\.|v\\d|$)"
+        );
+        int epFallback = -1;
+        for (int i = 0; i < numFiles; i++) {
+            String fn = fs.fileName(i);
+            if (!isVideoFileName(fn)) continue;
+            String low = fn.toLowerCase(Locale.ROOT);
+            if (low.contains("sample") || fs.fileSize(i) < 5_000_000L) continue;
+            String path = fs.filePath(i);
+            if (exact.matcher(fn).find() || exact.matcher(path).find()
+                || low.contains("s" + sPad + "e" + ePad)) {
+                return i;
+            }
+            if (epFallback < 0 && epOnly.matcher(fn).find()) {
+                // Only use episode-only pattern if path doesn't explicitly belong to a DIFFERENT season
+                java.util.regex.Matcher sm = java.util.regex.Pattern.compile("(?i)(?:season[\\s._-]*|\\bs)0*(\\d{1,2})(?:[^0-9]|$)").matcher(path);
+                boolean otherSeason = false;
+                while (sm.find()) {
+                    try {
+                        int foundS = Integer.parseInt(sm.group(1));
+                        if (foundS > 0 && season > 0 && foundS != season) otherSeason = true;
+                    } catch (NumberFormatException ignored) {}
+                }
+                if (!otherSeason) epFallback = i;
+            }
+        }
+        return epFallback;
+    }
+
+    private static boolean matchesEpisodeLoose(String path, int season, int episode) {
+        if (path == null) return false;
+        java.util.regex.Pattern exact = java.util.regex.Pattern.compile(
+            "(?i)(?:^|[^a-z0-9])s0*" + season + "[\\s._-]*e0*" + episode + "(?:[^0-9]|$)|" +
+            "(?:^|[^0-9])" + season + "x0*" + episode + "(?:[^0-9]|$)|" +
+            "(?:^|[^a-z0-9])(?:ep?|episode)[\\s._-]*0*" + episode + "(?:[^0-9]|$)"
+        );
+        return exact.matcher(path).find();
     }
 
     private static String mimeForFileName(String name) {

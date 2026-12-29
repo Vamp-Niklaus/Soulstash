@@ -83,45 +83,66 @@ function parseLanguages(title, filename) {
   return Array.from(langs);
 }
 
+const DEFAULT_PUBLIC_TRACKERS = [
+  'udp://tracker.opentrackr.org:1337/announce',
+  'udp://open.stealth.si:80/announce',
+  'udp://tracker.torrent.eu.org:451/announce',
+  'udp://open.demonii.com:1337/announce',
+  'udp://exodus.desync.com:6969/announce',
+  'udp://tracker.openbittorrent.com:6969/announce',
+  'udp://tracker.dler.org:6969/announce',
+  'udp://explodie.org:6969/announce'
+];
+
 export function buildMagnetUri(infoHash, displayName = '', sources = []) {
   const ih = String(infoHash || '').trim().toLowerCase();
   if (!ih) return '';
   const params = [`xt=urn:btih:${encodeURIComponent(ih)}`];
   if (displayName) params.push(`dn=${encodeURIComponent(displayName)}`);
   const seen = new Set();
+  const pushTracker = (tr) => {
+    const clean = String(tr || '').trim();
+    if (!clean || seen.has(clean) || seen.size >= 12) return;
+    seen.add(clean);
+    params.push(`tr=${encodeURIComponent(clean)}`);
+  };
   for (const src of (Array.isArray(sources) ? sources : [])) {
     const s = String(src || '');
     if (!s.startsWith('tracker:')) continue;
-    const tr = s.slice('tracker:'.length).trim();
-    if (!tr || seen.has(tr)) continue;
-    seen.add(tr);
-    params.push(`tr=${encodeURIComponent(tr)}`);
-    if (seen.size >= 12) break;
+    pushTracker(s.slice('tracker:'.length));
+  }
+  // Torrentio often omits sources[]; append public UDP trackers so libtorrent finds peers immediately on cellular
+  if (seen.size < 4) {
+    for (const tr of DEFAULT_PUBLIC_TRACKERS) pushTracker(tr);
   }
   return `magnet:?${params.join('&')}`;
 }
 
 function parseCodecProfile(title, filename) {
   const hay = `${title || ''} ${filename || ''}`.toLowerCase();
+  const isAvi = /\.avi\b/i.test(hay);
   const isMp4 = /\.mp4\b/i.test(hay) || /\bmp4\b/i.test(hay);
   const isWebm = /\.webm\b/i.test(hay);
   const isMkv = /\.mkv\b/i.test(hay);
+  const isXvidOrDivx = /\b(xvid|divx)\b/i.test(hay);
   const isH264 = /\b(x264|h\.?264|avc)\b/i.test(hay);
   const isHevc = /\b(x265|h\.?265|hevc|10bit)\b/i.test(hay);
   const isAac = /\baac\b/i.test(hay);
   const isUnsupportedAudio = /\b(dts|dts-hd|truehd|atmos|ac-?3|eac-?3|ddp?5\.1|dd\+5\.1|dd5\.1)\b/i.test(hay);
 
   let codecPts = 0;
-  if (isMp4) codecPts += 700;
+  if (isAvi) codecPts -= 1200;
+  else if (isMp4) codecPts += 700;
   else if (isWebm) codecPts += 500;
   else if (isMkv) codecPts -= 200;
-  if (isH264) codecPts += 400;
+  if (isXvidOrDivx) codecPts -= 1200;
+  else if (isH264) codecPts += 400;
   else if (isHevc) codecPts -= 150;
   if (isAac) codecPts += 350;
   if (isUnsupportedAudio && !isAac) codecPts -= 450;
 
-  const isWebViewCompatible = Boolean((isMp4 || isWebm) && !isUnsupportedAudio);
-  const container = isMp4 ? 'MP4' : (isWebm ? 'WEBM' : (isMkv ? 'MKV' : ''));
+  const isWebViewCompatible = Boolean((isMp4 || isWebm) && !isAvi && !isXvidOrDivx && !isUnsupportedAudio);
+  const container = isAvi ? 'AVI' : (isMp4 ? 'MP4' : (isWebm ? 'WEBM' : (isMkv ? 'MKV' : '')));
   return {
     container,
     isMp4,
@@ -149,18 +170,29 @@ export function scoreTorrentioStream(raw, { preferredLang = '', originalLang = '
 
   const pref = String(preferredLang || '').toLowerCase();
   const orig = String(originalLang || '').toLowerCase();
-  const hasPrefMatch = Boolean(pref && (languages.includes(pref) || (languages.includes('multi') && ['hi', 'ta', 'te', 'ml', 'kn', 'en', 'ja'].includes(pref))));
-  const hasHindiOrMulti = languages.includes('hi') || languages.includes('multi');
+  const hayAll = `${title}\n${filename}`.toLowerCase();
+  const hasExplicitLangMatch = Boolean(pref && languages.includes(pref));
+  const hasAudioDesc = /\b(ad|audio[\s.-]?desc(?:ription)?)\b/i.test(hayAll) && /\b(vf2|vff|vfq|truefrench|french|multi)\b/i.test(hayAll);
+  const hasNonPrefForeignTag = /\b(vf2|vff|vfq|truefrench|french|dublado|pt[\s.-]?br|italian|italiano|latino|castellano|german|deutsch|russian|polish|ukrainian|spanish)\b/i.test(hayAll)
+    && !['fr', 'it', 'pt', 'es', 'de', 'ru', 'pl', 'uk'].includes(pref || orig);
+  const hasPrefMatch = Boolean(hasExplicitLangMatch || (pref && languages.includes('multi') && !hasNonPrefForeignTag && !hasAudioDesc && ['hi', 'ta', 'te', 'ml', 'kn', 'en', 'ja'].includes(pref)));
+  const hasExplicitHindi = languages.includes('hi');
+  const hasAmbiguousMulti = languages.includes('multi') && !hasNonPrefForeignTag && !hasAudioDesc;
+  const hasHindiOrMulti = hasExplicitHindi || hasAmbiguousMulti;
   const hasSouthIndian = languages.includes('te') || languages.includes('ta') || languages.includes('ml') || languages.includes('kn');
   const hasJapanese = languages.includes('ja');
   const hasEnglish = languages.includes('en') || (languages.length === 0 && (!orig || orig === 'en'));
 
   let langTierScore = 1000;
-  if (hasPrefMatch) langTierScore = 12000;
-  else if (hasHindiOrMulti) langTierScore = 10000;
+  if (hasExplicitLangMatch) langTierScore = 12500;
+  else if (hasPrefMatch) langTierScore = 11500;
+  else if (hasExplicitHindi) langTierScore = 10500;
+  else if (hasAmbiguousMulti) langTierScore = 9500;
   else if (hasSouthIndian) langTierScore = 8000;
   else if (hasJapanese) langTierScore = 6000;
   else if (hasEnglish) langTierScore = 2000;
+  if (hasAudioDesc) langTierScore -= 3000;
+  if (hasNonPrefForeignTag && !hasExplicitLangMatch && !hasHindiOrMulti && !hasSouthIndian) langTierScore -= 1500;
 
   let resPts = 120;
   if (res.isCam) resPts = -2500;
@@ -184,19 +216,20 @@ export function scoreTorrentioStream(raw, { preferredLang = '', originalLang = '
     else sizePts = Math.round(-Math.min(2000, (sizeGB - 6) * 45));
   }
 
-  const hasGoodQuality = !res.isCam && res.score >= 720;
   const isReasonableSize = sizeGB === 0 || (sizeGB >= 0.15 && sizeGB <= 15);
+  const hasGoodQuality = !res.isCam && (res.score >= 720 || (res.score >= 600 && isReasonableSize && hasMinSeeders));
   const hasPreferredLang = hasPrefMatch || hasHindiOrMulti || hasSouthIndian || hasJapanese || hasEnglish;
   const passedAllFlags = Boolean(hasMinSeeders && hasGoodQuality && isReasonableSize && hasPreferredLang);
 
   const score = Math.round(langTierScore + resPts + seederPts + sizePts + codec.codecPts);
-  const fileIdx = Number.isInteger(raw.fileIdx) ? raw.fileIdx : 0;
-  const shortLangs = languages.slice(0, 3).map((l) => (l === 'multi' ? 'MULTI' : l.toUpperCase())).join('/');
+  const fileIdx = Number.isInteger(raw.fileIdx) ? raw.fileIdx : -1;
+  const uniqueId = `torrent:${String(raw.infoHash).toLowerCase()}:${fileIdx >= 0 ? fileIdx : 0}`;
+  const shortLangs = languages.map((l) => (l === 'multi' ? 'MULTI' : l.toUpperCase())).join('/');
   const sizeText = sizeGB > 0 ? (sizeGB >= 1 ? `${sizeGB.toFixed(sizeGB >= 10 ? 0 : 1)}GB` : `${Math.round(sizeGB * 1024)}MB`) : '';
 
   return {
-    id: `${raw.infoHash}:${fileIdx}`,
-    infoHash: raw.infoHash,
+    id: uniqueId,
+    infoHash: String(raw.infoHash).toLowerCase(),
     fileIdx,
     title: firstLine,
     resolution: res.label,

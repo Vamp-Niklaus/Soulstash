@@ -158,13 +158,16 @@ public class DevSnifferPlugin extends Plugin {
     public void startTorrentStream(PluginCall call) {
         String magnetUri = call.getString("magnetUri", "");
         int fileIdx = call.getInt("fileIdx", -1);
+        String mediaType = call.getString("mediaType", "movie");
+        int season = call.getInt("season", 0);
+        int episode = call.getInt("episode", 0);
         MainActivity activity = (MainActivity) getActivity();
         if (activity == null || magnetUri == null || magnetUri.isEmpty()) {
             call.reject("Missing magnet URI");
             return;
         }
         try {
-            activity.getLocalTorrentProxy().startStreamAsync(magnetUri, fileIdx, (result) -> {
+            activity.getLocalTorrentProxy().startStreamAsync(magnetUri, fileIdx, mediaType, season, episode, (result) -> {
                 if (result.optBoolean("ok", false)) call.resolve(result);
                 else call.reject(result.optString("error", "Torrent start failed"));
             });
