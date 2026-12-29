@@ -2505,6 +2505,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       }
       activeTorrentUrlRef.current = res.streamUrl;
       setUnifiedOverrideUrl(res.streamUrl);
+      let reportedTorrentErr = '';
       torrentStatsTimerRef.current = window.setInterval(async () => {
         try {
           const st = await DevSniffer.getTorrentStats();
@@ -2512,24 +2513,81 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             window.clearInterval(torrentStatsTimerRef.current);
             return;
           }
-          if (st.error) {
+          const logTail = Array.isArray(st.logs) ? st.logs.slice(-12).join(' | ') : '';
+          if (st.error && st.error !== reportedTorrentErr) {
+            reportedTorrentErr = st.error;
             setSwitchStatus(`Torrent error: ${st.error}`);
+            reportPlayerIssue('torrent_error', {
+              provider: 'torrentio',
+              server: `${tr.resolution || ''} ${tr.container || ''}`.trim() || 'torrent',
+              reason: String(st.error),
+              failStage: 'torrent_engine_error',
+              detail: `state=${st.state || ''} peers=${st.peers || 0} seeds=${st.seeders || 0} elapsedMs=${st.elapsedMs || 0} logs=[${logTail}]`,
+              mediaTitle: request?.seriesTitle || request?.title || '',
+              mediaType: request?.mediaType || 'movie',
+              tmdbId: String(request?.tmdbId || ''),
+              season: Number(request?.seasonNumber || 0) || 0,
+              episode: Number(request?.episodeNumber || 0) || 0,
+              url: tr.infoHash || ''
+            });
             return;
+          }
+          if (!st.ready && Number(st.elapsedMs || 0) > 25000 && reportedTorrentErr !== '__timeout__') {
+            reportedTorrentErr = '__timeout__';
+            reportPlayerIssue('torrent_timeout', {
+              provider: 'torrentio',
+              server: `${tr.resolution || ''} ${tr.container || ''}`.trim() || 'torrent',
+              reason: 'metadata_timeout_25s',
+              failStage: 'torrent_metadata_timeout',
+              detail: `state=${st.state || ''} peers=${st.peers || 0} seeds=${st.seeders || 0} elapsedMs=${st.elapsedMs || 0} logs=[${logTail}]`,
+              mediaTitle: request?.seriesTitle || request?.title || '',
+              mediaType: request?.mediaType || 'movie',
+              tmdbId: String(request?.tmdbId || ''),
+              season: Number(request?.seasonNumber || 0) || 0,
+              episode: Number(request?.episodeNumber || 0) || 0,
+              url: tr.infoHash || ''
+            });
           }
           const mbps = ((Number(st.downloadBps) || 0) / (1024 * 1024)).toFixed(1);
           const pct = Number(st.progress || 0).toFixed(1);
           if (!hasPlayedOnceRef.current) {
             setSwitchStatus(`Torrent: ${st.peers || 0} peers · ${mbps} MB/s · ${pct}%`);
           }
-        } catch {}
+        } catch (pollErr) {
+          if (reportedTorrentErr !== '__poll__') {
+            reportedTorrentErr = '__poll__';
+            reportPlayerIssue('torrent_poll_fail', {
+              provider: 'torrentio',
+              server: 'torrent',
+              reason: String(pollErr?.message || pollErr || 'poll_failed'),
+              failStage: 'torrent_poll_error',
+              mediaTitle: request?.seriesTitle || request?.title || '',
+              tmdbId: String(request?.tmdbId || '')
+            });
+          }
+        }
       }, 1200);
     } catch (err) {
+      const msg = String(err?.message || err || 'Torrent failed to start');
       setActiveTorrentId('');
       activeTorrentUrlRef.current = '';
       setSwitchStatus('');
-      toast(err?.message || 'Torrent failed to start', 'error');
+      reportPlayerIssue('torrent_start_fail', {
+        provider: 'torrentio',
+        server: `${tr.resolution || ''} ${tr.container || ''}`.trim() || 'torrent',
+        reason: msg,
+        failStage: 'torrent_start_error',
+        detail: `hash=${tr.infoHash || ''} fileIdx=${tr.fileIdx ?? -1} seeders=${tr.seeders || 0}`,
+        mediaTitle: request?.seriesTitle || request?.title || '',
+        mediaType: request?.mediaType || 'movie',
+        tmdbId: String(request?.tmdbId || ''),
+        season: Number(request?.seasonNumber || 0) || 0,
+        episode: Number(request?.episodeNumber || 0) || 0,
+        url: tr.infoHash || ''
+      });
+      toast(`Torrent unavailable: ${msg}`, 'error');
     }
-  }, [cancelFallbackCountdown]);
+  }, [cancelFallbackCountdown, request]);
 
   // Stop embedded torrent engine immediately on unmount
   useEffect(() => () => {

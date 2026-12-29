@@ -163,9 +163,14 @@ public class DevSnifferPlugin extends Plugin {
             call.reject("Missing magnet URI");
             return;
         }
-        JSObject result = activity.getLocalTorrentProxy().startStream(magnetUri, fileIdx);
-        if (result.optBoolean("ok", false)) call.resolve(result);
-        else call.reject(result.optString("error", "Torrent start failed"));
+        try {
+            activity.getLocalTorrentProxy().startStreamAsync(magnetUri, fileIdx, (result) -> {
+                if (result.optBoolean("ok", false)) call.resolve(result);
+                else call.reject(result.optString("error", "Torrent start failed"));
+            });
+        } catch (Throwable t) {
+            call.reject(t.getClass().getSimpleName() + ": " + (t.getMessage() != null ? t.getMessage() : "Torrent init error"));
+        }
     }
 
     @PluginMethod
