@@ -20,6 +20,8 @@ import { useDetailPage } from '../../hooks/useDetailPage.js';
 import { toast } from '../../utils/toast.js';
 import {
   getLastWatchedForSeries,
+  getLastViewedEpisode,
+  getSavedProgress,
   saveLastViewedEpisode,
   markEpisodeWatched,
   saveNextEpisodeProgress
@@ -148,6 +150,12 @@ export function DetailPage({ type }) {
     }
 
     if (type === 'movie') {
+      const savedMovie = customResumeTime == null
+        ? getSavedProgress({ media_type: 'movie', tmdbId, id: tmdbId, kartoons_slug: kartoonsSlug })
+        : null;
+      const movieResume = customResumeTime != null
+        ? customResumeTime
+        : (Number(savedMovie?.currentTime || 0) > 30 ? Number(savedMovie.currentTime) : null);
       page.setPlayerRequest(
         createPlayerRequest({
           mediaType: 'movie',
@@ -164,7 +172,7 @@ export function DetailPage({ type }) {
           backdrop_path: backdropVal,
           image: posterVal,
           runtime: Number(content?.runtime || 0) || null,
-          resumeTime: customResumeTime
+          resumeTime: movieResume
         })
       );
     } else {
@@ -405,6 +413,35 @@ export function DetailPage({ type }) {
   const activeCreditList = creditsTab === 'cast' ? displayedCast : (page.creditsCrew || []);
   const visibleCreditList = activeCreditList;
 
+  const [progressTick, setProgressTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setProgressTick((t) => t + 1);
+    window.addEventListener('watch-progress-updated', bump);
+    return () => window.removeEventListener('watch-progress-updated', bump);
+  }, []);
+
+  const heroPlayLabel = useMemo(() => {
+    void progressTick;
+    if (!content) return 'Watch Now';
+    if (isUnreleasedTitle(content)) return 'Watch Trailer';
+    const tmdbId = content?.id || id;
+    if (type === 'movie') {
+      const saved = getSavedProgress({ media_type: 'movie', tmdbId, id: tmdbId, kartoons_slug: kartoonsSlug });
+      return saved && Number(saved.currentTime || 0) > 30 ? 'Resume' : 'Watch Now';
+    }
+    const lastWatched = getLastWatchedForSeries(tmdbId);
+    if (lastWatched?.seasonNumber != null && lastWatched?.episodeNumber != null) {
+      const s = Number(lastWatched.seasonNumber);
+      const e = Number(lastWatched.episodeNumber);
+      return Number(lastWatched.currentTime || 0) > 30 ? `Resume S${s}E${e}` : `Watch S${s}E${e}`;
+    }
+    const lastViewed = getLastViewedEpisode(tmdbId);
+    if (lastViewed?.seasonNumber != null && lastViewed?.episodeNumber != null) {
+      return `Watch S${Number(lastViewed.seasonNumber)}E${Number(lastViewed.episodeNumber)}`;
+    }
+    return 'Watch S1E1';
+  }, [content, id, type, kartoonsSlug, progressTick]);
+
   // Loading / error states
   if (page.loading || !content) {
     return <DetailPageSkeleton type={type} />;
@@ -480,7 +517,8 @@ export function DetailPage({ type }) {
           }
           page.setSaveModalOpen(true);
         }}
-        onPlay={handlePlayClick}
+        onPlay={() => handlePlayClick()}
+        playLabel={heroPlayLabel}
         isPlayerOpen={!!page.playerRequest?.tmdbId}
         isUnreleased={isUnreleasedTitle(content)}
       />

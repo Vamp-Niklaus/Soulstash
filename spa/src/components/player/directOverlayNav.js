@@ -15,10 +15,10 @@ import { saveVolumePref } from './playerPrefs.js';
 // Left/Right on the focused seek line jump this many seconds (the -10s / +10s buttons and the focused video keep 10s).
 export const SEEK_LINE_STEP = 120;
 
-export function seekVideo(video, delta) {
+export function seekVideo(video, delta, hls = null) {
   if (!video) return;
   // seekTo clamps to the real duration (video.duration can be Infinity for HLS, which used to block forward seeks).
-  seekTo(video, video.currentTime + delta);
+  seekTo(video, (video.currentTime || 0) + delta, hls);
 }
 
 export function changeVideoVolume(video, delta) {
@@ -113,6 +113,24 @@ export function handleDirectOverlayKey(key, active, overlay, video, focusEl) {
     return true;
   }
 
+  // Handle vertical Cast side sliders (left Brightness, right TV Volume) when focused
+  const sideRole = active.getAttribute('data-cast-side');
+  if (sideRole === 'brightness' || sideRole === 'volume') {
+    if (key === 'ArrowUp' || key === 'ArrowDown') {
+      const step = key === 'ArrowUp' ? 1 : -1;
+      overlay.dispatchEvent(new CustomEvent('soulstash:cast-side-step', { detail: { side: sideRole, step } }));
+      return true;
+    }
+    if ((sideRole === 'brightness' && key === 'ArrowRight') || (sideRole === 'volume' && key === 'ArrowLeft')) {
+      const row1 = overlay.querySelector('[data-direct-row="1"]');
+      const r1Items = row1 ? itemsIn(row1) : [];
+      const target = sideRole === 'brightness' ? r1Items[0] : r1Items[r1Items.length - 1];
+      if (target) focusEl(target);
+      return true;
+    }
+    return true;
+  }
+
   const rows = Array.from(overlay.querySelectorAll('[data-direct-row]'));
   const r = rows.findIndex((row) => row.contains(active));
   if (r < 0) return false;
@@ -123,9 +141,30 @@ export function handleDirectOverlayKey(key, active, overlay, video, focusEl) {
 
   if (key === 'ArrowLeft' || key === 'ArrowRight') {
     const dir = key === 'ArrowRight' ? 1 : -1;
-    if (slider === 'seek') { seekVideo(video, dir * SEEK_LINE_STEP); return true; }
-    if (slider === 'volume') { changeVideoVolume(video, dir * 0.05); return true; }
+    if (slider === 'seek') {
+      const ev = new CustomEvent('soulstash:direct-seek-delta', { detail: { delta: dir * SEEK_LINE_STEP }, cancelable: true });
+      const notCancelled = overlay.dispatchEvent(ev);
+      if (notCancelled) seekVideo(video, dir * SEEK_LINE_STEP, video?.__hls || null);
+      return true;
+    }
+    if (slider === 'volume') {
+      const ev = new CustomEvent('soulstash:direct-vol-delta', { detail: { delta: dir * 0.05 }, cancelable: true });
+      const notCancelled = overlay.dispatchEvent(ev);
+      if (notCancelled) changeVideoVolume(video, dir * 0.05);
+      return true;
+    }
     if (idx < 0 || rowItems.length === 0) return true;
+    // In Cast mode, Left from first Row 1 button -> Brightness slider; Right from last Row 1 button -> TV Volume slider
+    if (rows[r].getAttribute('data-direct-row') === '1') {
+      if (dir === -1 && idx === 0) {
+        const bEl = overlay.querySelector('[data-cast-side="brightness"]');
+        if (bEl && bEl.getClientRects().length > 0) { focusEl(bEl); return true; }
+      }
+      if (dir === 1 && idx === rowItems.length - 1) {
+        const vEl = overlay.querySelector('[data-cast-side="volume"]');
+        if (vEl && vEl.getClientRects().length > 0) { focusEl(vEl); return true; }
+      }
+    }
     // Leaving an open dropdown's trigger button horizontally closes the dropdown!
     if (active.getAttribute('aria-expanded') === 'true') {
       overlay.dispatchEvent(new CustomEvent('ss-close-menu'));

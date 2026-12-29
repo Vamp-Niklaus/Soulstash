@@ -473,6 +473,32 @@ export function KartoonDetailPage() {
     })).filter((item) => item.poster_path && item.slug);
   }, [show?.related]);
 
+  const [progressTick, setProgressTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setProgressTick((t) => t + 1);
+    window.addEventListener('watch-progress-updated', bump);
+    return () => window.removeEventListener('watch-progress-updated', bump);
+  }, []);
+
+  const heroPlayLabel = useMemo(() => {
+    void progressTick;
+    if (contentKind === 'movie') {
+      const saved = getSavedProgress({ kartoons_slug: slug });
+      return saved && Number(saved.currentTime || 0) > 30 ? 'Resume' : 'Watch Now';
+    }
+    const lastWatched = getLastWatchedForSeries(slug) || getLastWatchedForSeries(`kartoons-${slug}`);
+    if (lastWatched?.seasonNumber != null && lastWatched?.episodeNumber != null) {
+      const s = Number(lastWatched.seasonNumber);
+      const e = Number(lastWatched.episodeNumber);
+      return Number(lastWatched.currentTime || 0) > 30 ? `Resume S${s}E${e}` : `Watch S${s}E${e}`;
+    }
+    const lastViewed = getLastViewedEpisode(slug);
+    if (lastViewed?.seasonNumber != null && lastViewed?.episodeNumber != null) {
+      return `Watch S${Number(lastViewed.seasonNumber)}E${Number(lastViewed.episodeNumber)}`;
+    }
+    return 'Watch S1E1';
+  }, [contentKind, slug, progressTick]);
+
   if (loading) {
     return <DetailPageSkeleton type="series" />;
   }
@@ -509,7 +535,8 @@ export function KartoonDetailPage() {
         onToggleWatched={toggleWatched}
         onToggleWatchlist={toggleWatchlist}
         onOpenSaveModal={() => setSaveModalOpen(true)}
-        onPlay={handlePlayClick}
+        onPlay={() => handlePlayClick()}
+        playLabel={heroPlayLabel}
         isPlayerOpen={!!playerRequest}
       />
 

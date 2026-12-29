@@ -109,10 +109,40 @@ export function CastSheetModal({
       runScan();
     }
     const onKey = (e) => {
-      if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'GoBack') {
+      const k = e.key;
+      if (k === 'Escape' || k === 'Backspace' || k === 'GoBack' || k === 'BrowserBack') {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation?.();
         onClose?.();
+        return;
+      }
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusables = Array.from(dialog.querySelectorAll('button:not(:disabled), [tabindex="0"]'))
+        .filter((el) => el.getClientRects().length > 0);
+      if (k === 'Tab' || k === 'ArrowDown' || k === 'ArrowUp' || k === 'ArrowLeft' || k === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation?.();
+        if (!focusables.length) return;
+        const curIdx = focusables.indexOf(document.activeElement);
+        const dir = (k === 'ArrowUp' || k === 'ArrowLeft' || (k === 'Tab' && e.shiftKey)) ? -1 : 1;
+        const nextIdx = curIdx < 0 ? 0 : (curIdx + dir + focusables.length) % focusables.length;
+        focusables[nextIdx].focus({ preventScroll: true });
+        return;
+      }
+      if (k === 'Enter' || k === ' ') {
+        // Keep activation strictly inside the modal (if focus escaped, pull it back instead of activating background)
+        if (!dialog.contains(document.activeElement) && focusables[0]) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation?.();
+          focusables[0].focus({ preventScroll: true });
+        } else {
+          e.stopPropagation();
+          e.stopImmediatePropagation?.();
+        }
       }
     };
     const onNativeBack = (e) => {
@@ -237,7 +267,7 @@ export function CastSheetModal({
             type="button"
             onClick={onClose}
             aria-label="Close cast menu"
-            className="flex h-8 w-8 items-center justify-center rounded-full text-white/65 hover:bg-white/10 hover:text-white"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-white/65 hover:bg-white/10 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]"
           >
             <i className="fas fa-times text-xs" />
           </button>
@@ -276,7 +306,7 @@ export function CastSheetModal({
                   type="button"
                   onClick={runScan}
                   disabled={scanning}
-                  className="text-xs font-medium text-white/85 hover:text-white disabled:opacity-40"
+                  className="rounded px-1.5 py-0.5 text-xs font-medium text-white/85 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] disabled:opacity-40"
                 >
                   {scanning ? 'Scanning...' : 'Refresh'}
                 </button>
@@ -289,7 +319,7 @@ export function CastSheetModal({
                     type="button"
                     disabled={Boolean(connectingId)}
                     onClick={() => handleSelectDevice(dev)}
-                    className="flex w-full items-center gap-3 rounded-xl border border-white/12 bg-white/[0.04] px-3 py-2.5 text-left transition-colors hover:border-white/35 hover:bg-white/[0.1] disabled:opacity-50"
+                    className="flex w-full items-center gap-3 rounded-xl border border-white/12 bg-white/[0.04] px-3 py-2.5 text-left transition-colors hover:border-white/35 hover:bg-white/[0.1] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] disabled:opacity-50"
                   >
                     <CastIcon className="h-5 w-5 shrink-0 text-white" />
                     <div className="min-w-0 flex-1">
@@ -310,7 +340,7 @@ export function CastSheetModal({
               <button
                 type="button"
                 onClick={handleSystemCast}
-                className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.08] py-2.5 text-xs font-semibold text-white hover:bg-white/[0.14]"
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.08] py-2.5 text-xs font-semibold text-white hover:bg-white/[0.14] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6]"
               >
                 <i className="fas fa-tv text-xs text-white" />
                 <span>Screen Mirror (System Cast / Miracast)</span>

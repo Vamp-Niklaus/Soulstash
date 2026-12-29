@@ -2333,10 +2333,22 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       return [proto, maxQ, langCodes || 'Default'].filter(Boolean).join(' · ');
     };
 
+    const richProbedProviders = new Set();
+    for (const pe of (probedEntries || [])) {
+      const hasMeta = (Array.isArray(pe?.qualities) && pe.qualities.length > 0)
+        || (Array.isArray(pe?.languages) && pe.languages.length > 0);
+      if (hasMeta && pe?.providerId) richProbedProviders.add(String(pe.providerId).toLowerCase());
+    }
+
     const activeProvLabel = providerAdapter.providerLabel || 'Current Source';
+    const activeProvIdLower = String(providerAdapter.providerId || '').toLowerCase();
     const isUnstableFor = (id, url) => Boolean(brokenServerIds.has(id) || (url && (failedUnifiedUrlsRef.current.has(url) || isRuntimeRejected(url))));
     const raw = [];
     for (const s of (providerAdapter.servers || [])) {
+      const hasMeta = (Array.isArray(s.qualities) && s.qualities.length > 0)
+        || (Array.isArray(s.languages) && s.languages.length > 0);
+      // Skip bare unparsed placeholder entries (e.g. "HLS · Default") when a parsed probed entry exists for the same provider.
+      if (!hasMeta && richProbedProviders.has(activeProvIdLower)) continue;
       const url = s.proxiedUrl || s.manifestUrl || '';
       const isUnstable = isUnstableFor(s.id, url);
       raw.push({
@@ -2707,7 +2719,18 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       const sameUrl = probedEntries.filter((pe) => pe?.sourceUrl === activeUrl && usable(pe));
       const sameProv = probedEntries.filter((pe) => pe?.providerId?.toLowerCase() === pid && usable(pe));
       const pool = sameUrl.length ? sameUrl : (sameProv.length ? sameProv : probedEntries.filter(usable));
-      const pick = pool[0];
+      const richness = (pe) => {
+        const qCount = Array.isArray(pe?.qualities) ? pe.qualities.length : 0;
+        const lCount = Array.isArray(pe?.languages) ? pe.languages.length : 0;
+        const qMax = (pe?.qualities || []).reduce((mx, q) => {
+          const s = String(q || '').toUpperCase();
+          if (s.includes('4K') || s.includes('2160')) return Math.max(mx, 2160);
+          const m = s.match(/(\d{3,4})/);
+          return Math.max(mx, m ? Number(m[1]) : 0);
+        }, 0);
+        return (qCount > 0 || lCount > 0 ? 10000 : 0) + lCount * 100 + qMax;
+      };
+      const pick = [...pool].sort((a, b) => richness(b) - richness(a))[0];
       if (pick) {
         targetUrl = pick.proxiedUrl || pick.manifestUrl;
         targetServerId = `probe-${pick.providerId}-${pick.serverId}`;
@@ -3391,6 +3414,57 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     recordUserSourcePick(source);
   }, [activeUrl, failedUrls, recordUserSourcePick]);
 
+  const handleUnifiedSelectSource = useCallback((src, grp) => {
+    if (!src?.url) return;
+    const curPlay = unifiedOverrideUrl || activeUrl || '';
+    const richness = (pe) => (pe?.languages?.length || 0) * 100 + (pe?.qualities?.length || 0) * 10;
+    if (src.url === activeUrl) {
+      // Check if this source has another/richer server stream URL different from what is currently playing
+      const altCandidates = (probedEntries || []).filter((pe) => {
+        const pu = pe?.proxiedUrl || pe?.manifestUrl || '';
+        return pe?.sourceUrl === src.url && pu && pu !== curPlay && !isRuntimeRejected(pu) && !failedUnifiedUrlsRef.current.has(pu);
+      });
+      if (altCandidates.length > 0) {
+        const bestAlt = [...altCandidates].sort((a, b) => richness(b) - richness(a))[0];
+        const nextUrl = bestAlt.proxiedUrl || bestAlt.manifestUrl;
+        const nextSrvId = `probe-${bestAlt.providerId}-${bestAlt.serverId}`;
+        cancelFallbackCountdown();
+        manualSelectionPendingRef.current = true;
+        preserveCurrentTime();
+        setActiveServerId(nextSrvId);
+        setUnifiedError('');
+        setSwitchStatus(`Switching to ${bestAlt.serverLabel || src.label || 'server'}…`);
+        setUnifiedOverrideUrl(nextUrl);
+        return;
+      }
+      showSwitchToast('Same stream — change in Servers tab');
+      return;
+    }
+    cancelFallbackCountdown();
+    manualSelectionPendingRef.current = true;
+    if (grp) setSelectedGroup(grp);
+    setSwitchStatus(`Switching to ${src.label || 'source'}...`);
+    setUnifiedError('');
+    // If this source already has extracted HLS/MP4 streams, pick the richest non-rejected one and jump straight in
+    const matching = (probedEntries || []).filter(
+      (pe) => pe?.sourceUrl === src.url && (pe.proxiedUrl || pe.manifestUrl) && !isRuntimeRejected(pe.proxiedUrl || pe.manifestUrl)
+    );
+    const existingMatch = matching.length ? [...matching].sort((a, b) => richness(b) - richness(a))[0] : null;
+    if (existingMatch && !isDirectMediaUrl(src.url)) {
+      pendingSourceOverrideRef.current = {
+        sourceUrl: src.url,
+        url: existingMatch.proxiedUrl || existingMatch.manifestUrl,
+        serverId: `probe-${existingMatch.providerId}-${existingMatch.serverId}`
+      };
+    } else {
+      pendingSourceOverrideRef.current = null;
+      if (isDirectMediaUrl(src.url) || !prodMode) {
+        setUnifiedOverrideUrl('');
+      }
+    }
+    handleSelectSource(src);
+  }, [activeUrl, unifiedOverrideUrl, probedEntries, isRuntimeRejected, cancelFallbackCountdown, preserveCurrentTime, showSwitchToast, handleSelectSource, prodMode]);
+
   const resolvedHasNextEpisode = useMemo(() => {
     if (typeof hasNextEpisode === 'boolean') return hasNextEpisode;
     if (!request || request.mediaType !== 'series' || request.isTrailer) return false;
@@ -4055,39 +4129,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 sourceStates={sourceStates}
                 onRetrySource={(src) => retrySource(src)}
                 activeSourceUrl={activeUrl}
-                onSelectSource={(src, grp) => {
-                  if (!src?.url) return;
-                  if (src.url === activeUrl) {
-                    showSwitchToast('Same stream — change in Servers tab');
-                    return;
-                  }
-                  cancelFallbackCountdown();
-                  manualSelectionPendingRef.current = true;
-                  if (grp) setSelectedGroup(grp);
-                  setSwitchStatus(`Switching to ${src.label || 'source'}...`);
-                  setUnifiedError('');
-                  // If this source already has extracted HLS/MP4 streams, jump straight into Unified playback
-                  // without tearing down <video> or mounting a hidden iframe that could leak audio.
-                  const existingMatch = (probedEntries || []).find(
-                    (pe) => pe?.sourceUrl === src.url && (pe.proxiedUrl || pe.manifestUrl) && !isRuntimeRejected(pe.proxiedUrl || pe.manifestUrl)
-                  );
-                  if (existingMatch && !isDirectMediaUrl(src.url)) {
-                    pendingSourceOverrideRef.current = {
-                      sourceUrl: src.url,
-                      url: existingMatch.proxiedUrl || existingMatch.manifestUrl,
-                      serverId: `probe-${existingMatch.providerId}-${existingMatch.serverId}`
-                    };
-                  } else {
-                    pendingSourceOverrideRef.current = null;
-                    // Keep direct media (e.g., Kartoon) in Unified player without falling back to iframe
-                    if (isDirectMediaUrl(src.url)) {
-                      setUnifiedOverrideUrl('');
-                    } else if (!prodMode) {
-                      setUnifiedOverrideUrl('');
-                    }
-                  }
-                  handleSelectSource(src);
-                }}
+                onSelectSource={handleUnifiedSelectSource}
                 extraLanguages={extraUnifiedLanguages}
                 extraQualities={extraUnifiedQualities}
                 externalSubtitles={mergedSubtitles}
@@ -4242,31 +4284,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   sourceStates={sourceStates}
                   onRetrySource={(src) => retrySource(src)}
                   activeSourceUrl={activeUrl}
-                  onSelectSource={(src, grp) => {
-                    if (!src?.url) return;
-                    if (src.url === activeUrl) {
-                      showSwitchToast('Same stream — change in Servers tab');
-                      return;
-                    }
-                    cancelFallbackCountdown();
-                    manualSelectionPendingRef.current = true;
-                    if (grp) setSelectedGroup(grp);
-                    setSwitchStatus(`Switching to ${src.label || 'source'}...`);
-                    setUnifiedError('');
-                    const existingMatch = (probedEntries || []).find(
-                      (pe) => pe?.sourceUrl === src.url && (pe.proxiedUrl || pe.manifestUrl) && !isRuntimeRejected(pe.proxiedUrl || pe.manifestUrl)
-                    );
-                    if (existingMatch && !isDirectMediaUrl(src.url)) {
-                      pendingSourceOverrideRef.current = {
-                        sourceUrl: src.url,
-                        url: existingMatch.proxiedUrl || existingMatch.manifestUrl,
-                        serverId: `probe-${existingMatch.providerId}-${existingMatch.serverId}`
-                      };
-                    } else {
-                      pendingSourceOverrideRef.current = null;
-                    }
-                    handleSelectSource(src);
-                  }}
+                  onSelectSource={handleUnifiedSelectSource}
                   extraLanguages={extraUnifiedLanguages}
                   extraQualities={extraUnifiedQualities}
                   externalSubtitles={mergedSubtitles}

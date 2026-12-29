@@ -323,6 +323,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
   const [snap, setSnap] = useState({ paused: true, time: 0, duration: 0, buffered: 0, seeking: false, waiting: false, volume: 1, muted: false, rate: 1, loop: false });
   const [scrub, setScrub] = useState(null);
   const [hoverSeek, setHoverSeek] = useState(null);
+  const [seekFocused, setSeekFocused] = useState(false);
   const [thumbCues, setThumbCues] = useState([]);
   const [seekPendingTarget, setSeekPendingTarget] = useState(null);
   const pendingSeekRef = useRef(null); // { target, from, startedAt, timer, seekedMs, buffered }
@@ -372,7 +373,19 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
 
   useEffect(() => {
     onShownChangeRef.current?.(shown);
-  }, [shown]);
+    if (shown && !isCasting) {
+      const vEl = videoRef.current;
+      if (vEl && !pendingSeekRef.current) {
+        setSnap((prev) => ({
+          ...prev,
+          paused: vEl.paused,
+          time: vEl.currentTime || 0,
+          duration: getMediaDuration(vEl, hlsRef?.current),
+          buffered: bufferedEndAt(vEl)
+        }));
+      }
+    }
+  }, [shown, isCasting, videoRef, hlsRef]);
 
   const wake = () => {
     setVisible(true);
@@ -521,12 +534,29 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     const onKey = (e) => {
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
       switch (e.key) {
-        case 'ArrowLeft': seekVideo(el, -10); break;
-        case 'ArrowRight': seekVideo(el, 10); break;
+        case 'ArrowLeft':
+        case 'MediaRewind':
+          seekVideo(el, -10, hlsRef?.current);
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        case 'ArrowRight':
+        case 'MediaFastForward':
+          seekVideo(el, 10, hlsRef?.current);
+          e.preventDefault();
+          e.stopPropagation();
+          return;
         case 'ArrowUp': changeVideoVolume(el, 0.1); break;
         case 'ArrowDown': changeVideoVolume(el, -0.1); break;
         case 'Enter':
-        case ' ': togglePlayEl(el); break;
+        case ' ': {
+          const willPause = !el.paused;
+          togglePlayEl(el);
+          e.preventDefault();
+          e.stopPropagation();
+          if (willPause) wake();
+          return;
+        }
         default:
           if (!runShortcut(e, el, hlsRef?.current)) return;
       }
@@ -682,7 +712,12 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       return;
     }
     const v = el();
-    if (v) seekVideo(v, delta);
+    if (!v) return;
+    const dur = getMediaDuration(v, hlsRef?.current);
+    const base = pendingSeekRef.current ? pendingSeekRef.current.target : (v.currentTime || 0);
+    const rawTarget = Math.max(0, base + delta);
+    const target = dur > 0 ? Math.min(rawTarget, Math.max(0, dur - 0.25)) : rawTarget;
+    commitSeek(target);
   };
 
   const previewVideoRef = useRef(null);
@@ -888,6 +923,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
   };
 
   const onOverlayKey = (e) => {
+    if (castOpen) return;
     wake();
     // Back / Escape closes open menu first (never closes the whole player while a menu is open)
     if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack') {
@@ -912,9 +948,53 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     }
   };
 
+  // Handle custom overlay nav events (seek delta with instant pin, Cast side sliders, TV volume)
+  const skipRef = useRef(skip);
+  skipRef.current = skip;
+  const setVolumeRef = useRef(setVolume);
+  setVolumeRef.current = setVolume;
+  const castVolRef = useRef(uiSnap);
+  castVolRef.current = uiSnap;
+  useEffect(() => {
+    const ov = overlayRef.current;
+    if (!ov) return undefined;
+    const onSeekDelta = (e) => {
+      const delta = Number(e?.detail?.delta || 0);
+      if (!delta) return;
+      e.preventDefault();
+      skipRef.current?.(delta);
+    };
+    const onVolDelta = (e) => {
+      const delta = Number(e?.detail?.delta || 0);
+      if (!delta) return;
+      e.preventDefault();
+      const cur = castVolRef.current.muted ? 0 : castVolRef.current.volume;
+      setVolumeRef.current?.(cur + delta);
+    };
+    const onCastSideStep = (e) => {
+      const side = e?.detail?.side;
+      const step = Number(e?.detail?.step || 0);
+      if (side === 'brightness') {
+        setBrightnessPct((prev) => Math.max(30, Math.min(100, prev + step * 5)));
+      } else if (side === 'volume') {
+        const cur = castVolRef.current.muted ? 0 : castVolRef.current.volume;
+        setVolumeRef.current?.(cur + step * 0.05);
+      }
+    };
+    ov.addEventListener('soulstash:direct-seek-delta', onSeekDelta);
+    ov.addEventListener('soulstash:direct-vol-delta', onVolDelta);
+    ov.addEventListener('soulstash:cast-side-step', onCastSideStep);
+    return () => {
+      ov.removeEventListener('soulstash:direct-seek-delta', onSeekDelta);
+      ov.removeEventListener('soulstash:direct-vol-delta', onVolDelta);
+      ov.removeEventListener('soulstash:cast-side-step', onCastSideStep);
+    };
+  }, []);
+
   // Global TV / keyboard Back + arrow navigation when controls are hidden
   useEffect(() => {
     const onKey = (e) => {
+      if (castOpen) return;
       if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack') {
         if (menu) {
           e.preventDefault();
@@ -932,40 +1012,44 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
         return;
       }
       // When nothing is open/visible on screen:
-      //   Up/Down = volume-only bar, Left/Right = seek + show controls, Enter/Pause = pause & show all buttons
+      //   Up/Down = volume-only bar, Left/Right/Rewind/FastForward = seek ±10s WITHOUT showing buttons,
+      //   Enter/Space/PlayPause = toggle play (show buttons only when pausing!)
       if (!shown && !menu) {
         const vEl = el();
-        if (!vEl) return;
+        if (!vEl && !isCasting) return;
         if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
           e.preventDefault();
           e.stopPropagation();
+          const curVol = isCasting ? (uiSnap.muted ? 0 : uiSnap.volume) : (vEl.muted ? 0 : vEl.volume);
           const nextVol = e.key === 'ArrowUp'
-            ? Math.min(1, (vEl.muted ? 0 : vEl.volume) + 0.05)
-            : Math.max(0, (vEl.muted ? 0 : vEl.volume) - 0.05);
+            ? Math.min(1, curVol + 0.05)
+            : Math.max(0, curVol - 0.05);
           setVolume(nextVol);
           showVolumeToast(nextVol * 100);
-        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'MediaRewind' || e.key === 'MediaFastForward') {
           e.preventDefault();
           e.stopPropagation();
-          tapSeek(e.key === 'ArrowRight' ? 'forward' : 'back');
-          wake();
+          tapSeek((e.key === 'ArrowRight' || e.key === 'MediaFastForward') ? 'forward' : 'back');
         } else if (e.key === 'Enter' || e.key === 'MediaPlayPause' || e.key === ' ') {
           e.preventDefault();
           e.stopPropagation();
           e.stopImmediatePropagation?.();
-          togglePlayEl(vEl);
-          wake();
-          window.requestAnimationFrame(() => {
+          const willPause = isCasting ? (castState.state === 'playing') : !vEl.paused;
+          togglePlay();
+          if (willPause) {
+            wake();
             window.requestAnimationFrame(() => {
-              centerPlayBtnRef.current?.focus({ preventScroll: true });
+              window.requestAnimationFrame(() => {
+                centerPlayBtnRef.current?.focus({ preventScroll: true });
+              });
             });
-          });
+          }
         }
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [menu, shown]);
+  }, [menu, shown, castOpen, isCasting, castState.state, uiSnap.muted, uiSnap.volume]);
 
   const v = el();
   const isYtMode = Boolean(v?.isYouTube && youtubeQualities.length > 0);
@@ -1812,12 +1896,13 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           <input
             type="range"
             aria-label="Brightness"
+            data-cast-side="brightness"
             min={30}
             max={100}
             step={5}
             value={brightnessPct}
             onChange={(e) => setBrightnessPct(Number(e.target.value))}
-            className="h-24 w-1.5 cursor-pointer accent-white"
+            className="h-24 w-1.5 cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] rounded"
             style={{ writingMode: 'vertical-lr', direction: 'rtl' }}
           />
           <span className="text-[9px] font-mono text-white/80">{brightnessPct}%</span>
@@ -1842,12 +1927,13 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           <input
             type="range"
             aria-label="TV Volume"
+            data-cast-side="volume"
             min={0}
             max={1}
             step={0.05}
             value={uiSnap.muted ? 0 : uiSnap.volume}
             onChange={(e) => setVolume(e.target.value)}
-            className="h-24 w-1.5 cursor-pointer accent-white"
+            className="h-24 w-1.5 cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82f6] rounded"
             style={{ writingMode: 'vertical-lr', direction: 'rtl' }}
           />
           <span className="text-[9px] font-mono text-white/80">{uiSnap.muted ? '0%' : `${Math.round(uiSnap.volume * 100)}%`}</span>
@@ -1889,12 +1975,12 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           }}
           onMouseLeave={() => setHoverSeek(null)}
         >
-          {(scrub !== null || seekPendingTarget !== null || hoverSeek) && (
+          {(scrub !== null || seekPendingTarget !== null || seekFocused || hoverSeek) && (
             <div
               className="pointer-events-none absolute bottom-full mb-2 -translate-x-1/2 flex flex-col items-center gap-1 rounded-[8px] bg-black/90 p-1 text-[11px] font-medium text-white shadow-lg ring-1 ring-white/15"
               style={{
-                left: (scrub !== null || seekPendingTarget !== null) && uiSnap.duration > 0
-                  ? `${Math.max(10, Math.min(90, (((scrub !== null ? scrub : seekPendingTarget) / uiSnap.duration) * 100)))}%`
+                left: (scrub !== null || seekPendingTarget !== null || seekFocused) && uiSnap.duration > 0
+                  ? `${Math.max(10, Math.min(90, (((scrub !== null ? scrub : (seekPendingTarget !== null ? seekPendingTarget : uiSnap.time)) / uiSnap.duration) * 100)))}%`
                   : `${Math.max(40, Math.min((seekWrapRef.current?.clientWidth || 300) - 40, hoverSeek?.leftPx || 0))}px`
               }}
             >
@@ -1948,7 +2034,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
                 />
               ) : null}
               <span className="px-1.5 pb-0.5 tabular-nums">
-                {formatTime(scrub !== null ? scrub : (seekPendingTarget !== null ? seekPendingTarget : (hoverSeek?.time || 0)))}
+                {formatTime(scrub !== null ? scrub : (seekPendingTarget !== null ? seekPendingTarget : (seekFocused ? uiSnap.time : (hoverSeek?.time || 0))))}
               </span>
             </div>
           )}
@@ -1958,11 +2044,11 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
             const pct = (x) => (dur > 0 ? Math.max(0, Math.min(100, (x / dur) * 100)) : 0);
             return (
               <>
-                <div className="pointer-events-none relative h-1 w-full rounded-[6px] bg-white/30">
+                <div className={`pointer-events-none relative w-full rounded-[6px] bg-white/30 transition-all ${seekFocused ? 'h-1.5 ring-2 ring-[#3b82f6]/50' : 'h-1'}`}>
                   <div className="absolute inset-y-0 left-0 bg-white/50 rounded-[1.5px]" style={{ width: `${pct(uiSnap.buffered)}%` }} />
                   <div className="absolute inset-y-0 left-0 bg-[#3b82f6] rounded-[1.5px]" style={{ width: `${pct(shownTime)}%` }}>
                     <div
-                      className={`pointer-events-none absolute right-0 top-1/2 h-2.5 w-2.5 sm:h-3 sm:w-3 -translate-y-1/2 translate-x-1/2 rounded-full bg-[#3b82f6] shadow-[0_0_5px_rgba(0,0,0,0.5)] opacity-100 transition-opacity ${uiSnap.seeking ? 'animate-pulse' : ''}`}
+                      className={`pointer-events-none absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2 rounded-full bg-[#3b82f6] shadow-[0_0_5px_rgba(0,0,0,0.5)] opacity-100 transition-all ${seekFocused ? 'h-3.5 w-3.5 sm:h-4 sm:w-4 ring-2 ring-white' : 'h-2.5 w-2.5 sm:h-3 sm:w-3'} ${uiSnap.seeking ? 'animate-pulse' : ''}`}
                     />
                   </div>
                 </div>
@@ -1975,6 +2061,20 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
                   step={0.1}
                   value={Math.min(shownTime, dur || 1)}
                   onChange={(e) => handleSeekChange(e.target.value)}
+                  onFocus={() => {
+                    setSeekFocused(true);
+                    if (!isCasting) {
+                      const vEl = el();
+                      if (vEl && !pendingSeekRef.current) {
+                        setSnap((prev) => ({
+                          ...prev,
+                          time: vEl.currentTime || 0,
+                          duration: getMediaDuration(vEl, hlsRef?.current),
+                          buffered: bufferedEndAt(vEl)
+                        }));
+                      }
+                    }
+                  }}
                   onPointerDown={(e) => {
                     draggingSeekRef.current = true;
                     try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch (_) {}
@@ -2002,7 +2102,10 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
                     draggingSeekRef.current = false;
                     commitSeek();
                   }}
-                  onBlur={() => commitSeek()}
+                  onBlur={() => {
+                    setSeekFocused(false);
+                    commitSeek();
+                  }}
                   disabled={!dur}
                   className="absolute inset-0 h-full w-full cursor-pointer opacity-0 touch-none"
                 />

@@ -204,6 +204,9 @@ function handleKeyDown(e) {
       return;
     }
 
+    // When the Cast device-picker modal is open, keep ALL keyboard/remote focus trapped inside it.
+    if (document.querySelector('[data-cast-modal="true"]')) return;
+
     // Internal direct-video overlay (rows, seek line, volume). Handled before the generic
     // modal Down rules so Up/Down/Left/Right stay inside its controls.
     const directOverlayFirst = playerModal.querySelector('[data-direct-player]');
@@ -253,6 +256,14 @@ function handleKeyDown(e) {
     }
 
     if (active?.tagName === 'VIDEO') {
+      if (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'MediaRewind' || key === 'MediaFastForward') {
+        e.preventDefault();
+        e.stopPropagation();
+        const step = (key === 'ArrowRight' || key === 'MediaFastForward') ? 10 : -10;
+        const duration = Number.isFinite(active.duration) ? active.duration : Infinity;
+        active.currentTime = Math.max(0, Math.min(duration, (active.currentTime || 0) + step));
+        return;
+      }
       const playButton = playerModal.querySelector(
         '[data-direct-row="1"] button[aria-label="Play"], [data-direct-row="1"] button[aria-label="Pause"]'
       ) || playerModal.querySelector('[data-direct-player] button:not(:disabled)');
@@ -261,15 +272,6 @@ function handleKeyDown(e) {
         e.stopPropagation();
         showRing();
         applyFocus(playButton);
-        return;
-      }
-      if (key === 'ArrowLeft' || key === 'ArrowRight') {
-        e.preventDefault();
-        e.stopPropagation();
-        const step = key === 'ArrowRight' ? 10 : -10;
-        const duration = Number.isFinite(active.duration) ? active.duration : Infinity;
-        active.currentTime = Math.max(0, Math.min(duration, active.currentTime + step));
-        showRing();
         return;
       }
       // Up/Down on the focused video change volume (in every player mode).
