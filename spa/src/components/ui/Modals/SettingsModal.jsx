@@ -279,18 +279,13 @@ export function SettingsModal({
       }
 
       if (isNative) {
-        const url = updateInfo?.downloadUrl;
-        if (!url) throw new Error('No APK found');
-        listener = await ApkUpdater.addListener('downloadProgress', (p) => {
-          if (typeof p?.percent === 'number') setInstallProgress(p.percent);
-        });
-        const result = await ApkUpdater.downloadAndInstall({ url, fileName: 'soulstash-update.apk' });
-        if (result?.needsPermission) {
-          toast('Allow "Install unknown apps", then retry.', 'info');
-          await ApkUpdater.openInstallPermission();
-        } else {
-          toast('Confirm install on prompt.', 'success');
+        const releaseUrl = updateInfo?.releaseUrl || updateInfo?.downloadUrl || 'https://github.com/Vamp-Niklaus/Soulstash/releases';
+        try {
+          await AppLauncher.openUrl({ url: releaseUrl });
+        } catch {
+          await ApkUpdater.openReleasePage({ url: releaseUrl });
         }
+        toast('Opened update page in browser', 'info');
       }
     } catch {
       toast('Opening browser download instead', 'info');

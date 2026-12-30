@@ -200,7 +200,7 @@ function parseThumbVttCues(text, baseUrl) {
   return cues;
 }
 
-export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, pendingServerId = null, activeProviderId = '', onSelectServer = null, sourceGroups = null, torrentItems = [], onSelectTorrent = null, browseTorrentMode = false, onBrowseTorrent = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', pendingSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], thumbsVttUrl = '', youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '', onCastStopped = null }) {
+export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequest = null, isTv, title, onToggleFullscreen, onPrevEpisode, onNextEpisode, fullscreenActive, gestureBind = null, controlChrome = false, chromeOpen = false, onHideChrome = null, onShownChange = null, lockObjectFit = false, servers = [], activeServerId = null, pendingServerId = null, activeProviderId = '', onSelectServer = null, sourceGroups = null, torrentItems = [], onSelectTorrent = null, browseTorrentMode = false, onBrowseTorrent = null, sourceStates = null, onRetrySource = null, activeSourceUrl = '', pendingSourceUrl = '', onSelectSource = null, extraLanguages = [], extraQualities = [], externalSubtitles = [], nativeAudioTracks = [], nativeSubtitleTracks = [], onSelectNativeAudio = null, onSelectNativeSubtitle = null, isNativeExo = false, thumbsVttUrl = '', youtubeQualities = [], youtubeCurrentQuality = 'auto', onSelectYouTubeQuality = null, onOpenExternal = null, statusText = '', statusToast = '', isYouTube = false, youtubeVideoId = '', onCastStopped = null }) {
   const castState = useCastState();
   const isCasting = Boolean(castState.connected);
   const [castOpen, setCastOpen] = useState(false);
@@ -472,11 +472,15 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       const advanced = !el.paused && Math.abs(curTime - lastAdvTimeRef.current) > 0.02;
       if (advanced) lastAdvTimeRef.current = curTime;
       let waiting = prev.waiting;
-      if (evType === 'seeking' || (pending && evType !== 'seeked' && evType !== 'playing' && evType !== 'canplay')) waiting = true;
-      else if (evType === 'waiting') waiting = Boolean(el.paused || !advanced);
-      else if (
+      if (evType === 'pause' || evType === 'error' || el.paused) {
+        waiting = false;
+      } else if (evType === 'seeking' || (pending && evType !== 'seeked' && evType !== 'playing' && evType !== 'canplay')) {
+        waiting = true;
+      } else if (evType === 'waiting') {
+        waiting = !advanced;
+      } else if (
         evType === 'playing' || evType === 'canplay' || evType === 'canplaythrough' || evType === 'seeked'
-        || (!el.paused && (el.readyState >= 3 || advanced || curTime > 0.15))
+        || (el.readyState >= 3 || advanced || curTime > 0.15)
       ) {
         waiting = false;
       }
@@ -578,7 +582,13 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
   useEffect(() => {
     if (lockObjectFit) return undefined;
     const el = videoRef.current;
-    if (el) el.style.objectFit = ASPECTS[aspectIndex].key;
+    if (!el) return undefined;
+    const mode = ASPECTS[aspectIndex]?.key || 'contain';
+    if (el.__isExoAdapter && el.setAspect) {
+      el.setAspect(mode);
+    } else if (el.style) {
+      el.style.objectFit = mode;
+    }
     return undefined;
   }, [videoRef, aspectIndex, lockObjectFit]);
 
@@ -1122,7 +1132,17 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     saveRatePref(next);
   };
   const stepBrightness = (dir) => setBrightnessPct((p) => Math.max(30, Math.min(100, p + dir * 10)));
-  const cycleAspect = () => setAspectIndex((i) => (i + 1) % ASPECTS.length);
+  const cycleAspect = () => {
+    setAspectIndex((i) => {
+      const next = (i + 1) % ASPECTS.length;
+      const e = el();
+      if (e?.__isExoAdapter && e.setAspect) {
+        const mode = ASPECTS[next]?.key || 'contain';
+        e.setAspect(mode);
+      }
+      return next;
+    });
+  };
   const toggleLoop = () => { const e = el(); if (e) e.loop = !e.loop; };
   const toggleAutoNext = () => {
     const next = !autoNext;
@@ -1164,7 +1184,33 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           onSelect: () => {},
           onStep: (d) => applySubOffset(subOffsetSec + d * 0.5)
         },
-        ...(activeSubItems.length > 0 ? [
+        ...(isNativeExo && nativeSubtitleTracks.length > 0 ? [
+          {
+            id: 'exo-sub-off',
+            label: 'Off',
+            active: !nativeSubtitleTracks.some((t) => t.selected) && !selectedSubUrl,
+            onSelect: () => {
+              setSelectedSubUrl('');
+              setSelectedSubCues([]);
+              onSelectNativeSubtitle?.(-1, -1);
+            }
+          },
+          ...nativeSubtitleTracks.map((t) => ({
+            id: `exo-sub-${t.groupIndex}-${t.trackIndex}`,
+            label: t.label || String(t.language || 'Sub').toUpperCase(),
+            value: t.supported === false ? 'Unsupported' : 'Embedded',
+            active: Boolean(t.selected),
+            isUnstable: t.supported === false,
+            keepOpen: true,
+            onSelect: () => {
+              setSelectedSubUrl('');
+              setSelectedSubCues([]);
+              subtitleTracks.forEach((x) => { x.mode = 'disabled'; });
+              onSelectNativeSubtitle?.(t.groupIndex, t.trackIndex);
+            }
+          }))
+        ] : []),
+        ...(!isNativeExo && activeSubItems.length > 0 ? [
           {
             label: 'Off',
             active: !selectedSubUrl && !activeNativeSubtitle,
@@ -1222,6 +1268,34 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           const m = s.match(/(\d{3,4})/);
           return m ? Number(m[1]) : 0;
         };
+        // When native Media3 ExoPlayer is active for a torrent, show ONLY the real file tracks
+        // (if the file has 1 audio track, show 1; never promise fake flags/languages!).
+        if (isNativeExo) {
+          const realItems = (nativeAudioTracks || []).map((t) => {
+            const codec = String(t.mimeType || '').toLowerCase();
+            const codecShort = codec.includes('eac3-joc') ? 'Atmos'
+              : codec.includes('eac3') ? 'EAC3'
+              : codec.includes('ac3') ? 'AC3'
+              : codec.includes('dts') ? 'DTS'
+              : codec.includes('true-hd') || codec.includes('truehd') ? 'TrueHD'
+              : codec.includes('mp4a') ? 'AAC'
+              : codec.includes('opus') ? 'Opus'
+              : codec.includes('flac') ? 'FLAC' : '';
+            const ch = t.channels >= 6 ? '5.1' : (t.channels === 2 ? '2.0' : (t.channels > 0 ? `${t.channels}ch` : ''));
+            const meta = [codecShort, ch, t.supported === false ? 'Unsupported' : ''].filter(Boolean).join(' · ');
+            return {
+              id: `exo-aud-${t.groupIndex}-${t.trackIndex}`,
+              label: t.label || String(t.language || 'Track').toUpperCase(),
+              value: meta || 'Track',
+              active: Boolean(t.selected),
+              isUnstable: t.supported === false,
+              keepOpen: true,
+              onSelect: () => { onSelectNativeAudio?.(t.groupIndex, t.trackIndex); }
+            };
+          });
+          if (realItems.length > 0) return realItems;
+          return [{ id: 'exo-aud-none', label: 'No embedded audio tracks yet', value: '', active: false, onSelect: () => {} }];
+        }
         const hasActiveRemote = (extraLanguages || []).some((l) => Boolean(l.active));
         const activeQual = currentLevel ? levelLabel(currentLevel) : '';
         const localItems = audioTracks.map((t, i) => {
@@ -1482,8 +1556,26 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     ? KARTOONS_ICONS.volumeDown
     : KARTOONS_ICONS.volumeUp;
 
-  // Buffer logo takes strict priority over center Play/Pause so both never overlap.
-  const showBuffering = Boolean(statusText) || (uiSnap.waiting && (isCasting || uiSnap.paused || uiSnap.time < 0.15));
+  // Buffering spinner rule:
+  // - NEVER show while paused (even if data is still loading in the background).
+  // - Show only when playback should be running (or a seek is pending) and is stalled.
+  // - Debounce by 300ms so brief seeks/re-buffers don't flicker; clear instantly on play/pause/error/source change.
+  const hasError = Boolean(el()?.error);
+  const rawBuffering = !hasError && (
+    isCasting
+      ? Boolean(uiSnap.waiting)
+      : (!uiSnap.paused && (uiSnap.waiting || uiSnap.seeking || (Boolean(statusText) && (el()?.readyState || 0) < 3)))
+  );
+  const [delayedSpinner, setDelayedSpinner] = useState(false);
+  useEffect(() => {
+    if (!rawBuffering) {
+      setDelayedSpinner(false);
+      return undefined;
+    }
+    const t = window.setTimeout(() => setDelayedSpinner(true), 300);
+    return () => window.clearTimeout(t);
+  }, [rawBuffering, mediaKey, uiSnap.paused]);
+  const showBuffering = delayedSpinner;
 
   return (
     <div

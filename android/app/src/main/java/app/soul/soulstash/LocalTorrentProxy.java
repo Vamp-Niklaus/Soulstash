@@ -64,7 +64,7 @@ public class LocalTorrentProxy {
 
     private static final String TAG = "LocalTorrentProxy";
     private static final int READ_WINDOW_PIECES = 12;
-    private static final long PIECE_WAIT_TIMEOUT_MS = 45_000L;
+    private static final long PIECE_WAIT_TIMEOUT_MS = 90_000L;
     private static final int MAX_LOGS = 24;
     private static final int[] ALERT_TYPES = new int[]{
         AlertType.ADD_TORRENT.swig(),
@@ -514,18 +514,8 @@ public class LocalTorrentProxy {
 
         String chosenName = fs.fileName(chosen);
         if (isUnsupportedFormatName(chosenName)) {
-            String err = "Unsupported format on Android (" + chosenName + ") — pick an MP4/H.264/x264 torrent or open in VLC";
-            recordLog("fail:unsupported_format:" + err);
-            synchronized (metaLock) {
-                if (generation.get() != gen) return;
-                activeFileIdx = chosen;
-                activeFileName = chosenName;
-                activeState = "error";
-                activeFailStage = "unsupported_format";
-                activeError = err;
-                metaLock.notifyAll();
-            }
-            return;
+            // Log hint only — embedded LibVLC fallback handles AVI/XviD/DivX/WMV/FLV directly in-app!
+            recordLog("meta_warn:legacy_format:" + chosenName);
         }
         recordLog("meta_pick:idx=" + chosen + ":reason=" + pickReason + ":videos=" + videoCount + ":name=" + chosenName);
 
@@ -773,10 +763,15 @@ public class LocalTorrentProxy {
                 }
             }
 
-            if (generation.get() != gen || !metadataReady || activeFile == null || activeFileSize <= 0) {
+            if (generation.get() != gen) {
+                recordLog("http_cancelled:gen=" + gen);
+                writeError(rawOut, 410, "Gone", "Torrent stream cancelled");
+                return;
+            }
+            if (!metadataReady || activeFile == null || activeFileSize <= 0) {
                 String err = activeError.isEmpty() ? "Timed out waiting for torrent metadata" : activeError;
                 recordLog("http_504:" + err);
-                if (generation.get() == gen && activeError.isEmpty()) activeError = err;
+                if (activeError.isEmpty()) activeError = err;
                 writeError(rawOut, "error".equals(activeState) ? 502 : 504, "Unavailable", err);
                 return;
             }

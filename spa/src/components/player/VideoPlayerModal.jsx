@@ -4,6 +4,8 @@ import { createPortal } from 'react-dom';
 import { SESSION_SCRAPED } from '../../utils/constants.js';
 import { isDirectMediaUrl } from '../../utils/formatters.js';
 import { DirectVideoControls } from './DirectVideoControls.jsx';
+import { createExoVideoAdapter, isNativeExoAvailable } from './exoAdapter.js';
+import { createVlcVideoAdapter } from './vlcAdapter.js';
 import { useCastState } from './castService.js';
 import { UnifiedYouTubePlayer, extractYouTubeVideoId } from './UnifiedYouTubePlayer.jsx';
 import { YouTubePlayerChrome } from './YouTubePlayerChrome.jsx';
@@ -155,6 +157,10 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
   const pendingAttemptRef = useRef(null); // { sourceUrl, serverId, url, isTorrent, label }
   const userLockedChoiceRef = useRef(false);
   const [prodWaitTimedOut, setProdWaitTimedOut] = useState(false);
+  const exoAdapterRef = useRef(null);
+  const exoPlaybackRef = useRef(null);
+  const [exoActive, setExoActive] = useState(false);
+  const [exoTracks, setExoTracks] = useState({ audioTracks: [], subtitleTracks: [], warnings: [], video: {} });
   const startupTriedUrlsRef = useRef(new Set());
   const workingUrlsRef = useRef(new Set());
   const lastWorkingServerRef = useRef(null);
@@ -2457,7 +2463,11 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       seenTorrentIds.add(tr.id);
       const codecTag = [tr.isH264 ? 'x264' : '', tr.isAac ? 'AAC' : ''].filter(Boolean).join(' ');
       const tLabel = [tr.resolution || 'WEB', codecTag, tr.tracker].filter(Boolean).join(' · ');
-      const tMeta = [tr.container || '', tr.shortLangs || 'ORIG', tr.sizeText || '', `S:${tr.seeders ?? 0}`].filter(Boolean).join(' · ');
+      const minPeers = Number(tr.minSeedersRequired) || 0;
+      const peerTag = tr.isLastResort
+        ? `P:${tr.seeders ?? 0}/${minPeers} LOW`
+        : `P:${tr.seeders ?? 0}`;
+      const tMeta = [tr.container || '', tr.shortLangs || 'ORIG', tr.sizeText || '', peerTag].filter(Boolean).join(' · ');
       const isUnsupported = tr.container === 'AVI' || /\b(xvid|divx)\b/i.test(tr.title || '');
       raw.push({
         id: tr.id, // guaranteed unique: torrent:<infoHash>:<fileIdx>
@@ -2470,7 +2480,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         proxiedUrl: '',
         isTorrent: true,
         torrentObj: tr,
-        isUnstable: Boolean(isUnsupported || tr.seeders === 0 || brokenServerIds.has(tr.id)),
+        isUnstable: Boolean(isUnsupported || tr.isLastResort || tr.seeders === 0 || brokenServerIds.has(tr.id)),
         sourceUrl: 'torrent://pool'
       });
     }
@@ -2566,30 +2576,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     if (DevSniffer?.stopTorrentStream) {
       try { await DevSniffer.stopTorrentStream(); } catch {}
     }
-    // Check obvious unsupported containers immediately instead of spinning forever
-    if (tr.container === 'AVI' || /\b(xvid|divx)\b/i.test(tr.title || '')) {
-      const msg = `Unsupported format on Android (${tr.container || 'XviD/DivX'}) — pick an MP4/x264 torrent or open in VLC`;
-      setPendingServerId(null);
-      setPendingSourceUrl('');
-      pendingAttemptRef.current = null;
-      setIsStreamLoading(false);
-      setSwitchStatus('');
-      setUnifiedError(msg);
-      showSwitchToast(msg, 4500);
-      reportPlayerIssue('torrent_fail', {
-        provider: 'torrentio',
-        failStage: 'unsupported_format',
-        reason: msg,
-        server: tr.id,
-        mediaTitle: request?.seriesTitle || request?.title || '',
-        mediaType: request?.mediaType || 'movie',
-        tmdbId: String(request?.tmdbId || ''),
-        season: Number(request?.seasonNumber || 0) || 0,
-        episode: Number(request?.episodeNumber || 0) || 0,
-        url: tr.infoHash || ''
-      });
-      return;
-    }
+    // Note: AVI/XviD/DivX now fall back automatically to embedded in-app LibVLC (no upfront rejection!)
     setBrowseTorrentMode(true);
     setIsDirectVideoPlaying(false);
     setIsStreamLoading(true);
@@ -2654,13 +2641,19 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             setUnifiedError(reasonMsg);
             showSwitchToast(reasonMsg, 5000);
             setBrokenServerIds((prev) => new Set(prev).add(tr.id));
+            if (exoAdapterRef.current) {
+              exoAdapterRef.current.destroy();
+              exoAdapterRef.current = null;
+              exoPlaybackRef.current = null;
+              setExoActive(false);
+            }
             stopInAppTorrent();
             reportPlayerIssue('torrent_error', {
               provider: 'torrentio',
               server: `${tr.resolution || ''} ${tr.container || ''}`.trim() || 'torrent',
               reason: String(st.error),
               failStage: stage,
-              detail: `file=${st.fileName || ''} idx=${st.pickedFileIdx ?? -1} peers=${st.peers || 0} seeds=${st.seeders || 0} elapsedMs=${st.elapsedMs || 0} logs=[${logTail}]`,
+              detail: `engine=${exoAdapterRef.current?.__isVlcAdapter ? 'libvlc' : (exoAdapterRef.current ? 'exoplayer' : 'webview')} file=${st.fileName || ''} idx=${st.pickedFileIdx ?? -1} peers=${st.peers || 0} seeds=${st.seeders || 0} minPeers=${tr.minSeedersRequired || 0} lastResort=${tr.isLastResort ? 1 : 0} elapsedMs=${st.elapsedMs || 0} logs=[${logTail}]`,
               mediaTitle: request?.seriesTitle || request?.title || '',
               mediaType: request?.mediaType || 'movie',
               tmdbId: String(request?.tmdbId || ''),
@@ -2675,8 +2668,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             ? `${(bps / (1024 * 1024)).toFixed(1)} MB/s`
             : `${Math.round(bps / 1024)} KB/s`;
           const pct = Number(st.progress || 0).toFixed(1);
-          const v = directVideoRef.current;
-          const stillBuffering = !st.ready || !v || v.readyState < 3 || v.paused;
+          const v = exoPlaybackRef.current || directVideoRef.current;
+          const userPaused = Boolean(v && v.paused && v.readyState >= 1);
+          const stillBuffering = !userPaused && (!st.ready || !v || v.readyState < 3);
           if (stillBuffering) {
             if (!st.ready) {
               setSwitchStatus(`Torrent: connecting (${st.peers || 0} peers · ${st.seeders || 0} seeds)…`);
@@ -3601,7 +3595,166 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       try { hlsInstanceRef.current.destroy(); } catch {}
       hlsInstanceRef.current = null;
     }
+    if (exoAdapterRef.current) {
+      exoAdapterRef.current.destroy();
+      exoAdapterRef.current = null;
+      exoPlaybackRef.current = null;
+      setExoActive(false);
+      setExoTracks({ audioTracks: [], subtitleTracks: [], warnings: [], video: {} });
+    }
     video.removeAttribute('src');
+
+    // Play /torrent? streams natively with Media3 ExoPlayer (+ Jellyfin FFmpeg audio) behind the transparent WebView UI.
+    // On any unsupported video codec (e.g. DV-only / AVI / XviD / DivX), automatically switch IN-APP to embedded LibVLC!
+    if (isTorrentStream && isNativeExoAvailable()) {
+      try { video.pause(); } catch {}
+      try { video.load(); } catch {}
+      const targetResume = resumeAfterRetryRef.current >= 1 ? resumeAfterRetryRef.current : initialResumeTime;
+      let switchedToVlc = false;
+      let effectDisposed = false;
+
+      const makeCommonCallbacks = () => ({
+        onTracks: (info) => {
+          if (effectDisposed) return;
+          setExoTracks({
+            audioTracks: info.audioTracks || [],
+            subtitleTracks: info.subtitleTracks || [],
+            warnings: info.warnings || [],
+            video: info.video || {}
+          });
+        },
+        onPlaying: (ad) => {
+          if (effectDisposed) return;
+          const pa = pendingAttemptRef.current;
+          hasPlayedOnceRef.current = true;
+          manualSelectionPendingRef.current = false;
+          cancelFallbackCountdown();
+          setIsStreamLoading(false);
+          setSwitchStatus('');
+          setStartupStatusMsg('');
+          setUnifiedError('');
+          setIsDirectVideoPlaying(true);
+          if (pa && pa.url && pa.url === url) {
+            setPlayingSourceUrl('torrent://pool');
+            setPlayingServerId(pa.serverId || activeTorrentIdRef.current || null);
+            if (pa.serverId) setActiveServerId(pa.serverId);
+            setPendingSourceUrl('');
+            setPendingServerId(null);
+            pendingAttemptRef.current = null;
+          } else {
+            setPlayingSourceUrl('torrent://pool');
+            if (activeTorrentIdRef.current) {
+              setPlayingServerId(activeTorrentIdRef.current);
+              setActiveServerId(activeTorrentIdRef.current);
+            }
+          }
+          const log = playLogRef.current;
+          if (log && !log.logged) {
+            log.logged = true;
+            console.info(`[Soulstash Player][${ad.__isVlcAdapter ? 'LibVLC' : 'Exo+FFmpeg'}] ▶ Playing after ${Math.round(performance.now() - log.t)}ms`, {
+              url: log.url,
+              resolution: `${ad.videoWidth}x${ad.videoHeight}`,
+              position: Math.round(ad.currentTime)
+            });
+          }
+        },
+        onTimeUpdate: (ad) => {
+          if (effectDisposed) return;
+          if (ad.currentTime > 5 && ad.duration > 0) {
+            latestPlaybackTimeRef.current = ad.currentTime;
+            saveWatchProgress(request, ad.currentTime, ad.duration);
+          }
+        },
+        onPause: () => { if (!effectDisposed) setIsDirectVideoPlaying(false); },
+        onEnded: () => { if (!effectDisposed) advanceToNextEpisodeOrRemove(request); }
+      });
+
+      const startVlcFallback = (keepPosSec, reason) => {
+        if (effectDisposed || switchedToVlc) return;
+        switchedToVlc = true;
+        console.info('[Soulstash Player] Falling back IN-APP to LibVLC:', reason, 'pos=', keepPosSec);
+        setUnifiedError('');
+        setSwitchStatus('Switching to VLC engine…');
+        if (exoAdapterRef.current) {
+          exoAdapterRef.current.destroy();
+          exoAdapterRef.current = null;
+        }
+        const common = makeCommonCallbacks();
+        const vlcAd = createVlcVideoAdapter({
+          url,
+          startAtSec: keepPosSec >= 1 ? keepPosSec : 0,
+          aspect: gestures.fitMode === 'fit' ? 'cover' : 'contain',
+          ...common,
+          onError: (ev) => {
+            if (effectDisposed) return;
+            const msg = ev.message || 'Could not play torrent stream';
+            setIsStreamLoading(false);
+            setSwitchStatus('');
+            setPendingServerId(null);
+            setPendingSourceUrl('');
+            pendingAttemptRef.current = null;
+            manualSelectionPendingRef.current = false;
+            setUnifiedError(msg);
+            showSwitchToast(msg, 5000);
+          }
+        });
+        exoAdapterRef.current = vlcAd;
+        exoPlaybackRef.current = vlcAd;
+        setExoActive(true);
+      };
+
+      const common = makeCommonCallbacks();
+      const adapter = createExoVideoAdapter({
+        url,
+        startAtSec: targetResume >= 1 ? targetResume : 0,
+        aspect: gestures.fitMode === 'fit' ? 'cover' : 'contain',
+        ...common,
+        onWarnings: (warnings, info) => {
+          if (effectDisposed || switchedToVlc) return;
+          const vidUnsup = warnings.find((w) => String(w).startsWith('VIDEO_UNSUPPORTED:'));
+          if (vidUnsup) {
+            startVlcFallback(exoAdapterRef.current?.currentTime || targetResume || 0, vidUnsup);
+            return;
+          }
+          const msg = warnings.join(' · ');
+          console.warn('[Soulstash ExoPlayer] Format warning:', msg, info?.video);
+          setUnifiedError(msg);
+        },
+        onRetry: (ev) => {
+          if (!effectDisposed && !switchedToVlc) setSwitchStatus(`Retrying torrent (${ev.attempt}/${ev.max})…`);
+        },
+        onError: (ev) => {
+          if (effectDisposed || switchedToVlc) return;
+          if (ev.isFormatError) {
+            startVlcFallback(exoAdapterRef.current?.currentTime || targetResume || 0, ev.message || ev.stage);
+            return;
+          }
+          const msg = ev.message || 'Torrent playback error';
+          setIsStreamLoading(false);
+          setSwitchStatus('');
+          setPendingServerId(null);
+          setPendingSourceUrl('');
+          pendingAttemptRef.current = null;
+          manualSelectionPendingRef.current = false;
+          setUnifiedError(msg);
+          showSwitchToast(msg, 5000);
+        }
+      });
+      exoAdapterRef.current = adapter;
+      exoPlaybackRef.current = adapter;
+      setExoActive(true);
+      return () => {
+        effectDisposed = true;
+        const cur = exoAdapterRef.current;
+        if (cur === adapter || (switchedToVlc && cur?.__isVlcAdapter)) {
+          exoAdapterRef.current = null;
+          exoPlaybackRef.current = null;
+          cur?.destroy();
+        }
+        setExoActive(false);
+        setExoTracks({ audioTracks: [], subtitleTracks: [], warnings: [], video: {} });
+      };
+    }
 
     if (!isHls) {
       const targetResume = resumeAfterRetryRef.current >= 1 ? resumeAfterRetryRef.current : initialResumeTime;
@@ -3803,12 +3956,12 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     width: '100%',
     flex: '1 1 0%',
     minHeight: 0,
-    backgroundColor: 'black'
+    backgroundColor: exoActive ? 'transparent' : 'black'
   } : {
     width: '100%',
     aspectRatio: '16 / 9',
     maxHeight: mediaMaxH,
-    backgroundColor: 'black'
+    backgroundColor: exoActive ? 'transparent' : 'black'
   };
   const baseVerticalShift = isTv ? 0 : (sourcesExpanded ? 0 : (isDesktopViewport ? -16 : -10));
   const sourceButtonClass = isAndroidViewport
@@ -4193,8 +4346,8 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         playerBoxRef.current = node;
       }}
       className={inlineHost
-        ? 'absolute inset-0 z-30 h-full w-full overflow-hidden bg-black text-white select-none'
-        : 'fixed inset-0 z-[1000002] overflow-hidden bg-black text-white select-none'}
+        ? `absolute inset-0 z-30 h-full w-full overflow-hidden ${exoActive ? 'bg-transparent exo-transparent-host' : 'bg-black'} text-white select-none`
+        : `fixed inset-0 z-[1000002] overflow-hidden ${exoActive ? 'bg-transparent exo-transparent-host' : 'bg-black'} text-white select-none`}
       data-player-modal="true"
       data-player-mode={playerDisplayMode}
       onMouseMove={wakeMenuBtn}
@@ -4204,7 +4357,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
       {/* Source's own player / Direct HLS video */}
       <div
         ref={mediaAreaRef}
-        className="absolute inset-0 overflow-hidden bg-black"
+        className={`absolute inset-0 overflow-hidden ${exoActive ? 'bg-transparent' : 'bg-black'}`}
         onPointerDown={() => {
           focusZoneRef.current = 'playback';
           playerFocusTargetRef.current = 'iframe';
@@ -4373,7 +4526,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
             );
           })()
         ) : canUseVideoJs ? (
-          <div ref={directWrapRef} className="relative flex h-full w-full items-center justify-center bg-black">
+          <div ref={directWrapRef} className={`relative flex h-full w-full items-center justify-center ${exoActive ? 'exo-transparent-host' : 'bg-black'}`}>
             <div
               className="relative w-full overflow-hidden"
               style={isCastActive ? { height: '100%' } : (isAndroidViewport ? { aspectRatio: '16 / 9', maxHeight: '100%' } : { height: '100%' })}
@@ -4382,9 +4535,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 ref={directVideoRef}
                 controls={false}
                 tabIndex={0}
-                autoPlay={!isCastActive}
+                autoPlay={!isCastActive && !exoActive}
                 playsInline
-                style={isCastActive ? { opacity: 0, pointerEvents: 'none' } : undefined}
+                style={(isCastActive || exoActive) ? { opacity: 0, pointerEvents: 'none' } : undefined}
                 onFocus={() => {
                   focusZoneRef.current = 'playback';
                   playerFocusTargetRef.current = 'iframe';
@@ -4592,9 +4745,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 ))}
               </video>
               {unifiedError && (
-                <div className="pointer-events-auto absolute inset-x-0 top-14 z-30 flex flex-col items-center justify-center px-4">
-                  <div className="flex max-w-md flex-col items-center gap-2 rounded-xl border border-amber-400/30 bg-black/88 px-4 py-3 text-center shadow-lg backdrop-blur-md">
-                    <p className="text-xs sm:text-sm text-amber-200">{unifiedError}</p>
+                <div className="pointer-events-auto absolute inset-x-0 top-12 z-40 flex flex-col items-center justify-center px-4">
+                  <div className="flex max-w-md flex-col items-center gap-1.5 rounded-xl border border-amber-400/30 bg-black/90 px-3.5 py-2.5 text-center shadow-lg backdrop-blur-md">
+                    <p className="text-[11px] sm:text-xs text-amber-200 leading-snug">{unifiedError}</p>
                     <div className="flex flex-wrap items-center justify-center gap-2">
                       <button
                         type="button"
@@ -4618,13 +4771,13 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                           Retry
                         </button>
                       )}
-                      {isBetaApk && (
+                      {(isBetaApk || exoActive || String(unifiedOverrideUrl || '').includes('/torrent?')) && (
                         <button
                           type="button"
                           onClick={handleOpenExternalPlayer}
                           className="rounded-full bg-purple-600/90 px-3 py-1 text-[11px] font-semibold text-white hover:bg-purple-500"
                         >
-                          Open in VLC / MX
+                          Open in VLC
                         </button>
                       )}
                     </div>
@@ -4632,9 +4785,22 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 </div>
               )}
               <DirectVideoControls
-                videoRef={directVideoRef}
+                videoRef={exoActive ? exoPlaybackRef : directVideoRef}
                 hlsRef={hlsInstanceRef}
                 mediaKey={effectiveUrl}
+                isNativeExo={exoActive}
+                nativeAudioTracks={exoTracks.audioTracks}
+                nativeSubtitleTracks={exoTracks.subtitleTracks}
+                onSelectNativeAudio={(groupIdx, trackIdx) => {
+                  exoAdapterRef.current?.selectAudioTrack?.(groupIdx, trackIdx).then((res) => {
+                    if (res?.supported === false) {
+                      showSwitchToast('Selected audio codec is not supported on this device — Open in VLC for audio', 5000);
+                    }
+                  }).catch(() => {});
+                }}
+                onSelectNativeSubtitle={(groupIdx, trackIdx) => {
+                  exoAdapterRef.current?.selectSubtitleTrack?.(groupIdx, trackIdx).catch(() => {});
+                }}
                 isTv={isTv}
                 title={request?.seriesTitle || request?.title || ''}
                 onToggleFullscreen={inlineOpen ? enterPlayerFullscreen : (inlineCapableRef.current ? exitPlayerFullscreen : toggleUnifiedFs)}

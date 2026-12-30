@@ -83,6 +83,8 @@ public class MainActivity extends BridgeActivity {
     private final Object dumpFileLock = new Object();
     private LocalStreamProxy localStreamProxy;
     private LocalTorrentProxy localTorrentProxy;
+    private ExoPlayerPlugin exoPlayerPlugin;
+    private LibVlcPlugin libVlcPlugin;
     private HeadlessExtractor headlessExtractor;
     // Extra lazy-initialized worker slots for true parallel multi-source extraction (slots 1..2).
     // Slot 0 (headlessExtractor) remains dedicated to Strategy A / VidBolt on the bridge WebView.
@@ -98,6 +100,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(DevSnifferPlugin.class);
         registerPlugin(YouTubePlayerPlugin.class);
         registerPlugin(CastPlugin.class);
+        registerPlugin(ExoPlayerPlugin.class);
+        registerPlugin(LibVlcPlugin.class);
 
         super.onCreate(savedInstanceState);
         startLocalStreamProxy();
@@ -262,11 +266,15 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         if (orientationListener != null && orientationListener.canDetectOrientation()) orientationListener.enable();
+        if (exoPlayerPlugin != null) exoPlayerPlugin.onHostResume();
+        if (libVlcPlugin != null) libVlcPlugin.onHostResume();
     }
 
     @Override
     public void onPause() {
         if (orientationListener != null) orientationListener.disable();
+        if (exoPlayerPlugin != null) exoPlayerPlugin.onHostPause();
+        if (libVlcPlugin != null) libVlcPlugin.onHostPause();
         super.onPause();
     }
 
@@ -541,7 +549,23 @@ public class MainActivity extends BridgeActivity {
             localTorrentProxy.shutdown();
             localTorrentProxy = null;
         }
+        if (exoPlayerPlugin != null) {
+            exoPlayerPlugin.onHostDestroy();
+            exoPlayerPlugin = null;
+        }
+        if (libVlcPlugin != null) {
+            libVlcPlugin.onHostDestroy();
+            libVlcPlugin = null;
+        }
         super.onDestroy();
+    }
+
+    public void setExoPlayerPlugin(ExoPlayerPlugin plugin) {
+        this.exoPlayerPlugin = plugin;
+    }
+
+    public void setLibVlcPlugin(LibVlcPlugin plugin) {
+        this.libVlcPlugin = plugin;
     }
 
     public synchronized LocalTorrentProxy getLocalTorrentProxy() {
@@ -594,13 +618,36 @@ public class MainActivity extends BridgeActivity {
             SharedPreferences prefs = getSharedPreferences("soulstash_beta_prefs", MODE_PRIVATE);
             long savedCode = prefs.getLong("last_version_code", -1L);
             if (savedCode != currentCode) {
+                // 1) Delete stale files in app cacheDir (keep torrent scratch dir safe if recreated)
+                deleteCacheChildren(getCacheDir(), "soulstash_torrents");
+                // 2) Clear WebView HTTP cache + Service Worker + CacheStorage so updated JS/CSS load immediately
                 if (this.bridge != null && this.bridge.getWebView() != null) {
-                    this.bridge.getWebView().clearCache(true);
+                    final WebView wv = this.bridge.getWebView();
+                    wv.clearCache(true);
+                    wv.post(() -> wv.evaluateJavascript(
+                        "(function(){try{" +
+                        "if(window.caches&&caches.keys){caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k);});});}" +
+                        "if(navigator.serviceWorker&&navigator.serviceWorker.getRegistrations){navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){r.unregister();});});}" +
+                        "}catch(e){}})();",
+                        null
+                    ));
                 }
                 prefs.edit().putLong("last_version_code", currentCode).apply();
+                android.util.Log.i("MainActivity", "Cleared stale WebView/SW/disk caches for versionCode " + currentCode + " (prev=" + savedCode + ")");
             }
         } catch (Exception e) {
             android.util.Log.w("MainActivity", "Cache clear on update skipped", e);
+        }
+    }
+
+    private static void deleteCacheChildren(File dir, String skipName) {
+        if (dir == null || !dir.exists()) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File c : children) {
+            if (skipName != null && skipName.equals(c.getName())) continue;
+            if (c.isDirectory()) deleteCacheChildren(c, null);
+            try { c.delete(); } catch (Exception ignored) {}
         }
     }
 

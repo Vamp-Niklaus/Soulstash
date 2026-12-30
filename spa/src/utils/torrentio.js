@@ -64,22 +64,23 @@ function parseResolution(name, title, filename) {
 }
 
 function parseLanguages(title, filename) {
-  const hay = `${title || ''}\n${filename || ''}`;
-  const lower = hay.toLowerCase();
+  // ONLY inspect the release name / filename (line 1 of title + behaviorHints.filename).
+  // NEVER read Torrentio's flag emoji line — those flags mix subtitle languages with audio!
+  const firstLine = String(title || '').split('\n')[0] || '';
+  const nameOnly = `${filename || ''}\n${firstLine}`.toLowerCase();
   const langs = new Set();
-  if (/\b(hindi|hin)\b/i.test(lower)) langs.add('hi');
-  if (/\b(tamil|tam)\b/i.test(lower)) langs.add('ta');
-  if (/\b(telugu|tel)\b/i.test(lower)) langs.add('te');
-  if (/\b(malayalam|mal)\b/i.test(lower)) langs.add('ml');
-  if (/\b(kannada|kan)\b/i.test(lower)) langs.add('kn');
-  if (/\b(japanese|jap|jpn)\b/i.test(lower) || hay.includes('🇯🇵')) langs.add('ja');
-  if (/\b(english|eng)\b/i.test(lower) || hay.includes('🇬🇧')) langs.add('en');
-  const isMulti = /\b(multi[\s.-]?audio|dual[\s.-]?audio)\b/i.test(lower);
+  if (/\b(hindi|hin|hi)\b/i.test(nameOnly)) langs.add('hi');
+  if (/\b(tamil|tam)\b/i.test(nameOnly)) langs.add('ta');
+  if (/\b(telugu|tel)\b/i.test(nameOnly)) langs.add('te');
+  if (/\b(malayalam|mal)\b/i.test(nameOnly)) langs.add('ml');
+  if (/\b(kannada|kan)\b/i.test(nameOnly)) langs.add('kn');
+  if (/\b(bengali|ben|bangla)\b/i.test(nameOnly)) langs.add('bn');
+  if (/\b(punjabi|pun)\b/i.test(nameOnly)) langs.add('pa');
+  if (/\b(marathi|mar)\b/i.test(nameOnly)) langs.add('mr');
+  if (/\b(japanese|jap|jpn)\b/i.test(nameOnly)) langs.add('ja');
+  if (/\b(english|eng)\b/i.test(nameOnly)) langs.add('en');
+  const isMulti = /\b(multi[\s.-]?audio|dual[\s.-]?audio|\bmulti\b|\bdual\b)\b/i.test(nameOnly);
   if (isMulti) langs.add('multi');
-  const hasIndiaFlag = hay.includes('🇮🇳');
-  if (hasIndiaFlag && !langs.has('hi') && !langs.has('ta') && !langs.has('te') && !langs.has('ml') && !langs.has('kn')) {
-    langs.add('hi');
-  }
   return Array.from(langs);
 }
 
@@ -224,7 +225,9 @@ export function scoreTorrentioStream(raw, { preferredLang = '', originalLang = '
   const score = Math.round(langTierScore + resPts + seederPts + sizePts + codec.codecPts);
   const fileIdx = Number.isInteger(raw.fileIdx) ? raw.fileIdx : -1;
   const uniqueId = `torrent:${String(raw.infoHash).toLowerCase()}:${fileIdx >= 0 ? fileIdx : 0}`;
-  const shortLangs = languages.map((l) => (l === 'multi' ? 'MULTI' : l.toUpperCase())).join('/');
+  const explicitLangs = languages.map((l) => (l === 'multi' ? 'MULTI' : l.toUpperCase())).join('/');
+  // Mark pre-playback language tags clearly as unverified (question mark suffix) until ExoPlayer reads the real file tracks.
+  const shortLangs = explicitLangs ? `${explicitLangs}?` : 'Unknown?';
   const sizeText = sizeGB > 0 ? (sizeGB >= 1 ? `${sizeGB.toFixed(sizeGB >= 10 ? 0 : 1)}GB` : `${Math.round(sizeGB * 1024)}MB`) : '';
 
   return {
@@ -239,13 +242,14 @@ export function scoreTorrentioStream(raw, { preferredLang = '', originalLang = '
     isH264: codec.isH264,
     isAac: codec.isAac,
     isWebViewCompatible: codec.isWebViewCompatible,
+    langsVerified: false,
     seeders,
     minSeedersRequired,
     sizeGB: Number(sizeGB.toFixed(2)),
     sizeText,
     tracker,
     languages,
-    shortLangs: shortLangs || 'ORIG',
+    shortLangs,
     magnetUrl: buildMagnetUri(raw.infoHash, firstLine, raw.sources),
     score,
     flags: {
@@ -266,7 +270,7 @@ export async function fetchTorrentioStreams({
   episode = 1,
   preferredLang = '',
   originalLang = '',
-  limit = 15,
+  limit = 40,
   timeoutMs = 10000
 } = {}) {
   const url = buildTorrentioStreamUrl({ imdbId, mediaType, season, episode });
@@ -291,9 +295,44 @@ export async function fetchTorrentioStreams({
       scored.push(item);
     }
     scored.sort((a, b) => (b.score - a.score) || (b.seeders - a.seeders));
-    const top = scored.slice(0, limit);
-    cache.set(cacheKey, { at: Date.now(), items: top });
-    return top;
+    // Strictly keep ONLY torrents meeting minSeedersForSizeGB(sizeGB).
+    // Low-peer torrents are excluded completely and ONLY used as a last resort when zero healthy torrents exist.
+    const healthy = scored.filter((s) => Boolean(s.flags?.hasMinSeeders));
+    const isLastResort = healthy.length === 0;
+    const pool = isLastResort
+      ? scored
+          .filter((s) => s.seeders > 0)
+          .sort((a, b) => (b.seeders - a.seeders) || (b.score - a.score))
+          .map((s) => ({ ...s, isLastResort: true }))
+      : healthy.map((s) => ({ ...s, isLastResort: false }));
+
+    // Ensure top 4K & 1080p releases from the active pool remain visible even when many HI/MULTI releases fill top slots
+    const pickedIds = new Set();
+    const result = [];
+    const pushItem = (it) => {
+      if (!it || pickedIds.has(it.id) || result.length >= limit) return;
+      pickedIds.add(it.id);
+      result.push(it);
+    };
+    for (const s of pool.slice(0, Math.max(0, limit - 10))) pushItem(s);
+    const best4k = pool.filter((s) => s.resScore >= 2160 && s.seeders > 0 && (s.sizeGB === 0 || s.sizeGB <= 15)).sort((a, b) => (b.score - a.score) || (b.seeders - a.seeders)).slice(0, 6);
+    for (const s of best4k) pushItem(s);
+    const best1080 = pool.filter((s) => s.resScore >= 1080 && s.resScore < 2160 && s.seeders > 0).sort((a, b) => (b.score - a.score) || (b.seeders - a.seeders)).slice(0, 4);
+    for (const s of best1080) pushItem(s);
+    for (const s of pool) pushItem(s);
+    result.sort((a, b) => (isLastResort ? ((b.seeders - a.seeders) || (b.score - a.score)) : ((b.score - a.score) || (b.seeders - a.seeders))));
+    try {
+      console.info('[TorrentFilter]', {
+        url,
+        total: scored.length,
+        healthy: healthy.length,
+        filteredOut: scored.length - pool.length,
+        returned: result.length,
+        lastResort: isLastResort
+      });
+    } catch {}
+    cache.set(cacheKey, { at: Date.now(), items: result });
+    return result;
   } catch {
     return [];
   } finally {

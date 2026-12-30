@@ -27,3 +27,8 @@
 -keep class app.soul.soulstash.CastOptionsProvider { *; }
 -keep class com.google.android.gms.cast.** { *; }
 -keep class org.libtorrent4j.** { *; }
+-keep class androidx.media3.** { *; }
+-keep class org.jellyfin.media3.** { *; }
+-keep class org.videolan.** { *; }
+-keep class app.soul.soulstash.ExoPlayerPlugin { *; }
+-keep class app.soul.soulstash.LibVlcPlugin { *; }

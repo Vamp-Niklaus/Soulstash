@@ -209,38 +209,20 @@ export function UpdateNotificationModal() {
       }
     } catch (_) {}
 
-    // 1. Android Native Updater
+    // 1. Android Native Updater — open GitHub release page in browser (no REQUEST_INSTALL_PACKAGES / dropper flags)
     if (isNative) {
-      const apkUrl = updateData?.apkUrl || url;
-      setInstalling(true);
-      setInstallProgress(0);
-      let listener = null;
+      const releaseUrl = updateData?.releaseUrl || updateData?.htmlUrl || updateData?.apkUrl || url;
       try {
-        listener = await ApkUpdater.addListener('downloadProgress', (p) => {
-          if (typeof p?.percent === 'number') setInstallProgress(p.percent);
-        });
-        const result = await ApkUpdater.downloadAndInstall({ url: apkUrl, fileName: 'soulstash-update.apk' });
-        if (result?.needsPermission) {
-          toast('Allow "Install unknown apps" for Soulstash, then tap Update again.', 'info');
-          await ApkUpdater.openInstallPermission();
-        } else {
-          toast('Tap Install in the Android prompt to finish updating.', 'success');
-          setShowModal(false);
-        }
-      } catch (err) {
-        console.warn('In-app APK install failed, opening browser download fallback:', err);
+        await AppLauncher.openUrl({ url: releaseUrl });
+      } catch (_) {
         try {
-          await AppLauncher.openUrl({ url: apkUrl });
-        } catch (_) {
-          window.open(apkUrl, '_blank');
+          await ApkUpdater.openReleasePage({ url: releaseUrl });
+        } catch (__) {
+          window.open(releaseUrl, '_blank', 'noopener,noreferrer');
         }
-        setShowModal(false);
-      } finally {
-        if (listener && typeof listener.remove === 'function') {
-          listener.remove();
-        }
-        setInstalling(false);
       }
+      toast('Opened update release in your browser.', 'info');
+      setShowModal(false);
       return;
     }
 

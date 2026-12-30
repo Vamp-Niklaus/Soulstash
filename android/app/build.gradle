@@ -39,8 +39,8 @@ android {
         applicationId "app.soul.soulstash.alpha"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 249
-        versionName "5.0.0-alpha.50"
+        versionCode 250
+        versionName "5.0.0-alpha.51"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
@@ -86,6 +86,11 @@ dependencies {
     implementation "org.libtorrent4j:libtorrent4j:2.1.0-39"
     implementation "org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-39"
     implementation "org.libtorrent4j:libtorrent4j-android-arm:2.1.0-39"
+    implementation "androidx.media3:media3-exoplayer:1.9.0"
+    implementation "androidx.media3:media3-ui:1.9.0"
+    implementation "androidx.media3:media3-common:1.9.0"
+    implementation "org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1"
+    implementation "org.videolan.android:libvlc-all:3.6.5"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
