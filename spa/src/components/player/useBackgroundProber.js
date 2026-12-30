@@ -41,7 +41,7 @@ function cacheKeyForRequest(request) {
   const type = request.mediaType || (request.seasonNumber ? 'tv' : 'movie');
   const s = Number(request.seasonNumber || 0) || 0;
   const e = Number(request.episodeNumber || 0) || 0;
-  return `ss_extract_v6:${type}:${id}:${s}:${e}`;
+  return `ss_extract_v7:${type}:${id}:${s}:${e}`;
 }
 
 function rebindEntryProxyUrls(entry) {
@@ -301,7 +301,9 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', isA
 
   const mergeEntries = useCallback((newItems, expectedSession) => {
     if (!newItems?.length || sessionRef.current !== expectedSession) return;
+    const targetCacheKey = cKeyRef.current;
     setProbedEntries((prev) => {
+      if (sessionRef.current !== expectedSession) return prev;
       const map = new Map(prev.map((x) => [`${x.providerId}:${x.serverId}`, x]));
       for (const item of newItems) {
         const k = `${item.providerId}:${item.serverId}`;
@@ -327,7 +329,7 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', isA
         if (Math.abs(rDiff) > 0.05) return rDiff;
         return qualityScore(b.qualities?.[0]) - qualityScore(a.qualities?.[0]);
       });
-      writeCache(cKeyRef.current, next);
+      writeCache(targetCacheKey, next);
       return next;
     });
   }, []);
@@ -789,6 +791,8 @@ export function useBackgroundProber({ request, sources = [], activeUrl = '', isA
       if (!ev || ev.kind !== 'vb_srv_streams' || !Array.isArray(ev.streams) || !ev.streams.length) return;
       if (sessionRef.current !== session) return;
       const vbUrl = activeVidboltUrlRef.current || activeUrlRef.current;
+      if (ev.sourceUrl && vbUrl && ev.sourceUrl !== vbUrl) return;
+      if (ev.sourceUrl && !vbUrl) return;
       const sname = niceCapitalize(ev.serverName || ev.serverId || 'Server');
       const srvId = `vidbolt-${sname.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'main'}`;
       const matchedSource = (sourcesRef.current || []).find((s) => s?.url === vbUrl);

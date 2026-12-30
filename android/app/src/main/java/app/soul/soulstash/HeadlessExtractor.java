@@ -1108,6 +1108,7 @@ public class HeadlessExtractor {
                         JSObject ev = new JSObject();
                         ev.put("kind", "vb_srv_streams");
                         ev.put("provider", "vidbolt");
+                        ev.put("sourceUrl", activeUrl);
                         ev.put("serverId", sid);
                         ev.put("serverName", sname);
                         ev.put("freshUntil", freshUntil);
@@ -1219,6 +1220,13 @@ public class HeadlessExtractor {
             activeGen = gen;
             activeProvider = provider == null ? "" : provider.toLowerCase(Locale.ROOT);
             activeUrl = url == null ? "" : url;
+            try {
+                String newPath = Uri.parse(activeUrl).getPath();
+                if (newPath != null && !newPath.isEmpty() && !newPath.equals(vbLastFramePath)) {
+                    vbBufferedMsgs.clear();
+                    vbLastFramePath = "";
+                }
+            } catch (Exception ignored) {}
             startedAt = System.currentTimeMillis();
             activeCallback = callback;
             recordTimeline("extract_start", activeProvider + " timeout=" + clampedTimeout + "ms");

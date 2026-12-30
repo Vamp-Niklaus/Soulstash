@@ -240,6 +240,21 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     manualQualityLockRef.current = false;
     if (directVideoRef.current) directVideoRef.current.__ssManualQuality = false;
     refreshedServerIdsRef.current = new Set();
+    resumeAfterRetryRef.current = 0;
+    pendingSourceOverrideRef.current = null;
+    autoUnifiedDoneForUrlRef.current = '';
+    setUnifiedOverrideUrl('');
+    setUnifiedError('');
+    setSwitchStatus('');
+    setIsDirectVideoPlaying(false);
+    setActiveServerId(null);
+    setExoTracks({ audioTracks: [], subtitleTracks: [], warnings: [], video: {} });
+    if (exoAdapterRef.current) {
+      try { exoAdapterRef.current.destroy(); } catch {}
+      exoAdapterRef.current = null;
+      exoPlaybackRef.current = null;
+      setExoActive(false);
+    }
     setPreferredAudioLang(resolveDefaultAudioLang(request?.originalLanguage));
     setTorrentStreams([]);
     setActiveTorrentId('');
@@ -254,8 +269,9 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
     pendingAttemptRef.current = null;
     userLockedChoiceRef.current = false;
     window.clearInterval(torrentStatsTimerRef.current);
-    if (Capacitor.isNativePlatform() && DevSniffer?.stopTorrentStream) {
-      DevSniffer.stopTorrentStream().catch(() => {});
+    if (Capacitor.isNativePlatform()) {
+      DevSniffer?.clearLogs?.().catch(() => {});
+      DevSniffer?.stopTorrentStream?.().catch(() => {});
     }
     cancelFallbackCountdown();
     setBrokenServerIds(new Set());

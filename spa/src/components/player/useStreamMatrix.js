@@ -385,12 +385,18 @@ export function useStreamMatrix(source, { enabled = true } = {}) {
 
     DevSniffer.setEnabled({ enabled: true }).catch(() => {});
     warmLocalProxyBaseUrl().catch(() => {});
+    const sessionStartTs = Date.now();
+    // Wipe previous movie's captured network events so old .m3u8/.mp4 servers never leak into the new title.
+    DevSniffer.clearLogs?.().catch(() => {});
 
     const poll = async () => {
       if (cancelled) return;
       try {
         const res = await DevSniffer.getLogs({ drain: false });
-        if (!cancelled && res?.events) ingest(res.events);
+        if (!cancelled && res?.events) {
+          const fresh = res.events.filter((ev) => !ev?.ts || Number(ev.ts) >= sessionStartTs);
+          if (fresh.length) ingest(fresh);
+        }
       } catch (_) {}
     };
 
