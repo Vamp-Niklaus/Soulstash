@@ -2479,6 +2479,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
         manifestUrl: '',
         proxiedUrl: '',
         isTorrent: true,
+        torrentSection: tr.isHindi ? 'hindi' : 'non-hindi',
         torrentObj: tr,
         isUnstable: Boolean(isUnsupported || tr.isLastResort || tr.seeders === 0 || brokenServerIds.has(tr.id)),
         sourceUrl: 'torrent://pool'
@@ -4788,6 +4789,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                 videoRef={exoActive ? exoPlaybackRef : directVideoRef}
                 hlsRef={hlsInstanceRef}
                 mediaKey={effectiveUrl}
+                mediaRequest={request}
                 isNativeExo={exoActive}
                 nativeAudioTracks={exoTracks.audioTracks}
                 nativeSubtitleTracks={exoTracks.subtitleTracks}
@@ -4963,6 +4965,7 @@ export function VideoPlayerModal({ request, onClose, hasNextEpisode, onNextEpiso
                   videoRef={directVideoRef}
                   hlsRef={hlsInstanceRef}
                   mediaKey={effectiveUrl}
+                  mediaRequest={request}
                   isTv={isTv}
                   title={request?.seriesTitle || request?.title || ''}
                   onToggleFullscreen={inlineOpen ? enterPlayerFullscreen : (inlineCapableRef.current ? exitPlayerFullscreen : toggleUnifiedFs)}

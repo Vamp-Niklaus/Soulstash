@@ -319,6 +319,68 @@ export function getLastWatchedForSeries(seriesId) {
   }) || null;
 }
 
+/**
+ * Single source of truth for a series' primary Watch/Resume button.
+ * Matches the episode list's "Up Next" target even if Continue Watching evicted the show.
+ */
+export function getSeriesHeroTarget(seriesId, seasons = null) {
+  const lastWatched = getLastWatchedForSeries(seriesId);
+  if (lastWatched?.seasonNumber != null && lastWatched?.episodeNumber != null) {
+    const s = Number(lastWatched.seasonNumber);
+    const e = Number(lastWatched.episodeNumber);
+    const isResume = !lastWatched.isNextEpisode && Number(lastWatched.currentTime || 0) > 30;
+    return {
+      season: s,
+      episode: e,
+      currentTime: isResume ? Number(lastWatched.currentTime || 0) : 0,
+      entry: lastWatched,
+      mode: isResume ? 'resume' : 'next',
+      label: isResume ? `Resume S${s}E${e}` : `Watch Next S${s}E${e}`
+    };
+  }
+
+  // Fallback to watched-episodes history so "Watch Next S2E47" stays accurate even outside top-30 Continue Watching
+  const watchedSet = getWatchedEpisodes(seriesId);
+  let bestS = -1;
+  let bestE = -1;
+  for (const key of watchedSet) {
+    const m = String(key).match(/_s(\d+)_e(\d+)$/i);
+    if (!m) continue;
+    const s = Number(m[1]);
+    const e = Number(m[2]);
+    if (s > bestS || (s === bestS && e > bestE)) {
+      bestS = s;
+      bestE = e;
+    }
+  }
+  if (bestS > 0 && bestE > 0) {
+    const matchedSeason = Array.isArray(seasons)
+      ? seasons.find((sn) => Number(sn?.season_number ?? sn?.seasonNumber) === bestS)
+      : null;
+    const epCount = Number(matchedSeason?.episode_count ?? matchedSeason?.episodeCount ?? 0);
+    const next = resolveNextEpisodeTarget({ seasons, seasonEpisodeCount: epCount }, bestS, bestE);
+    if (next) {
+      return {
+        season: next.season,
+        episode: next.episode,
+        currentTime: 0,
+        entry: null,
+        mode: 'next',
+        label: `Watch Next S${next.season}E${next.episode}`
+      };
+    }
+  }
+
+  const lastViewed = getLastViewedEpisode(seriesId);
+  if (lastViewed?.seasonNumber != null && lastViewed?.episodeNumber != null) {
+    const s = Number(lastViewed.seasonNumber);
+    const e = Number(lastViewed.episodeNumber);
+    return { season: s, episode: e, currentTime: 0, entry: null, mode: 'watch', label: `Watch S${s}E${e}` };
+  }
+
+  return { season: 1, episode: 1, currentTime: 0, entry: null, mode: 'watch', label: 'Watch S1E1' };
+}
+
 export function getContinueWatchingList() {
   try {
     const list = readJsonStorage(STORAGE_KEY, []);

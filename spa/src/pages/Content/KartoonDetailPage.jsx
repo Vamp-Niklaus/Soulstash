@@ -19,6 +19,7 @@ import { createEmptyCollectionDraft } from '../../utils/formatters.js';
 import {
   getLastWatchedForSeries,
   getLastViewedEpisode,
+  getSeriesHeroTarget,
   saveLastViewedEpisode,
   getSavedProgress,
   markEpisodeWatched,
@@ -477,7 +478,15 @@ export function KartoonDetailPage() {
   useEffect(() => {
     const bump = () => setProgressTick((t) => t + 1);
     window.addEventListener('watch-progress-updated', bump);
-    return () => window.removeEventListener('watch-progress-updated', bump);
+    window.addEventListener('soulstash:continue-watching-updated', bump);
+    window.addEventListener('soulstash:last-viewed-updated', bump);
+    window.addEventListener('soulstash:watched-episodes-updated', bump);
+    return () => {
+      window.removeEventListener('watch-progress-updated', bump);
+      window.removeEventListener('soulstash:continue-watching-updated', bump);
+      window.removeEventListener('soulstash:last-viewed-updated', bump);
+      window.removeEventListener('soulstash:watched-episodes-updated', bump);
+    };
   }, []);
 
   const heroPlayLabel = useMemo(() => {
@@ -486,18 +495,10 @@ export function KartoonDetailPage() {
       const saved = getSavedProgress({ kartoons_slug: slug });
       return saved && Number(saved.currentTime || 0) > 30 ? 'Resume' : 'Watch Now';
     }
-    const lastWatched = getLastWatchedForSeries(slug) || getLastWatchedForSeries(`kartoons-${slug}`);
-    if (lastWatched?.seasonNumber != null && lastWatched?.episodeNumber != null) {
-      const s = Number(lastWatched.seasonNumber);
-      const e = Number(lastWatched.episodeNumber);
-      return Number(lastWatched.currentTime || 0) > 30 ? `Resume S${s}E${e}` : `Watch S${s}E${e}`;
-    }
-    const lastViewed = getLastViewedEpisode(slug);
-    if (lastViewed?.seasonNumber != null && lastViewed?.episodeNumber != null) {
-      return `Watch S${Number(lastViewed.seasonNumber)}E${Number(lastViewed.episodeNumber)}`;
-    }
-    return 'Watch S1E1';
-  }, [contentKind, slug, progressTick]);
+    const target = getSeriesHeroTarget(slug, show?.seasons);
+    if (target.entry || target.mode === 'next') return target.label;
+    return getSeriesHeroTarget(`kartoons-${slug}`, show?.seasons).label;
+  }, [contentKind, slug, show?.seasons, progressTick]);
 
   if (loading) {
     return <DetailPageSkeleton type="series" />;

@@ -474,14 +474,13 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
       let waiting = prev.waiting;
       if (evType === 'pause' || evType === 'error' || el.paused) {
         waiting = false;
-      } else if (evType === 'seeking' || (pending && evType !== 'seeked' && evType !== 'playing' && evType !== 'canplay')) {
+      } else if (evType === 'playing' || evType === 'canplay' || evType === 'canplaythrough' || evType === 'seeked') {
+        waiting = false;
+      } else if (evType === 'seeking') {
         waiting = true;
       } else if (evType === 'waiting') {
-        waiting = !advanced;
-      } else if (
-        evType === 'playing' || evType === 'canplay' || evType === 'canplaythrough' || evType === 'seeked'
-        || (el.readyState >= 3 || advanced || curTime > 0.15)
-      ) {
+        waiting = !(advanced || (el.readyState >= 3 && !el.seeking && !pending));
+      } else if (el.readyState >= 3 || advanced || (!pending && curTime > 0.15)) {
         waiting = false;
       }
       return {
@@ -715,6 +714,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     if (v) togglePlayEl(v);
   };
   const skip = (delta) => {
+    setHoverSeek(null);
     if (isCasting) {
       const dur = Number(castState.duration) || 0;
       const next = Math.max(0, (Number(castState.position) || 0) + delta);
@@ -1294,7 +1294,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
             };
           });
           if (realItems.length > 0) return realItems;
-          return [{ id: 'exo-aud-none', label: 'No embedded audio tracks yet', value: '', active: false, onSelect: () => {} }];
+          return [{ id: 'exo-aud-none', label: 'Loading audio tracks…', value: '', active: false, onSelect: () => {} }];
         }
         const hasActiveRemote = (extraLanguages || []).some((l) => Boolean(l.active));
         const activeQual = currentLevel ? levelLabel(currentLevel) : '';
@@ -1438,7 +1438,22 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           };
         };
         const out = [];
-        if (activeList.length) {
+        if (browseTorrentMode) {
+          const hindiTorrents = activeList.filter((s) => s.isTorrent && s.torrentSection === 'hindi');
+          const nonHindiTorrents = activeList.filter((s) => s.isTorrent && s.torrentSection !== 'hindi');
+          const restActive = activeList.filter((s) => !s.isTorrent);
+          if (hindiTorrents.length) {
+            out.push({ type: 'header', id: 'hdr-tor-hindi', label: 'Hindi' });
+            out.push(...hindiTorrents.map(mapItem));
+          }
+          if (nonHindiTorrents.length) {
+            out.push({ type: 'header', id: 'hdr-tor-non-hindi', label: 'Non-Hindi' });
+            out.push(...nonHindiTorrents.map(mapItem));
+          }
+          if (restActive.length) {
+            out.push(...restActive.map(mapItem));
+          }
+        } else if (activeList.length) {
           out.push(...activeList.map(mapItem));
         }
         if (otherList.length) {
@@ -1557,14 +1572,16 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
     : KARTOONS_ICONS.volumeUp;
 
   // Buffering spinner rule:
-  // - NEVER show while paused (even if data is still loading in the background).
-  // - Show only when playback should be running (or a seek is pending) and is stalled.
+  // - NEVER show while paused or while video is actively playing (readyState >= 3 and advancing).
+  // - Show only when playback should be running and is genuinely stalled/seeking.
   // - Debounce by 300ms so brief seeks/re-buffers don't flicker; clear instantly on play/pause/error/source change.
-  const hasError = Boolean(el()?.error);
-  const rawBuffering = !hasError && (
+  const elNow = el();
+  const hasError = Boolean(elNow?.error);
+  const isActivelyPlaying = Boolean(elNow && !elNow.paused && elNow.readyState >= 3 && !elNow.seeking && !pendingSeekRef.current);
+  const rawBuffering = !hasError && !uiSnap.paused && (
     isCasting
       ? Boolean(uiSnap.waiting)
-      : (!uiSnap.paused && (uiSnap.waiting || uiSnap.seeking || (Boolean(statusText) && (el()?.readyState || 0) < 3)))
+      : (!isActivelyPlaying && (uiSnap.waiting || uiSnap.seeking))
   );
   const [delayedSpinner, setDelayedSpinner] = useState(false);
   useEffect(() => {
@@ -1617,7 +1634,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 bg-black" />
       )}
 
-      {/* Row 0: Kartoons top header — "Paused | Title" & Subtitles / Audio / Quality / Servers / Sources / Cast / Stop Cast / Settings */}
+      {/* Row 0: Kartoons top header — Title (+ SxEy for episodes) & Subtitles / Audio / Quality / Servers / Sources / Cast / Stop Cast / Settings */}
       <div
         data-direct-row="0"
         className={`flex items-center justify-between gap-2 p-2 sm:p-2.5 transition-opacity duration-300 ${shown ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
@@ -1626,9 +1643,17 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           className="min-w-0 max-w-[55%] sm:max-w-[65%] truncate pr-2 text-sm sm:text-base font-semibold text-white"
           style={{ textShadow: '0 0 4px rgba(0, 0, 0, 0.8)' }}
         >
-          {isCasting
-            ? `${uiSnap.paused ? 'Paused on' : 'Casting to'} ${castState.deviceName} | ${title}`
-            : `${uiSnap.paused ? 'Paused' : 'Playing'} | ${title}`}
+          {(() => {
+            const baseTitle = String(title || '').trim();
+            const isEp = mediaRequest?.seasonNumber != null && mediaRequest?.episodeNumber != null && String(mediaRequest?.mediaType || '').toLowerCase() !== 'movie';
+            const hasTag = /\bS\d+E\d+\b/i.test(baseTitle);
+            const displayTitle = (isEp && !hasTag)
+              ? `${baseTitle} · S${Number(mediaRequest.seasonNumber)}E${Number(mediaRequest.episodeNumber)}`
+              : baseTitle;
+            return isCasting
+              ? `${castState.deviceName} · ${displayTitle}`
+              : displayTitle;
+          })()}
         </div>
         <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           <button
@@ -2101,12 +2126,12 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
           }}
           onMouseLeave={() => setHoverSeek(null)}
         >
-          {(scrub !== null || seekPendingTarget !== null || seekFocused || hoverSeek) && (
+          {(scrub !== null || seekFocused || hoverSeek) && (
             <div
               className="pointer-events-none absolute bottom-full mb-2 -translate-x-1/2 flex flex-col items-center gap-1 rounded-[8px] bg-black/90 p-1 text-[11px] font-medium text-white shadow-lg ring-1 ring-white/15"
               style={{
-                left: (scrub !== null || seekPendingTarget !== null || seekFocused) && uiSnap.duration > 0
-                  ? `${Math.max(10, Math.min(90, (((scrub !== null ? scrub : (seekPendingTarget !== null ? seekPendingTarget : uiSnap.time)) / uiSnap.duration) * 100)))}%`
+                left: (scrub !== null || seekFocused) && uiSnap.duration > 0
+                  ? `${Math.max(10, Math.min(90, (((scrub !== null ? scrub : uiSnap.time) / uiSnap.duration) * 100)))}%`
                   : `${Math.max(40, Math.min((seekWrapRef.current?.clientWidth || 300) - 40, hoverSeek?.leftPx || 0))}px`
               }}
             >
@@ -2160,7 +2185,7 @@ export function DirectVideoControls({ videoRef, hlsRef, mediaKey = '', mediaRequ
                 />
               ) : null}
               <span className="px-1.5 pb-0.5 tabular-nums">
-                {formatTime(scrub !== null ? scrub : (seekPendingTarget !== null ? seekPendingTarget : (seekFocused ? uiSnap.time : (hoverSeek?.time || 0))))}
+                {formatTime(scrub !== null ? scrub : (seekFocused ? uiSnap.time : (hoverSeek?.time || 0)))}
               </span>
             </div>
           )}

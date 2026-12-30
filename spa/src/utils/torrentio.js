@@ -226,8 +226,9 @@ export function scoreTorrentioStream(raw, { preferredLang = '', originalLang = '
   const fileIdx = Number.isInteger(raw.fileIdx) ? raw.fileIdx : -1;
   const uniqueId = `torrent:${String(raw.infoHash).toLowerCase()}:${fileIdx >= 0 ? fileIdx : 0}`;
   const explicitLangs = languages.map((l) => (l === 'multi' ? 'MULTI' : l.toUpperCase())).join('/');
-  // Mark pre-playback language tags clearly as unverified (question mark suffix) until ExoPlayer reads the real file tracks.
-  const shortLangs = explicitLangs ? `${explicitLangs}?` : 'Unknown?';
+  // Keep explicit release-name audio tags clean (no confusing '?' suffix); flag emojis are never read.
+  const shortLangs = explicitLangs || 'Unlisted';
+  const isHindi = languages.includes('hi');
   const sizeText = sizeGB > 0 ? (sizeGB >= 1 ? `${sizeGB.toFixed(sizeGB >= 10 ? 0 : 1)}GB` : `${Math.round(sizeGB * 1024)}MB`) : '';
 
   return {
@@ -237,6 +238,7 @@ export function scoreTorrentioStream(raw, { preferredLang = '', originalLang = '
     title: firstLine,
     resolution: res.label,
     resScore: res.score,
+    isHindi,
     container: codec.container,
     isMp4: codec.isMp4,
     isH264: codec.isH264,
@@ -270,7 +272,7 @@ export async function fetchTorrentioStreams({
   episode = 1,
   preferredLang = '',
   originalLang = '',
-  limit = 40,
+  limit = 50,
   timeoutMs = 10000
 } = {}) {
   const url = buildTorrentioStreamUrl({ imdbId, mediaType, season, episode });
@@ -294,39 +296,45 @@ export async function fetchTorrentioStreams({
       seen.add(item.id);
       scored.push(item);
     }
-    scored.sort((a, b) => (b.score - a.score) || (b.seeders - a.seeders));
     // Strictly keep ONLY torrents meeting minSeedersForSizeGB(sizeGB).
     // Low-peer torrents are excluded completely and ONLY used as a last resort when zero healthy torrents exist.
     const healthy = scored.filter((s) => Boolean(s.flags?.hasMinSeeders));
     const isLastResort = healthy.length === 0;
-    const pool = isLastResort
+    const peerPool = isLastResort
       ? scored
           .filter((s) => s.seeders > 0)
-          .sort((a, b) => (b.seeders - a.seeders) || (b.score - a.score))
           .map((s) => ({ ...s, isLastResort: true }))
       : healthy.map((s) => ({ ...s, isLastResort: false }));
 
-    // Ensure top 4K & 1080p releases from the active pool remain visible even when many HI/MULTI releases fill top slots
-    const pickedIds = new Set();
-    const result = [];
-    const pushItem = (it) => {
-      if (!it || pickedIds.has(it.id) || result.length >= limit) return;
-      pickedIds.add(it.id);
-      result.push(it);
-    };
-    for (const s of pool.slice(0, Math.max(0, limit - 10))) pushItem(s);
-    const best4k = pool.filter((s) => s.resScore >= 2160 && s.seeders > 0 && (s.sizeGB === 0 || s.sizeGB <= 15)).sort((a, b) => (b.score - a.score) || (b.seeders - a.seeders)).slice(0, 6);
-    for (const s of best4k) pushItem(s);
-    const best1080 = pool.filter((s) => s.resScore >= 1080 && s.resScore < 2160 && s.seeders > 0).sort((a, b) => (b.score - a.score) || (b.seeders - a.seeders)).slice(0, 4);
-    for (const s of best1080) pushItem(s);
-    for (const s of pool) pushItem(s);
-    result.sort((a, b) => (isLastResort ? ((b.seeders - a.seeders) || (b.score - a.score)) : ((b.score - a.score) || (b.seeders - a.seeders))));
+    // Enforce 720p minimum quality floor (exclude CAM, TS, 480p, untagged <720p) when >=720p torrents exist.
+    const hdPool = peerPool.filter((s) => s.resScore >= 720);
+    const pool = hdPool.length > 0 ? hdPool : peerPool;
+
+    // Split into explicit Hindi vs Non-Hindi, each sorted strictly by quality (4K -> 1440p -> 1080p -> 720p), then peers desc.
+    const byQualityThenPeers = (a, b) => (b.resScore - a.resScore) || (b.seeders - a.seeders) || (b.score - a.score);
+    const hindiList = pool.filter((s) => s.isHindi).sort(byQualityThenPeers);
+    const nonHindiList = pool.filter((s) => !s.isHindi).sort(byQualityThenPeers);
+
+    const halfLimit = Math.max(10, Math.floor(limit / 2));
+    const result = [
+      ...hindiList.slice(0, halfLimit),
+      ...nonHindiList.slice(0, Math.max(0, limit - Math.min(hindiList.length, halfLimit)))
+    ];
+    // Fill any remaining slots from leftover Hindi items if Non-Hindi was small
+    if (result.length < limit && hindiList.length > halfLimit) {
+      for (const s of hindiList.slice(halfLimit)) {
+        if (result.length >= limit) break;
+        result.push(s);
+      }
+    }
     try {
       console.info('[TorrentFilter]', {
         url,
         total: scored.length,
         healthy: healthy.length,
-        filteredOut: scored.length - pool.length,
+        hdCount: hdPool.length,
+        hindiCount: hindiList.length,
+        nonHindiCount: nonHindiList.length,
         returned: result.length,
         lastResort: isLastResort
       });

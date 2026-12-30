@@ -21,6 +21,7 @@ import { toast } from '../../utils/toast.js';
 import {
   getLastWatchedForSeries,
   getLastViewedEpisode,
+  getSeriesHeroTarget,
   getSavedProgress,
   saveLastViewedEpisode,
   markEpisodeWatched,
@@ -178,14 +179,11 @@ export function DetailPage({ type }) {
         })
       );
     } else {
-      const lastWatched = getLastWatchedForSeries(tmdbId);
-      const targetSeason = customSeason != null
-        ? Number(customSeason)
-        : (lastWatched?.seasonNumber != null ? Number(lastWatched.seasonNumber) : (page.selectedSeason || 1));
-      const targetEp = customEpisode != null
-        ? Number(customEpisode)
-        : (lastWatched?.episodeNumber != null ? Number(lastWatched.episodeNumber) : (page.seasonDetails?.episodes?.[0]?.episode_number || 1));
-      const resume = customResumeTime != null ? customResumeTime : (lastWatched?.currentTime || 0);
+      const heroTarget = getSeriesHeroTarget(tmdbId, content?.seasons);
+      const lastWatched = heroTarget.entry;
+      const targetSeason = customSeason != null ? Number(customSeason) : heroTarget.season;
+      const targetEp = customEpisode != null ? Number(customEpisode) : heroTarget.episode;
+      const resume = customResumeTime != null ? customResumeTime : heroTarget.currentTime;
 
       if (targetSeason !== page.selectedSeason) {
         page.setSelectedSeason?.(targetSeason);
@@ -421,7 +419,15 @@ export function DetailPage({ type }) {
   useEffect(() => {
     const bump = () => setProgressTick((t) => t + 1);
     window.addEventListener('watch-progress-updated', bump);
-    return () => window.removeEventListener('watch-progress-updated', bump);
+    window.addEventListener('soulstash:continue-watching-updated', bump);
+    window.addEventListener('soulstash:last-viewed-updated', bump);
+    window.addEventListener('soulstash:watched-episodes-updated', bump);
+    return () => {
+      window.removeEventListener('watch-progress-updated', bump);
+      window.removeEventListener('soulstash:continue-watching-updated', bump);
+      window.removeEventListener('soulstash:last-viewed-updated', bump);
+      window.removeEventListener('soulstash:watched-episodes-updated', bump);
+    };
   }, []);
 
   const heroPlayLabel = useMemo(() => {
@@ -433,17 +439,7 @@ export function DetailPage({ type }) {
       const saved = getSavedProgress({ media_type: 'movie', tmdbId, id: tmdbId, kartoons_slug: kartoonsSlug });
       return saved && Number(saved.currentTime || 0) > 30 ? 'Resume' : 'Watch Now';
     }
-    const lastWatched = getLastWatchedForSeries(tmdbId);
-    if (lastWatched?.seasonNumber != null && lastWatched?.episodeNumber != null) {
-      const s = Number(lastWatched.seasonNumber);
-      const e = Number(lastWatched.episodeNumber);
-      return Number(lastWatched.currentTime || 0) > 30 ? `Resume S${s}E${e}` : `Watch S${s}E${e}`;
-    }
-    const lastViewed = getLastViewedEpisode(tmdbId);
-    if (lastViewed?.seasonNumber != null && lastViewed?.episodeNumber != null) {
-      return `Watch S${Number(lastViewed.seasonNumber)}E${Number(lastViewed.episodeNumber)}`;
-    }
-    return 'Watch S1E1';
+    return getSeriesHeroTarget(tmdbId, content?.seasons).label;
   }, [content, id, type, kartoonsSlug, progressTick]);
 
   // Loading / error states
